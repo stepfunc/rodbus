@@ -176,6 +176,9 @@ jobs:
   # (rodbus/src/no_panic_check.rs), with arithmetic overflow checks off as in release and on as in
   # debug. The proof comes from the optimizer, so it depends on the toolchain rust-toolchain.toml
   # pins: a new one can lose an optimization and fail the link without any change to the code.
+  # After each link the script lists the binary's tests and compares them with the expected
+  # harnesses, since a link without them would also pass. Then it requires the canary to fail to
+  # link, since a check that no longer detects panics would pass too.
   no-panic:
     runs-on: ubuntu-latest
     steps:
@@ -191,13 +194,13 @@ jobs:
         if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the no-panic check
-        run: cargo test -p rodbus --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg rodbus_no_panic
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link it again with overflow checks on
-        run: cargo test -p rodbus --lib --release --no-run
+        run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg rodbus_no_panic
           CARGO_PROFILE_RELEASE_LTO: thin

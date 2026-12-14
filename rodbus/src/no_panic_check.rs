@@ -16,7 +16,15 @@
 //! be checked.
 //!
 //! Built by the `no-panic` CI job with `--cfg rodbus_no_panic`, in release with LTO and one
-//! codegen unit, which the optimizer needs to see through calls into other crates
+//! codegen unit, which the optimizer needs to see through calls into other crates. The job links
+//! through `.github/scripts/no-panic-check.sh`, which then lists the binary's tests and compares
+//! them with its own list of these harnesses, so a harness added or renamed here goes in that list
+//! too. It also links the canary in `tests/no_panic_canary.rs`, which must fail, so that a check
+//! that has stopped detecting panics doesn't pass.
+
+// the check sees a panic path by its unwinding, so a binary built to abort would link one
+#[cfg(not(panic = "unwind"))]
+compile_error!("the no-panic check requires panic unwinding");
 
 use scursor::{ReadCursor, WriteCursor};
 use tokio::sync::oneshot;
