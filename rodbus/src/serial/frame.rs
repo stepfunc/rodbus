@@ -114,7 +114,7 @@ pub(crate) struct RtuParser {
     clock: TokioClock,
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
-    last_read: Option<MonotonicTime>,
+    last_read: MonotonicTime,
     /// whether a frame with a reserved address was logged since the port opened
     reserved_logged: bool,
     /// everything reported, for the tests to check
@@ -134,12 +134,13 @@ impl RtuParser {
     }
 
     fn new(direction: Direction, baud_rate: u32) -> Self {
+        let clock = TokioClock::new();
         Self {
             direction,
             silence: crate::serial::timing::rtu_silence(baud_rate),
             discarded: None,
-            clock: TokioClock::new(),
-            last_read: None,
+            clock,
+            last_read: clock.now(),
             reserved_logged: false,
             #[cfg(test)]
             reports: Vec::new(),
@@ -306,45 +307,38 @@ impl RtuParser {
     ) -> Result<(), std::io::Error> {
         self.report_start();
         let buffered = cursor.len();
-        let silent_at = self
-            .silent_at(buffered)
-            .and_then(|silent_at| self.clock.instant(silent_at));
+        let clock = self.clock;
         let read = cursor.read_some(io, level);
-        let silent = match silent_at {
+        match self.silent_at(buffered) {
             Some(silent_at) => tokio::select! {
                 biased;
-                _ = tokio::time::sleep_until(silent_at) => true,
+                _ = clock.sleep_until(silent_at) => {}
                 read = read => {
                     read?;
-                    false
                 }
             },
             None => {
                 read.await?;
-                false
             }
-        };
-        if silent {
-            self.discard_partial_frame(cursor);
-        } else {
-            self.bytes_received(cursor, buffered, self.clock.now());
         }
+        self.observe(cursor, buffered, clock.now());
         Ok(())
     }
 
     /// When the line will have been silent long enough to drop a partial frame of `buffered`
     /// bytes, if there is one
     fn silent_at(&self, buffered: usize) -> Option<MonotonicTime> {
-        match self.last_read {
-            Some(last_read) if buffered > 0 => last_read.checked_add(self.silence),
-            _ => None,
+        if buffered == 0 {
+            return None;
         }
+        self.last_read.checked_add(self.silence)
     }
 
-    /// Bytes arrived at `now` after the `buffered` bytes of a partial frame at the front of
-    /// `cursor`: the partial frame is dropped first if the line was silent long enough before
-    /// them, so they never complete it, and they start the silence anew
-    fn bytes_received(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
+    /// The line is seen at `now`, after a read added bytes behind the `buffered` bytes of a
+    /// partial frame at the front of `cursor`, or after its silence ended: the partial frame is
+    /// dropped if the line was silent long enough, so bytes read after the silence never complete
+    /// it, and the silence starts anew
+    fn observe(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
         if self
             .silent_at(buffered)
             .is_some_and(|silent_at| silent_at <= now)
@@ -354,17 +348,7 @@ impl RtuParser {
                 self.discard(count, DiscardReason::Silence);
             }
         }
-        self.last_read = Some(now);
-    }
-
-    /// Drop everything buffered: the line went silent before the frame was complete
-    fn discard_partial_frame(&mut self, cursor: &mut ReadBuffer) {
-        let count = NonZeroUsize::new(cursor.len());
-        cursor.reset();
-        self.last_read = None;
-        if let Some(count) = count {
-            self.discard(count, DiscardReason::Silence);
-        }
+        self.last_read = now;
     }
 
     fn discard(&mut self, count: NonZeroUsize, reason: DiscardReason) {
@@ -423,11 +407,10 @@ impl RtuParser {
         }
     }
 
-    /// Forget the bytes dropped so far, when the last ones arrived and whether a reserved address
-    /// was logged, for a buffer just emptied at the end of a session
+    /// Forget the bytes dropped so far and whether a reserved address was logged, for a buffer
+    /// just emptied at the end of a session
     pub(crate) fn reset(&mut self) {
         self.discarded = None;
-        self.last_read = None;
         self.reserved_logged = false;
     }
 
@@ -1308,7 +1291,7 @@ mod tests {
             let buffered = self.buffer.len();
             assert_eq!(self.buffer.fill(bytes), bytes.len());
             self.parser
-                .bytes_received(&mut self.buffer, buffered, MonotonicTime::from_elapsed(at));
+                .observe(&mut self.buffer, buffered, MonotonicTime::from_elapsed(at));
             let mut frames = Vec::new();
             while let Some((frame, _)) = self.parser.parse(&mut self.buffer) {
                 frames.push(frame.payload().to_vec());
@@ -1320,6 +1303,38 @@ mod tests {
         fn dropped(&self) -> usize {
             self.parser.discarded().map_or(0, |(count, _)| count)
         }
+    }
+
+    #[test]
+    fn bytes_kept_after_a_dropped_partial_frame_start_the_silence_anew() {
+        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
+        let mut timed = Timed::new();
+        assert_eq!(
+            timed.receive(&STALLED, Duration::ZERO),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(timed.receive(start, SILENCE), Vec::<Vec<u8>>::new());
+        // just inside a silence counted from `start`, not from the stalled frame
+        let at = SILENCE
+            .checked_mul(2)
+            .and_then(|x| x.checked_sub(Duration::from_nanos(1)))
+            .unwrap();
+        assert_eq!(timed.receive(rest, at), [pdu(READ_COILS_RESPONSE)]);
+        assert_eq!(timed.dropped(), STALLED.len());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_read_once_the_silence_has_ended_drop_the_partial_frame_before_the_timer_fires() {
+        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
+        let mut polled = Polled::new(response_reader());
+        // off the timer's millisecond grid, so its rounded deadline is still ahead when the rest
+        // is read at the exact end of the silence
+        tokio::time::advance(Duration::from_micros(300)).await;
+        polled.port.read(start);
+        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
+        tokio::time::advance(SILENCE).await;
+        polled.port.read(&[rest, EXCEPTION_RESPONSE].concat());
+        assert_eq!(polled.frames(), [pdu(EXCEPTION_RESPONSE)]);
     }
 
     #[test]

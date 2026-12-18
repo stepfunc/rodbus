@@ -114,9 +114,7 @@ impl InterFrameGap {
     ///
     /// It doesn't change the state, so a cancelled wait leaves it as it was.
     async fn before_write(&self, clock: TokioClock) {
-        if let Some(ready_at) = clock.instant(self.ready_at()) {
-            tokio::time::sleep_until(ready_at).await;
-        }
+        clock.sleep_until(self.ready_at()).await;
     }
 
     /// When the next frame may start
@@ -240,6 +238,27 @@ mod tests {
             tokio::time::advance(TIMER_RESOLUTION).await;
             assert!(write.poll().is_ready(), "the write didn't start in time");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_is_quiet_from_its_open_then_from_the_estimated_end_of_its_last_write() {
+        watchdog(async {
+            // the port's clock doesn't start at the runtime's
+            tokio::time::advance(Duration::from_millis(1234)).await;
+            let (stream, _peer) = tokio::io::duplex(1024);
+            let mut port = SerialPort::new(stream, 9600);
+            let opened = Instant::now();
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(port.quiet_from(), opened);
+
+            port.write(&[0; 8]).await.unwrap();
+            let on_the_line = CHAR_TIME_AT_9600.checked_mul(8).unwrap();
+            assert_eq!(
+                port.quiet_from(),
+                Instant::now().checked_add(on_the_line).unwrap()
+            );
+        })
+        .await
     }
 
     #[tokio::test(start_paused = true)]

@@ -49,4 +49,11 @@ impl TokioClock {
     pub(crate) fn instant(&self, time: MonotonicTime) -> Option<tokio::time::Instant> {
         self.epoch.checked_add(time.0)
     }
+
+    /// Wait until `time`, or not at all for a time past what Tokio can represent
+    pub(crate) async fn sleep_until(&self, time: MonotonicTime) {
+        if let Some(instant) = self.instant(time) {
+            tokio::time::sleep_until(instant).await;
+        }
+    }
 }
