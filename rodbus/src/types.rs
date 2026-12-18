@@ -935,7 +935,8 @@ mod tests {
         );
     }
 
-    /// `values` yields `expected` and stays exhausted after it, its length counting down to zero
+    /// `values` yields `expected` and stays exhausted after it, its exact size hint counting down to
+    /// zero
     fn check_iteration<T, I>(mut values: I, expected: &[Indexed<T>])
     where
         T: Copy + PartialEq + std::fmt::Debug,
@@ -943,15 +944,13 @@ mod tests {
     {
         assert_eq!(values.clone().collect::<Vec<_>>(), expected);
         for (remaining, value) in (1..=expected.len()).rev().zip(expected) {
-            assert_eq!(values.len(), remaining);
             assert_eq!(values.size_hint(), (remaining, Some(remaining)));
             assert_eq!(values.next(), Some(*value));
         }
-        assert_eq!(values.len(), 0);
         assert_eq!(values.size_hint(), (0, Some(0)));
         assert_eq!(values.next(), None);
         assert_eq!(values.next(), None);
-        assert_eq!(values.len(), 0);
+        assert_eq!(values.size_hint(), (0, Some(0)));
     }
 
     /// `parse` fails on `bytes` without their last byte, and with a byte added
