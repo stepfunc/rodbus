@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use tokio::time::Instant;
+
 use super::*;
-use crate::serial::test_util::with_crc;
+use crate::serial::test_util::{with_crc, TIMER_RESOLUTION};
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
 /// wrote nothing after the replies already read
@@ -197,6 +199,90 @@ async fn a_retry_sleep_ends_when_the_handle_is_dropped() {
         });
         assert_eq!(session.sleep_for(RETRY_DELAY).await, Err(Shutdown));
         assert_eq!(start.elapsed().as_secs(), DURING_THE_SLEEP.as_secs());
+    })
+    .await;
+}
+
+/// t3.5 at the default 9600 baud, in whole nanoseconds
+const T3_5: Duration = Duration::from_nanos(4_010_415);
+
+/// One character time at 9600 baud, in whole nanoseconds
+const CHAR_TIME: Duration = Duration::from_nanos(1_145_833);
+
+/// A reply to a read of one register: unit, function, byte count, the value and the CRC
+const REGISTER_REPLY_LENGTH: u32 = 7;
+
+/// An RTU session serving [`Values`] as unit 1 over a pipe timed as a serial line at 9600 baud,
+/// running in the background, and the peer
+fn timed_rtu_session() -> (
+    tokio::sync::mpsc::Sender<ServerCommand>,
+    tokio::io::DuplexStream,
+) {
+    let (commands, mut session) = rtu_values_session();
+    let (local, peer) = tokio::io::duplex(64);
+    tokio::spawn(async move {
+        session
+            .run(&mut PhysLayer::new_serial_duplex(local, 9600))
+            .await
+    });
+    (commands, peer)
+}
+
+/// Read a reply of `N` bytes and return it with when it arrived
+async fn reply_at<const N: usize>(peer: &mut tokio::io::DuplexStream) -> ([u8; N], Instant) {
+    let mut reply = [0u8; N];
+    peer.read_exact(&mut reply).await.unwrap();
+    (reply, Instant::now())
+}
+
+/// Check that `elapsed` is `expected`, to the timer's resolution
+fn assert_waited(elapsed: Duration, expected: Duration) {
+    assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
+    assert!(
+        elapsed <= expected.checked_add(TIMER_RESOLUTION).unwrap(),
+        "{elapsed:?} > {expected:?} + {TIMER_RESOLUTION:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rtu_reply_starts_once_the_line_has_been_quiet_for_t3_5_after_the_request() {
+    crate::common::test_support::watchdog(async {
+        let (_commands, mut peer) = timed_rtu_session();
+        // long after the port opened, so only the request decides the wait
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        peer.write_all(&with_crc(&[0x01, 0x03, 0x00, 0x10, 0x00, 0x01]))
+            .await
+            .unwrap();
+        let sent = Instant::now();
+        let (reply, at) = reply_at::<7>(&mut peer).await;
+        assert_eq!(reply.to_vec(), with_crc(&[0x01, 0x03, 0x02, 0x00, 0x10]));
+        assert_waited(at.duration_since(sent), T3_5);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
+    crate::common::test_support::watchdog(async {
+        let (_commands, mut peer) = timed_rtu_session();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // both requests arrive at once, before either reply
+        let first = with_crc(&[0x01, 0x03, 0x00, 0x10, 0x00, 0x01]);
+        let second = with_crc(&[0x01, 0x03, 0x00, 0x20, 0x00, 0x01]);
+        peer.write_all(&[first, second].concat()).await.unwrap();
+
+        let (reply, first_at) = reply_at::<7>(&mut peer).await;
+        assert_eq!(reply.to_vec(), with_crc(&[0x01, 0x03, 0x02, 0x00, 0x10]));
+        let (reply, second_at) = reply_at::<7>(&mut peer).await;
+        assert_eq!(reply.to_vec(), with_crc(&[0x01, 0x03, 0x02, 0x00, 0x20]));
+        // the first reply is still on the line for one character time per byte after its write
+        let first_on_the_line = CHAR_TIME.checked_mul(REGISTER_REPLY_LENGTH).unwrap();
+        assert_waited(
+            second_at.duration_since(first_at),
+            first_on_the_line.checked_add(T3_5).unwrap(),
+        );
     })
     .await;
 }

@@ -308,8 +308,16 @@ mod tests {
     mod rtu;
     mod session_model;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::*;
-    use crate::common::test_support::Link;
+    use crate::common::test_support::{mbap, watchdog, Link};
+    #[cfg(feature = "enable-tls")]
+    use crate::server::{AuthorizationHandler, ServerHandlerType};
+    #[cfg(feature = "enable-tls")]
+    use crate::tcp::tls::server::RoleAuthorizer;
+    #[cfg(feature = "enable-tls")]
+    use crate::AddressRange;
 
     /// Holding registers hold their address
     struct Values;
@@ -384,6 +392,97 @@ mod tests {
             let (ended, session) = task.await.unwrap();
             assert_eq!(ended, SessionEnd::Shutdown);
             assert_eq!(session.decode, level);
+        })
+        .await;
+    }
+
+    /// The PDU of a read of the holding register at 0x10
+    const READ_REGISTER_0X10: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
+
+    /// The PDU of the reply to [`READ_REGISTER_0X10`] from [`Values`]
+    const REGISTER_0X10: [u8; 4] = [0x03, 0x02, 0x00, 0x10];
+
+    /// Runs `session` over a pipe in the background, returning the peer and how the session ends
+    fn run_over_pipe<T: RequestHandler>(
+        mut session: SessionTask<T>,
+    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>) {
+        let (local, peer) = tokio::io::duplex(1024);
+        let task =
+            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+        (peer, task)
+    }
+
+    #[tokio::test]
+    async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_session_ends() {
+        watchdog(async {
+            let (_commands, rx) = tokio::sync::mpsc::channel(1);
+            let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
+            let (mut peer, task) = run_over_pipe(unauthorized(Link::Tcp, handlers, rx));
+
+            // protocol id 1 isn't Modbus
+            let bad_header = [0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x01];
+            let request = mbap(1, 1, &READ_REGISTER_0X10);
+            // one write, so the session reads both before it answers
+            peer.write_all(&[request.as_slice(), &bad_header].concat())
+                .await
+                .unwrap();
+
+            let mut written = Vec::new();
+            peer.read_to_end(&mut written).await.unwrap();
+            assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
+            assert_eq!(
+                task.await.unwrap(),
+                SessionEnd::Read(ReadError::BadFrame(FrameParseError::UnknownProtocolId(1)))
+            );
+        })
+        .await;
+    }
+
+    /// Allows a read of holding registers only while the handler of the unit it's for isn't
+    /// locked
+    #[cfg(feature = "enable-tls")]
+    struct AllowsWhileUnlocked(ServerHandlerType<Values>);
+
+    #[cfg(feature = "enable-tls")]
+    impl AuthorizationHandler for AllowsWhileUnlocked {
+        fn read_holding_registers(
+            &self,
+            _unit_id: UnitId,
+            _range: AddressRange,
+            _role: &str,
+        ) -> Authorization {
+            match self.0.try_lock() {
+                Ok(_) => Authorization::Allow,
+                Err(_) => Authorization::Deny,
+            }
+        }
+    }
+
+    /// An authorization handler that reaches the same handler, as an FFI callback updating the
+    /// unit's values does, would deadlock if it were asked while the session holds the lock
+    #[cfg(feature = "enable-tls")]
+    #[tokio::test]
+    async fn a_request_is_authorized_before_its_handler_is_locked() {
+        watchdog(async {
+            let handler = Values.wrap();
+            let authorizer = AllowsWhileUnlocked(handler.clone());
+            let auth = AuthorizationType::Handler(RoleAuthorizer::new(
+                std::sync::Arc::new(authorizer),
+                "operator".to_string(),
+            ));
+            let (_commands, rx) = tokio::sync::mpsc::channel(1);
+            let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
+            let session = SessionTask::tcp(handlers, auth, rx, DecodeLevel::nothing());
+            let (mut peer, _task) = run_over_pipe(session);
+
+            peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
+                .await
+                .unwrap();
+            // the session ends once it has answered what it read
+            peer.shutdown().await.unwrap();
+            let mut written = Vec::new();
+            peer.read_to_end(&mut written).await.unwrap();
+            assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
         })
         .await;
     }
