@@ -356,14 +356,21 @@ mod tests {
     fn serve<T: RequestHandler>(
         new: impl FnOnce(tokio::sync::mpsc::Receiver<ServerCommand>) -> SessionTask<T>,
     ) -> tokio::io::DuplexStream {
+        run_session(new).0
+    }
+
+    /// Like [`serve`], also returning how the session ends
+    fn run_session<T: RequestHandler>(
+        new: impl FnOnce(tokio::sync::mpsc::Receiver<ServerCommand>) -> SessionTask<T>,
+    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>) {
         let (commands_tx, commands) = tokio::sync::mpsc::channel(1);
         let mut session = new(commands);
         let (local, peer) = tokio::io::duplex(1024);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _commands_tx = commands_tx;
             session.run(&mut PhysLayer::new_duplex(local)).await
         });
-        peer
+        (peer, task)
     }
 
     #[tokio::test]
@@ -402,22 +409,12 @@ mod tests {
     /// The PDU of the reply to [`READ_REGISTER_0X10`] from [`Values`]
     const REGISTER_0X10: [u8; 4] = [0x03, 0x02, 0x00, 0x10];
 
-    /// Runs `session` over a pipe in the background, returning the peer and how the session ends
-    fn run_over_pipe<T: RequestHandler>(
-        mut session: SessionTask<T>,
-    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>) {
-        let (local, peer) = tokio::io::duplex(1024);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-        (peer, task)
-    }
-
     #[tokio::test]
     async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_session_ends() {
         watchdog(async {
-            let (_commands, rx) = tokio::sync::mpsc::channel(1);
             let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
-            let (mut peer, task) = run_over_pipe(unauthorized(Link::Tcp, handlers, rx));
+            let (mut peer, task) =
+                run_session(|commands| unauthorized(Link::Tcp, handlers, commands));
 
             // protocol id 1 isn't Modbus
             let bad_header = [0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x01];
@@ -470,10 +467,10 @@ mod tests {
                 std::sync::Arc::new(authorizer),
                 "operator".to_string(),
             ));
-            let (_commands, rx) = tokio::sync::mpsc::channel(1);
             let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
-            let session = SessionTask::tcp(handlers, auth, rx, DecodeLevel::nothing());
-            let (mut peer, _task) = run_over_pipe(session);
+            let mut peer = serve(|commands| {
+                SessionTask::tcp(handlers, auth, commands, DecodeLevel::nothing())
+            });
 
             peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
                 .await
