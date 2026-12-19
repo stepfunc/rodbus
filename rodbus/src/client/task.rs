@@ -97,9 +97,9 @@ enum ExchangeError {
     /// consecutive timeouts
     Timeout,
     /// The request failed on its own (an exception, a bad response, ...); the session goes on.
-    /// The frame writer and the request handlers report a [`RequestError`], so the type doesn't
-    /// rule out [`RequestError::ResponseTimeout`] here, but none of them reports one: only the
-    /// deadline does, as [`ExchangeError::Timeout`]
+    /// The request handlers report a [`RequestError`], so the type doesn't rule out
+    /// [`RequestError::ResponseTimeout`] here, but none of them reports one: only the deadline
+    /// does, as [`ExchangeError::Timeout`]
     Rejected(RequestError),
 }
 
@@ -360,7 +360,7 @@ impl ClientLoop {
                 &request.details,
                 self.decode,
             )
-            .map_err(ExchangeError::Rejected)?;
+            .map_err(|err| ExchangeError::Rejected(err.into()))?;
 
         // the timeout covers sending the request as well as receiving the response. Both phases
         // share one wait (a broadcast write replaces it once sent), so the request has at most one timer

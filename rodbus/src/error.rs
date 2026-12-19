@@ -6,6 +6,8 @@
 
 use scursor::WriteError;
 
+use crate::common::traits::FormatError;
+
 /// The task processing requests has terminated
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shutdown;
@@ -64,14 +66,7 @@ impl std::fmt::Display for RequestError {
 
 impl From<WriteError> for RequestError {
     fn from(err: WriteError) -> Self {
-        match err {
-            WriteError::WriteOverflow { remaining, written } => {
-                RequestError::Internal(InternalError::InsufficientWriteSpace(written, remaining))
-            }
-            WriteError::NumericOverflow | WriteError::BadSeek { .. } => {
-                RequestError::Internal(InternalError::BadSeekOperation)
-            }
-        }
+        FormatError::from(err).into()
     }
 }
 

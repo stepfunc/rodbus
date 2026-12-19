@@ -11,9 +11,9 @@ use crate::common::frame::{
 };
 use crate::common::function::{is_exception, FunctionCode};
 use crate::common::phys::PhysLayer;
-use crate::common::traits::Serialize;
+use crate::common::traits::{FormatError, Serialize};
 use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
-use crate::error::{FrameParseError, InternalError, RequestError};
+use crate::error::{FrameParseError, InternalError};
 use crate::serial::crc::crc;
 use crate::serial::time::{MonotonicTime, TokioClock};
 use crate::types::UnitId;
@@ -463,7 +463,7 @@ pub(crate) fn format_rtu_pdu<T: Serialize>(
     destination: FrameDestination,
     function: FunctionField,
     msg: &T,
-) -> Result<FrameInfo, RequestError> {
+) -> Result<FrameInfo, FormatError> {
     let start_frame = cursor.position();
     cursor.write_u8(destination.value())?;
     cursor.write_u8(function.get_value())?;
@@ -529,7 +529,7 @@ mod tests {
 
     use crate::common::frame::{FramedReader, ReadError};
     use crate::common::phys::PhysLayer;
-    use crate::error::InternalError;
+    use crate::error::{InternalError, RequestError};
     use crate::serial::test_util::{with_crc, TIMER_RESOLUTION};
     use crate::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 
@@ -1523,7 +1523,7 @@ mod tests {
     }
 
     impl<'a> Serialize for MockMessage<'a> {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
             // the frame without its unit id, function code and CRC
             let body = self
                 .frame
@@ -1541,9 +1541,9 @@ mod tests {
     struct FailingMessage;
 
     impl Serialize for FailingMessage {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
             cursor.write_u8(0xAA)?;
-            Err(RequestError::Internal(InternalError::BadByteCount(7)))
+            Err(FormatError::Internal(InternalError::BadByteCount(7)))
         }
     }
 
@@ -1623,7 +1623,7 @@ mod tests {
         );
         assert_eq!(
             result.err(),
-            Some(RequestError::Internal(
+            Some(FormatError::Internal(
                 InternalError::InsufficientWriteSpace(2, 1)
             ))
         );
@@ -1641,7 +1641,7 @@ mod tests {
         );
         assert_eq!(
             result.err(),
-            Some(RequestError::Internal(InternalError::BadByteCount(7)))
+            Some(FormatError::Internal(InternalError::BadByteCount(7)))
         );
     }
 

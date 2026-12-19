@@ -8,9 +8,9 @@ use crate::common::buffer::ReadBuffer;
 use crate::common::frame::{
     Frame, FrameHeader, FrameInfo, FrameType, FunctionField, PduLength, TxId,
 };
-use crate::common::traits::Serialize;
+use crate::common::traits::{FormatError, Serialize};
 use crate::decode::FrameDecodeLevel;
-use crate::error::{FrameParseError, InternalError, RequestError};
+use crate::error::{FrameParseError, InternalError};
 use crate::types::UnitId;
 
 use scursor::WriteCursor;
@@ -125,7 +125,7 @@ pub(crate) fn format_mbap<T: Serialize>(
     tx_id: TxId,
     function: FunctionField,
     msg: &T,
-) -> Result<FrameInfo, RequestError> {
+) -> Result<FrameInfo, FormatError> {
     // Write header
     cursor.write_u16_be(tx_id.to_u16())?;
     cursor.write_u16_be(0)?; // protocol id
@@ -217,7 +217,7 @@ mod tests {
     }
 
     impl Serialize for MockBody<'_> {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
             for b in self.body {
                 cursor.write_u8(*b)?;
             }

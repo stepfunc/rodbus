@@ -7,7 +7,7 @@
 use std::fmt::Display;
 
 use crate::common::function::FunctionCode;
-use crate::common::traits::Serialize;
+use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, RequestError};
 use crate::types::{AddressRange, Indexed};
@@ -125,7 +125,7 @@ impl<K: ReadKind> ReadRequest<K> {
         Self::new(request, Promise::oneshot(tx))
     }
 
-    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         K::addresses(self.request).serialize(cursor)
     }
 

@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
-use crate::common::traits::{Loggable, LoggableDisplay, Serialize};
+use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::{FrameParseError, RequestError};
 use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
 use crate::types::UnitId;
@@ -323,7 +323,7 @@ pub(crate) fn format<T: Serialize>(
     header: FrameHeader,
     function: FunctionField,
     body: &T,
-) -> Result<FrameInfo, RequestError> {
+) -> Result<FrameInfo, FormatError> {
     match header {
         FrameHeader::Tcp { unit_id, tx_id } => {
             crate::tcp::frame::format_mbap(cursor, unit_id, tx_id, function, body)
@@ -442,14 +442,14 @@ impl FrameWriter {
         function: FunctionCode,
         body: &T,
         log: L,
-    ) -> Result<&[u8], RequestError>
+    ) -> Result<&[u8], FormatError>
     where
         T: Serialize + Loggable,
         L: TxLog,
     {
         match self.format_generic(header, FunctionField::Valid(function), body, log) {
             Ok(len) => Ok(self.frame(len)),
-            Err(RequestError::Exception(ex)) => {
+            Err(FormatError::Exception(ex)) => {
                 self.format_ex(header, ExceptionFor::Function(function), ex, log)
             }
             Err(err) => Err(err),
@@ -463,7 +463,7 @@ impl FrameWriter {
         function: FunctionCode,
         body: &T,
         log: L,
-    ) -> Result<&[u8], RequestError>
+    ) -> Result<&[u8], FormatError>
     where
         T: Serialize + Loggable,
         L: TxLog,
@@ -478,7 +478,7 @@ impl FrameWriter {
         function: ExceptionFor,
         ex: ExceptionCode,
         log: L,
-    ) -> Result<&[u8], RequestError> {
+    ) -> Result<&[u8], FormatError> {
         let len = self.format_generic(header, function.into(), &ex, log)?;
 
         Ok(self.frame(len))
@@ -495,7 +495,7 @@ impl FrameWriter {
         function: FunctionField,
         body: &T,
         log: L,
-    ) -> Result<usize, RequestError>
+    ) -> Result<usize, FormatError>
     where
         T: Serialize + Loggable,
         L: TxLog,
@@ -622,10 +622,10 @@ mod tests {
     }
 
     /// A reply body that writes two bytes and then fails with its error
-    struct FailsAfterTwoBytes(RequestError);
+    struct FailsAfterTwoBytes(FormatError);
 
     impl Serialize for FailsAfterTwoBytes {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
             cursor.write_u8(0x02)?;
             cursor.write_u8(0xAA)?;
             Err(self.0)
@@ -646,8 +646,8 @@ mod tests {
     fn format_failing_reply(
         writer: &mut FrameWriter,
         header: FrameHeader,
-        error: RequestError,
-    ) -> Result<&[u8], RequestError> {
+        error: FormatError,
+    ) -> Result<&[u8], FormatError> {
         writer.format_reply(
             header,
             FunctionCode::ReadHoldingRegisters,
@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn format_reply_returns_a_body_error_that_isnt_an_exception() {
-        let error = RequestError::Internal(crate::error::InternalError::BadByteCount(256));
+        let error = FormatError::Internal(crate::error::InternalError::BadByteCount(256));
         let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
         assert_eq!(
             format_failing_reply(&mut FrameWriter::new(), header, error),
@@ -669,7 +669,7 @@ mod tests {
     #[test]
     fn format_reply_replaces_a_partial_body_with_an_mbap_exception_frame() {
         let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
-        let error = RequestError::Exception(ExceptionCode::IllegalDataAddress);
+        let error = FormatError::Exception(ExceptionCode::IllegalDataAddress);
         assert_eq!(
             format_failing_reply(&mut FrameWriter::new(), header, error),
             Ok(&[0x00, 0x07, 0x00, 0x00, 0x00, 0x03, 0x01, 0x83, 0x02][..])
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn format_reply_replaces_a_partial_body_with_an_rtu_exception_frame() {
         let header = FrameHeader::new_rtu_header(FrameDestination::UnitId(UnitId::new(1)));
-        let error = RequestError::Exception(ExceptionCode::IllegalDataAddress);
+        let error = FormatError::Exception(ExceptionCode::IllegalDataAddress);
         // the CRC of 01 83 02 is 0xF1C0, low byte first
         assert_eq!(
             format_failing_reply(&mut FrameWriter::new(), header, error),

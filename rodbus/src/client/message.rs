@@ -16,7 +16,7 @@ use crate::client::requests::read_bits::{self, ReadBits};
 use crate::client::requests::read_registers::{self, ReadRegisters};
 use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
 use crate::client::requests::write_single::SingleWrite;
-use crate::common::traits::Serialize;
+use crate::common::traits::{FormatError, Serialize};
 use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 
 use scursor::{ReadCursor, WriteCursor};
@@ -270,7 +270,7 @@ impl RequestDetails {
 }
 
 impl Serialize for RequestDetails {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         match self {
             RequestDetails::ReadCoils(x) => x.serialize(cursor),
             RequestDetails::ReadDiscreteInputs(x) => x.serialize(cursor),
