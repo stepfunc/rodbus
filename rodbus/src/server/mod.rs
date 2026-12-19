@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 mod address_filter;
-mod control;
+pub(crate) mod control;
 pub(crate) mod handler;
 pub(crate) mod request;
 pub(crate) mod response;

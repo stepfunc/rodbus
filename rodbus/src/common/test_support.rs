@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::server::ServerHandle;
 use crate::types::Indexed;
 
 /// Single coil writes and their bytes, from the example of MODBUS Application Protocol
@@ -146,4 +147,27 @@ pub(crate) fn mbap(tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
     let mut frame = vec![tx_high, tx_low, 0, 0, len_high, len_low];
     frame.extend_from_slice(&unit_and_pdu);
     frame
+}
+
+/// How a test stops a server
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Stop {
+    Shutdown,
+    DropHandle,
+}
+
+impl Stop {
+    pub(crate) const ALL: [Self; 2] = [Self::Shutdown, Self::DropHandle];
+
+    /// Stop the server through `handle`; a shutdown returns the handle, so that keeping it
+    /// shows the shutdown alone stopped the server
+    pub(crate) fn apply(self, handle: ServerHandle) -> Option<ServerHandle> {
+        match self {
+            Self::Shutdown => {
+                handle.shutdown();
+                Some(handle)
+            }
+            Self::DropHandle => None,
+        }
+    }
 }
