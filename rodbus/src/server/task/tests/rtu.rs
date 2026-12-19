@@ -332,8 +332,8 @@ async fn a_dropped_handle_ends_an_rtu_session_before_input_read_after_it() {
     .await;
 }
 
-// catches a wait for a reply's gap that doesn't watch the handle, which would write the reply
-// once the gap ends
+// catches a wait for a reply's gap that doesn't watch the handle, which would end the session
+// only once the gap ends
 #[tokio::test(start_paused = true)]
 async fn a_dropped_handle_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() {
     crate::common::test_support::watchdog(async {
