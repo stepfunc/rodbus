@@ -1,0 +1,289 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! The server core's tokens, driven by hand: what each poll offers, and what dropping a token
+//! leaves
+
+use std::time::Duration;
+
+use super::*;
+use crate::common::test_support::mbap;
+use crate::common::time::MonotonicTime;
+use crate::common::token::{Action, Read, Wait};
+use crate::error::FrameParseError;
+use crate::exception::ExceptionCode;
+use crate::server::{Authorization, RequestHandler};
+use crate::types::{Indexed, UnitId};
+
+/// Records the registers written to it
+#[derive(Default)]
+struct Registers {
+    written: Vec<Indexed<u16>>,
+}
+
+impl RequestHandler for Registers {
+    fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
+        self.written.push(value);
+        Ok(())
+    }
+}
+
+/// Unit 1, served by a handler with nothing to lock or authorize
+struct UnitOne<'a>(&'a mut Registers);
+
+impl Units for UnitOne<'_> {
+    type Handler = Registers;
+
+    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Registers> + '_> {
+        (id == UnitId::new(1)).then_some(Unlocked(&mut *self.0))
+    }
+
+    #[cfg(feature = "serial")]
+    fn with_each<F: FnMut(&mut Registers)>(&mut self, mut f: F) {
+        f(self.0);
+    }
+}
+
+struct Unlocked<'a>(&'a mut Registers);
+
+impl Unit for Unlocked<'_> {
+    type Handler = Registers;
+
+    fn authorize(&self, _: RequestKind) -> Authorization {
+        Authorization::Allow
+    }
+
+    fn with_handler<R, F: FnOnce(&mut Registers) -> R>(self, f: F) -> R {
+        f(self.0)
+    }
+}
+
+/// What a poll offered, to compare
+#[derive(Debug, PartialEq)]
+enum Polled {
+    Transmit(Vec<u8>),
+    Input,
+    Read(Option<MonotonicTime>),
+    Close(FrameParseError),
+}
+
+impl From<Action<'_, Server>> for Polled {
+    fn from(action: Action<'_, Server>) -> Self {
+        match action {
+            Action::Transmit { tx } => Polled::Transmit(tx.chunk().to_vec()),
+            Action::Input { .. } => Polled::Input,
+            Action::Wait {
+                wait: Wait::Read { deadline, .. },
+            } => Polled::Read(deadline),
+            Action::Close { fault } => Polled::Close(fault),
+        }
+    }
+}
+
+/// The time `ms` milliseconds after the epoch
+fn at(ms: u64) -> MonotonicTime {
+    MonotonicTime::from_elapsed(Duration::from_millis(ms))
+}
+
+/// What `server` offers when polled at `now`
+fn poll(server: &mut Server, now: MonotonicTime) -> Polled {
+    server.poll(now).into()
+}
+
+/// The read `server` offers when polled at `now`
+fn read(server: &mut Server, now: MonotonicTime) -> Read<'_, Server> {
+    match server.poll(now) {
+        Action::Wait {
+            wait: Wait::Read { read, .. },
+        } => read,
+        other => panic!("expected a read, got {:?}", Polled::from(other)),
+    }
+}
+
+/// Poll `server` at `polled` for a read, which completes with `bytes` at `completed`
+fn feed(server: &mut Server, bytes: &[u8], polled: MonotonicTime, completed: MonotonicTime) {
+    let mut read = read(server, polled);
+    for (dest, src) in read.space().iter_mut().zip(bytes) {
+        *dest = *src;
+    }
+    read.received(bytes.len(), completed);
+}
+
+/// Handle the input `server` offers at `now` with `handler` as unit 1
+fn handle(server: &mut Server, now: MonotonicTime, handler: &mut Registers) {
+    match server.poll(now) {
+        Action::Input { input } => input.handle(&mut UnitOne(handler)).unwrap(),
+        other => panic!("expected input, got {:?}", Polled::from(other)),
+    }
+}
+
+/// Write the reply `server` offers at `now`
+fn write(server: &mut Server, now: MonotonicTime) {
+    match server.poll(now) {
+        Action::Transmit { tx } => tx.written(now),
+        other => panic!("expected a reply, got {:?}", Polled::from(other)),
+    }
+}
+
+/// The PDU of a write of `value` to the holding register at `index`, which a successful write
+/// echoes
+fn write_register(index: u16, value: u16) -> Vec<u8> {
+    [&[0x06][..], &index.to_be_bytes(), &value.to_be_bytes()].concat()
+}
+
+/// The first of [`two_writes`], and its reply
+fn first_write() -> Vec<u8> {
+    mbap(1, 1, &write_register(0x10, 0xAA))
+}
+
+/// The second of [`two_writes`], and its reply
+fn second_write() -> Vec<u8> {
+    mbap(2, 1, &write_register(0x20, 0xBB))
+}
+
+/// Two writes of registers to unit 1, pipelined
+fn two_writes() -> Vec<u8> {
+    [first_write(), second_write()].concat()
+}
+
+// catches a core that takes the next request while a reply is staged, so the second write runs
+// before the first is answered, and one that drops a reply whose write was dropped
+#[test]
+fn a_reply_whose_write_is_dropped_is_offered_again_before_the_next_request_runs() {
+    let mut server = Server::tcp();
+    let mut handler = Registers::default();
+    feed(&mut server, &two_writes(), at(0), at(0));
+    handle(&mut server, at(0), &mut handler);
+
+    assert_eq!(poll(&mut server, at(0)), Polled::Transmit(first_write()));
+    assert_eq!(poll(&mut server, at(1)), Polled::Transmit(first_write()));
+    assert_eq!(handler.written, [Indexed::new(0x10, 0xAA)]);
+}
+
+// catches a core that parses only when bytes arrive, so a request read with the one before it
+// waits for another read after that one's reply is written
+#[test]
+fn a_request_read_with_the_one_before_it_is_handed_over_once_that_reply_is_written() {
+    let mut server = Server::tcp();
+    let mut handler = Registers::default();
+    feed(&mut server, &two_writes(), at(0), at(0));
+    handle(&mut server, at(0), &mut handler);
+    write(&mut server, at(0));
+
+    handle(&mut server, at(0), &mut handler);
+    assert_eq!(poll(&mut server, at(0)), Polled::Transmit(second_write()));
+    assert_eq!(
+        handler.written,
+        [Indexed::new(0x10, 0xAA), Indexed::new(0x20, 0xBB)]
+    );
+}
+
+// catches a core that gives up the request when it offers it, so a dropped input is lost, and
+// one that runs it again
+#[test]
+fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
+    let mut server = Server::tcp();
+    let mut handler = Registers::default();
+    feed(&mut server, &first_write(), at(0), at(0));
+
+    assert_eq!(poll(&mut server, at(0)), Polled::Input);
+    handle(&mut server, at(1), &mut handler);
+    assert_eq!(poll(&mut server, at(1)), Polled::Transmit(first_write()));
+    assert_eq!(handler.written, [Indexed::new(0x10, 0xAA)]);
+}
+
+/// Over RTU: the line's silence ends partial requests, never whole ones
+#[cfg(feature = "serial")]
+mod rtu {
+    use super::*;
+    use crate::serial::test_util::rtu;
+    use crate::serial::timing::MIN_RTU_SILENCE;
+
+    /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`]
+    const BAUD_RATE: u32 = 9600;
+
+    /// A read of the holding register at 0x10 from unit 1
+    fn read_register() -> Vec<u8> {
+        rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x01])
+    }
+
+    /// When the silence ends after bytes that arrived at 5 ms
+    fn silence_ends() -> MonotonicTime {
+        at(5).checked_add(MIN_RTU_SILENCE).unwrap()
+    }
+
+    /// The nanosecond before the silence ends
+    fn just_before_the_silence_ends() -> MonotonicTime {
+        at(5)
+            .checked_add(
+                MIN_RTU_SILENCE
+                    .checked_sub(Duration::from_nanos(1))
+                    .unwrap(),
+            )
+            .unwrap()
+    }
+
+    // catches a reader that checks the silence before it parses, which drops a whole request
+    // read with the one before it once that one's reply takes longer than the silence
+    #[test]
+    fn a_whole_request_read_with_another_is_handed_over_however_late() {
+        let mut server = Server::rtu(BAUD_RATE);
+        let mut handler = Registers::default();
+        let first = rtu(1, &write_register(0x10, 0xAA));
+        let second = rtu(1, &write_register(0x20, 0xBB));
+        feed(&mut server, &[first, second.clone()].concat(), at(0), at(0));
+        handle(&mut server, at(0), &mut handler);
+        let late = at(1000);
+        write(&mut server, late);
+
+        handle(&mut server, late, &mut handler);
+        assert_eq!(poll(&mut server, late), Polled::Transmit(second));
+    }
+
+    // catches a partial request kept past its silence or dropped before it ends (the deadline is
+    // inclusive), a wait without the silence's deadline, and a core that only drops a partial
+    // request when more bytes arrive
+    #[test]
+    fn a_poll_when_the_silence_ends_drops_a_partial_request() {
+        let mut server = Server::rtu(BAUD_RATE);
+        let request = read_register();
+        feed(&mut server, &request[..3], at(0), at(5));
+
+        assert_eq!(poll(&mut server, at(5)), Polled::Read(Some(silence_ends())));
+        assert_eq!(
+            poll(&mut server, just_before_the_silence_ends()),
+            Polled::Read(Some(silence_ends()))
+        );
+        assert_eq!(poll(&mut server, silence_ends()), Polled::Read(None));
+    }
+
+    // catches a read that completes a partial request the silence ended before the read
+    // completed, and the silence timed from when the read was polled for rather than completed
+    #[test]
+    fn bytes_read_once_the_silence_ended_a_partial_request_dont_complete_it() {
+        let request = read_register();
+        let mut server = Server::rtu(BAUD_RATE);
+        feed(&mut server, &request[..3], at(0), at(5));
+        feed(&mut server, &request[3..], at(5), silence_ends());
+        assert_eq!(
+            poll(&mut server, silence_ends()),
+            Polled::Read(Some(silence_ends().checked_add(MIN_RTU_SILENCE).unwrap()))
+        );
+
+        let mut server = Server::rtu(BAUD_RATE);
+        feed(&mut server, &request[..3], at(0), at(5));
+        feed(
+            &mut server,
+            &request[3..],
+            at(5),
+            just_before_the_silence_ends(),
+        );
+        assert_eq!(
+            poll(&mut server, just_before_the_silence_ends()),
+            Polled::Input
+        );
+    }
+}

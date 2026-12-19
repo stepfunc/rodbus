@@ -11,5 +11,8 @@
 mod core;
 mod units;
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) use self::core::*;
 pub(crate) use units::*;
