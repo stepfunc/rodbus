@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio_rustls::rustls;
 
 use crate::common::phys::{PhysLayer, Socket};
-use crate::server::request::{Request, WriteRequest};
+use crate::server::session::RequestKind;
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler};
 use crate::tcp::tls::{handshake, CertificateMode, HandshakeError, MinTlsVersion, TlsError};
@@ -125,40 +125,42 @@ impl RoleAuthorizer {
     }
 
     /// Asks the handler whether the role may make `request` to `unit_id`, logging a denial
-    pub(crate) fn is_authorized(&self, unit_id: UnitId, request: &Request) -> Authorization {
+    pub(crate) fn is_authorized(&self, unit_id: UnitId, request: RequestKind) -> Authorization {
         let result = self.check(unit_id, request);
         if let Authorization::Deny = result {
             tracing::warn!(
                 "Role \"{}\" not authorized for request: {:?}",
                 self.role,
-                request.get_function()
+                request.function()
             );
         }
         result
     }
 
-    fn check(&self, unit_id: UnitId, request: &Request) -> Authorization {
+    fn check(&self, unit_id: UnitId, request: RequestKind) -> Authorization {
         let handler = self.handler.as_ref();
         let role = self.role.as_str();
         match request {
-            Request::ReadCoils(x) => handler.read_coils(unit_id, x.get(), role),
-            Request::ReadDiscreteInputs(x) => handler.read_discrete_inputs(unit_id, x.get(), role),
-            Request::ReadHoldingRegisters(x) => {
-                handler.read_holding_registers(unit_id, x.get(), role)
+            RequestKind::ReadCoils(range) => handler.read_coils(unit_id, range, role),
+            RequestKind::ReadDiscreteInputs(range) => {
+                handler.read_discrete_inputs(unit_id, range, role)
             }
-            Request::ReadInputRegisters(x) => handler.read_input_registers(unit_id, x.get(), role),
-            Request::Write(write) => match write {
-                WriteRequest::SingleCoil(x) => handler.write_single_coil(unit_id, x.index, role),
-                WriteRequest::SingleRegister(x) => {
-                    handler.write_single_register(unit_id, x.index, role)
-                }
-                WriteRequest::MultipleCoils(x) => {
-                    handler.write_multiple_coils(unit_id, x.range, role)
-                }
-                WriteRequest::MultipleRegisters(x) => {
-                    handler.write_multiple_registers(unit_id, x.range, role)
-                }
-            },
+            RequestKind::ReadHoldingRegisters(range) => {
+                handler.read_holding_registers(unit_id, range, role)
+            }
+            RequestKind::ReadInputRegisters(range) => {
+                handler.read_input_registers(unit_id, range, role)
+            }
+            RequestKind::WriteSingleCoil(index) => handler.write_single_coil(unit_id, index, role),
+            RequestKind::WriteSingleRegister(index) => {
+                handler.write_single_register(unit_id, index, role)
+            }
+            RequestKind::WriteMultipleCoils(range) => {
+                handler.write_multiple_coils(unit_id, range, role)
+            }
+            RequestKind::WriteMultipleRegisters(range) => {
+                handler.write_multiple_registers(unit_id, range, role)
+            }
         }
     }
 }

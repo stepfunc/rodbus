@@ -23,8 +23,11 @@
 //! - the handler's exception once it fails, a read stopping at the first address it fails at;
 //! - otherwise the values read or the write's echo.
 //!
-//! The requests are written back to back and the session handles them in order, so everything it
-//! writes until the requests end is compared with the model's replies in one piece, without timing.
+//! The session handles the requests in order, so everything it writes until the requests end is
+//! compared with the model's replies in one piece. Over TCP the requests are written back to back.
+//! Over RTU each is written once the session has gone quiet, as a master on a half-duplex line
+//! does: a request read behind others would wait out their replies' time on the line and the
+//! silence would drop it while still partial. The core's own tests cover requests read together.
 //!
 //! Fixed cases send chosen requests through the same check, and also state literally the bytes
 //! the session writes, the calls its handlers get and the kinds of the requests, so the
@@ -785,6 +788,11 @@ fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
     (model.seen, kinds)
 }
 
+/// How long an RTU case waits after each request, on the paused clock: longer than any reply and
+/// its gap take on the line at any baud rate (the largest is under 10 s at 300 baud)
+#[cfg(feature = "serial")]
+const RTU_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Runs a session of `case`, and returns what it did
 async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     let mut handlers = ServerHandlerMap::new();
@@ -816,16 +824,25 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     };
 
     // write every request, then end the session, while reading all it writes until it ends
-    let requests: Vec<u8> = case
+    let requests: Vec<Vec<u8>> = case
         .requests
         .iter()
-        .flat_map(|request| frame(link, request.tx_id, request.unit, &request.pdu))
+        .map(|request| frame(link, request.tx_id, request.unit, &request.pdu))
         .collect();
     let (mut from_session, mut to_session) = tokio::io::split(peer);
     let mut replies = vec![];
     let (written, read) = tokio::join!(
         async {
-            to_session.write_all(&requests).await?;
+            match link {
+                Link::Tcp => to_session.write_all(&requests.concat()).await?,
+                #[cfg(feature = "serial")]
+                Link::Rtu => {
+                    for request in &requests {
+                        to_session.write_all(request).await?;
+                        tokio::time::sleep(RTU_PAUSE).await;
+                    }
+                }
+            }
             to_session.shutdown().await
         },
         from_session.read_to_end(&mut replies)
@@ -853,7 +870,7 @@ fn check(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
         kinds.last().is_some_and(|probe| probe.is_answered()),
         "the probe is answered"
     );
-    // on the paused clock the RTU reader's silence timer can't expire while bytes are in flight
+    // on the paused clock an RTU request's bytes arrive together, so its silence can't end it
     assert_eq!(run_paused(execute_case(link, auth, case)), expected);
     (expected, kinds)
 }

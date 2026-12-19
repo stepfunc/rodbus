@@ -11,11 +11,11 @@ use crate::common::frame::{
 };
 use crate::common::function::{is_exception, FunctionCode};
 use crate::common::phys::PhysLayer;
+use crate::common::time::{MonotonicTime, TokioClock};
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
 use crate::error::{FrameParseError, InternalError};
 use crate::serial::crc::crc;
-use crate::serial::time::{MonotonicTime, TokioClock};
 use crate::types::UnitId;
 
 use std::num::NonZeroUsize;
@@ -110,8 +110,9 @@ pub(crate) struct RtuParser {
     /// how long the line is silent before a partial frame is dropped
     silence: Duration,
     discarded: Option<DiscardRun>,
-    /// the clock the reader times the silence on
-    clock: TokioClock,
+    /// the clock [`Self::read_more`] times the silence on, from its first call; a session core
+    /// passes the time in instead
+    clock: Option<TokioClock>,
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
     last_read: MonotonicTime,
@@ -134,13 +135,13 @@ impl RtuParser {
     }
 
     fn new(direction: Direction, baud_rate: u32) -> Self {
-        let clock = TokioClock::new();
         Self {
             direction,
             silence: crate::serial::timing::rtu_silence(baud_rate),
             discarded: None,
-            clock,
-            last_read: clock.now(),
+            clock: None,
+            // only read once bytes are buffered, which stamps it
+            last_read: MonotonicTime::default(),
             reserved_logged: false,
             #[cfg(test)]
             reports: Vec::new(),
@@ -307,7 +308,7 @@ impl RtuParser {
     ) -> Result<(), std::io::Error> {
         self.report_start();
         let buffered = cursor.len();
-        let clock = self.clock;
+        let clock = *self.clock.get_or_insert_with(TokioClock::new);
         let read = cursor.read_some(io, level);
         match self.silent_at(buffered) {
             Some(silent_at) => tokio::select! {
@@ -327,7 +328,7 @@ impl RtuParser {
 
     /// When the line will have been silent long enough to drop a partial frame of `buffered`
     /// bytes, if there is one
-    fn silent_at(&self, buffered: usize) -> Option<MonotonicTime> {
+    pub(crate) fn silent_at(&self, buffered: usize) -> Option<MonotonicTime> {
         if buffered == 0 {
             return None;
         }
@@ -338,7 +339,20 @@ impl RtuParser {
     /// partial frame at the front of `cursor`, or after its silence ended: the partial frame is
     /// dropped if the line was silent long enough, so bytes read after the silence never complete
     /// it, and the silence starts anew
-    fn observe(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
+    pub(crate) fn observe(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
+        self.drop_if_silent(cursor, buffered, now);
+        self.last_read = now;
+    }
+
+    /// Drop the partial frame at the front of `cursor` if the line has been silent long enough by
+    /// `now`, without timing the silence anew
+    pub(crate) fn expire(&mut self, cursor: &mut ReadBuffer, now: MonotonicTime) {
+        self.drop_if_silent(cursor, cursor.len(), now);
+    }
+
+    /// Drop the `buffered` bytes of a partial frame at the front of `cursor` if the line has been
+    /// silent long enough by `now`
+    fn drop_if_silent(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
         if self
             .silent_at(buffered)
             .is_some_and(|silent_at| silent_at <= now)
@@ -348,7 +362,6 @@ impl RtuParser {
                 self.discard(count, DiscardReason::Silence);
             }
         }
-        self.last_read = now;
     }
 
     fn discard(&mut self, count: NonZeroUsize, reason: DiscardReason) {
@@ -377,7 +390,7 @@ impl RtuParser {
     }
 
     /// Report the start of a run of dropped bytes, once
-    fn report_start(&mut self) {
+    pub(crate) fn report_start(&mut self) {
         if let Some(reason) = self
             .discarded
             .as_mut()

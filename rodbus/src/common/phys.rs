@@ -203,15 +203,13 @@ impl PhysLayer {
         tokio::time::Instant::now()
     }
 
+    /// Write `data`, on a serial port once the line has been quiet for t3.5
     pub(crate) async fn write(
         &mut self,
         data: &[u8],
         decode_level: PhysDecodeLevel,
     ) -> Result<(), std::io::Error> {
-        if decode_level.enabled() {
-            tracing::info!("PHYS TX - {}", PhysDisplay::new(decode_level, data));
-        }
-
+        log_tx(decode_level, data);
         match &mut self.layer {
             PhysLayerImpl::Tcp(x) => x.write_all(data).await,
             #[cfg(feature = "serial")]
@@ -227,6 +225,38 @@ impl PhysLayer {
             #[cfg(all(test, feature = "serial"))]
             PhysLayerImpl::SerialDuplex(x) => x.write(data).await,
         }
+    }
+
+    /// Write `data` now, without waiting for a serial line's gap: a server session's core keeps
+    /// it
+    pub(crate) async fn write_now(
+        &mut self,
+        data: &[u8],
+        decode_level: PhysDecodeLevel,
+    ) -> Result<(), std::io::Error> {
+        log_tx(decode_level, data);
+        match &mut self.layer {
+            PhysLayerImpl::Tcp(x) => x.write_all(data).await,
+            #[cfg(feature = "serial")]
+            PhysLayerImpl::Serial(x) => x.write_now(data).await,
+            #[cfg(feature = "enable-tls")]
+            PhysLayerImpl::Tls(x) => x.write_all(data).await,
+            #[cfg(test)]
+            PhysLayerImpl::Mock(x) => x.write_all(data).await,
+            #[cfg(test)]
+            PhysLayerImpl::Duplex(x) => x.write_all(data).await,
+            #[cfg(all(test, feature = "enable-tls"))]
+            PhysLayerImpl::TlsDuplex(x) => x.write_all(data).await,
+            #[cfg(all(test, feature = "serial"))]
+            PhysLayerImpl::SerialDuplex(x) => x.write_now(data).await,
+        }
+    }
+}
+
+/// Log a write of `data` at `level`
+fn log_tx(level: PhysDecodeLevel, data: &[u8]) {
+    if level.enabled() {
+        tracing::info!("PHYS TX - {}", PhysDisplay::new(level, data));
     }
 }
 
