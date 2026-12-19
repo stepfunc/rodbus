@@ -13,7 +13,7 @@ use tokio::task::coop::consume_budget;
 
 use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::time::TokioClock;
+use crate::common::time::{MonotonicTime, TokioClock};
 use crate::common::token::{Action, Read, Transmit, Wait};
 use crate::common::traits::FormatError;
 use crate::decode::PhysDecodeLevel;
@@ -56,12 +56,12 @@ enum Framing {
 }
 
 impl Framing {
-    /// The core of a session that starts now
-    fn server(self) -> Server {
-        match self {
-            Self::Tcp => Server::tcp(),
+    /// The core of a session whose connection or port `opened`
+    fn server(self, opened: MonotonicTime) -> Server {
+        match (self, opened) {
+            (Self::Tcp, _) => Server::tcp(),
             #[cfg(feature = "serial")]
-            Self::Rtu { baud_rate } => Server::rtu(baud_rate),
+            (Self::Rtu { baud_rate }, opened) => Server::rtu(baud_rate, opened),
         }
     }
 }
@@ -114,7 +114,7 @@ where
 
     async fn serve(&mut self, io: &mut PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
-        let mut server = self.framing.server();
+        let mut server = self.framing.server(clock.now());
         server.set_decode_level(self.decode);
         loop {
             if let Err(end) = self.step(&mut server, io, clock).await {
@@ -149,6 +149,13 @@ where
                     self.apply_command(command);
                 }
             }
+            Action::Wait {
+                wait: Wait::Until(deadline),
+            } => {
+                if let Some(command) = self.wait_until(clock, deadline).await? {
+                    self.apply_command(command);
+                }
+            }
             Action::Close { fault } => return Err(SessionEnd::Read(ReadError::BadFrame(fault))),
         }
         server.set_decode_level(self.decode);
@@ -170,7 +177,7 @@ where
         tokio::select! {
             biased;
             Shutdown = self.process_commands() => return Err(SessionEnd::Shutdown),
-            result = io.write(tx.chunk(), level) => {
+            result = io.write_now(tx.chunk(), level) => {
                 result.map_err(|err| SessionEnd::Write(err.kind()))?;
             }
         }
@@ -191,7 +198,7 @@ where
         io: &mut PhysLayer,
         clock: TokioClock,
         read: Read<'_, Server>,
-        deadline: Option<crate::common::time::MonotonicTime>,
+        deadline: Option<MonotonicTime>,
     ) -> Result<Option<ServerCommand>, SessionEnd> {
         let level = self.decode.physical;
         tokio::select! {
@@ -202,6 +209,20 @@ where
             }
             command = self.commands.recv() => command.map(Some).ok_or(SessionEnd::Shutdown),
             () = clock.wait(deadline) => Ok(None),
+        }
+    }
+
+    /// Wait for the first of a command from the handle and the deadline, reading nothing.
+    /// Returns the command
+    async fn wait_until(
+        &mut self,
+        clock: TokioClock,
+        deadline: MonotonicTime,
+    ) -> Result<Option<ServerCommand>, SessionEnd> {
+        tokio::select! {
+            biased;
+            command = self.commands.recv() => command.map(Some).ok_or(SessionEnd::Shutdown),
+            () = clock.wait(Some(deadline)) => Ok(None),
         }
     }
 

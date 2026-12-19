@@ -42,6 +42,8 @@ pub(crate) enum Step {
     Input,
     /// read until the deadline, if there is one
     Read(Option<MonotonicTime>),
+    /// read nothing until the deadline
+    Until(MonotonicTime),
     /// a malformed frame ends the session
     Close(FrameParseError),
 }
@@ -88,6 +90,8 @@ pub(crate) enum Wait<'a, C> {
         /// once
         deadline: Option<MonotonicTime>,
     },
+    /// Read nothing, and poll again at the deadline or when something else needs the core
+    Until(MonotonicTime),
 }
 
 /// Poll `core` at `now`
@@ -100,6 +104,9 @@ pub(crate) fn poll<C: Core>(core: &mut C, now: MonotonicTime) -> Action<'_, C> {
                 read: Read(core),
                 deadline,
             },
+        },
+        Step::Until(deadline) => Action::Wait {
+            wait: Wait::Until(deadline),
         },
         Step::Close(fault) => Action::Close { fault },
     }
@@ -174,6 +181,7 @@ impl<C> std::fmt::Debug for Wait<'_, C> {
                 .debug_struct("Read")
                 .field("deadline", deadline)
                 .finish_non_exhaustive(),
+            Self::Until(deadline) => f.debug_tuple("Until").field(deadline).finish(),
         }
     }
 }

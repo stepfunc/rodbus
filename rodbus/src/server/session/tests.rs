@@ -67,6 +67,7 @@ enum Polled {
     Transmit(Vec<u8>),
     Input,
     Read(Option<MonotonicTime>),
+    Until(MonotonicTime),
     Close(FrameParseError),
 }
 
@@ -78,6 +79,9 @@ impl From<Action<'_, Server>> for Polled {
             Action::Wait {
                 wait: Wait::Read { deadline, .. },
             } => Polled::Read(deadline),
+            Action::Wait {
+                wait: Wait::Until(deadline),
+            } => Polled::Until(deadline),
             Action::Close { fault } => Polled::Close(fault),
         }
     }
@@ -205,6 +209,17 @@ mod rtu {
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`]
     const BAUD_RATE: u32 = 9600;
 
+    /// t3.5 at [`BAUD_RATE`], in whole nanoseconds
+    const T3_5: Duration = Duration::from_nanos(4_010_415);
+
+    /// One character time at [`BAUD_RATE`], in whole nanoseconds
+    const CHAR_TIME: Duration = Duration::from_nanos(1_145_833);
+
+    /// The time `after` past `time`
+    fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
+        time.checked_add(after).unwrap()
+    }
+
     /// A read of the holding register at 0x10 from unit 1
     fn read_register() -> Vec<u8> {
         rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x01])
@@ -230,7 +245,7 @@ mod rtu {
     // read with the one before it once that one's reply takes longer than the silence
     #[test]
     fn a_whole_request_read_with_another_is_handed_over_however_late() {
-        let mut server = Server::rtu(BAUD_RATE);
+        let mut server = Server::rtu(BAUD_RATE, at(0));
         let mut handler = Registers::default();
         let first = rtu(1, &write_register(0x10, 0xAA));
         let second = rtu(1, &write_register(0x20, 0xBB));
@@ -240,7 +255,7 @@ mod rtu {
         write(&mut server, late);
 
         handle(&mut server, late, &mut handler);
-        assert_eq!(poll(&mut server, late), Polled::Transmit(second));
+        assert_eq!(poll(&mut server, at(2000)), Polled::Transmit(second));
     }
 
     // catches a partial request kept past its silence or dropped before it ends (the deadline is
@@ -248,7 +263,7 @@ mod rtu {
     // request when more bytes arrive
     #[test]
     fn a_poll_when_the_silence_ends_drops_a_partial_request() {
-        let mut server = Server::rtu(BAUD_RATE);
+        let mut server = Server::rtu(BAUD_RATE, at(0));
         let request = read_register();
         feed(&mut server, &request[..3], at(0), at(5));
 
@@ -265,7 +280,7 @@ mod rtu {
     #[test]
     fn bytes_read_once_the_silence_ended_a_partial_request_dont_complete_it() {
         let request = read_register();
-        let mut server = Server::rtu(BAUD_RATE);
+        let mut server = Server::rtu(BAUD_RATE, at(0));
         feed(&mut server, &request[..3], at(0), at(5));
         feed(&mut server, &request[3..], at(5), silence_ends());
         assert_eq!(
@@ -273,7 +288,7 @@ mod rtu {
             Polled::Read(Some(silence_ends().checked_add(MIN_RTU_SILENCE).unwrap()))
         );
 
-        let mut server = Server::rtu(BAUD_RATE);
+        let mut server = Server::rtu(BAUD_RATE, at(0));
         feed(&mut server, &request[..3], at(0), at(5));
         feed(
             &mut server,
@@ -285,5 +300,57 @@ mod rtu {
             poll(&mut server, just_before_the_silence_ends()),
             Polled::Input
         );
+    }
+
+    // catches a reply written before the line has been quiet for t3.5 (the deadline is
+    // inclusive), and a core that reads while the reply waits
+    #[test]
+    fn a_staged_reply_waits_for_the_gap_without_reading() {
+        let mut server = Server::rtu(BAUD_RATE, at(0));
+        let mut handler = Registers::default();
+        let request = rtu(1, &write_register(0x10, 0xAA));
+        feed(&mut server, &request, at(100), at(100));
+        handle(&mut server, at(100), &mut handler);
+
+        let gap_ends = plus(at(100), T3_5);
+        assert_eq!(poll(&mut server, at(100)), Polled::Until(gap_ends));
+        let just_before = plus(at(100), T3_5.checked_sub(Duration::from_nanos(1)).unwrap());
+        assert_eq!(poll(&mut server, just_before), Polled::Until(gap_ends));
+        assert_eq!(poll(&mut server, gap_ends), Polled::Transmit(request));
+    }
+
+    // catches a gap counted from when the reply was staged or polled for, rather than from when
+    // the request was received
+    #[test]
+    fn a_reply_handled_after_the_gap_passed_is_offered_at_once() {
+        let mut server = Server::rtu(BAUD_RATE, at(0));
+        let mut handler = Registers::default();
+        let request = rtu(1, &write_register(0x10, 0xAA));
+        feed(&mut server, &request, at(100), at(100));
+        handle(&mut server, at(200), &mut handler);
+
+        assert_eq!(poll(&mut server, at(200)), Polled::Transmit(request));
+    }
+
+    // catches a next reply that doesn't wait for the last one's estimated time on the line
+    #[test]
+    fn a_reply_waits_t3_5_after_the_estimated_end_of_the_last_one() {
+        let mut server = Server::rtu(BAUD_RATE, at(0));
+        let mut handler = Registers::default();
+        let first = rtu(1, &write_register(0x10, 0xAA));
+        let second = rtu(1, &write_register(0x20, 0xBB));
+        feed(&mut server, &[first, second.clone()].concat(), at(0), at(0));
+        handle(&mut server, at(0), &mut handler);
+        assert_eq!(
+            poll(&mut server, at(5)),
+            Polled::Transmit(rtu(1, &write_register(0x10, 0xAA)))
+        );
+        write(&mut server, at(100));
+        handle(&mut server, at(100), &mut handler);
+
+        let on_the_line = CHAR_TIME.checked_mul(8).unwrap();
+        let gap_ends = plus(plus(at(100), on_the_line), T3_5);
+        assert_eq!(poll(&mut server, at(100)), Polled::Until(gap_ends));
+        assert_eq!(poll(&mut server, gap_ends), Polled::Transmit(second));
     }
 }

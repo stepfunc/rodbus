@@ -15,6 +15,8 @@ use crate::common::token::{self, Action, Core, Input, Step};
 use crate::common::traits::FormatError;
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
+#[cfg(feature = "serial")]
+use crate::serial::timing::InterFrameGap;
 use crate::server::request::{Request, RequestDisplay};
 use crate::server::session::units::{Unit, Units};
 use crate::server::Authorization;
@@ -28,6 +30,45 @@ pub(crate) struct Server {
     writer: FrameWriter,
     phase: Phase,
     decode: DecodeLevel,
+    timing: ReplyTiming,
+}
+
+/// When a staged reply may be written
+enum ReplyTiming {
+    /// at once
+    Immediate,
+    /// once the serial line has been quiet for t3.5
+    #[cfg(feature = "serial")]
+    Rtu(InterFrameGap),
+}
+
+impl ReplyTiming {
+    /// When the reply may be written, if not at once
+    fn ready_at(&self) -> Option<MonotonicTime> {
+        match self {
+            Self::Immediate => None,
+            #[cfg(feature = "serial")]
+            Self::Rtu(gap) => Some(gap.ready_at()),
+        }
+    }
+
+    /// `count` bytes were received at `now`
+    fn received(&mut self, count: usize, now: MonotonicTime) {
+        match (self, count, now) {
+            (Self::Immediate, _, _) => {}
+            #[cfg(feature = "serial")]
+            (Self::Rtu(gap), count, now) => gap.after_read(count, now),
+        }
+    }
+
+    /// A reply of `length` bytes was written at `now`
+    fn written(&mut self, length: usize, now: MonotonicTime) {
+        match (self, length, now) {
+            (Self::Immediate, _, _) => {}
+            #[cfg(feature = "serial")]
+            (Self::Rtu(gap), length, now) => gap.after_write(length, now),
+        }
+    }
 }
 
 /// What the session is doing
@@ -47,21 +88,28 @@ enum Phase {
 impl Server {
     /// A session over TCP or TLS, which frames requests with MBAP headers
     pub(crate) fn tcp() -> Self {
-        Self::new(FramedReader::tcp())
+        Self::new(FramedReader::tcp(), ReplyTiming::Immediate)
     }
 
-    /// A session reading the requests on a serial line at `baud_rate`
+    /// A session reading the requests on a serial line at `baud_rate`, whose port `opened`
+    ///
+    /// Each reply starts once the line has been quiet for t3.5 since the latest of the port
+    /// opening, the last bytes received and the estimated end of the last reply.
     #[cfg(feature = "serial")]
-    pub(crate) fn rtu(baud_rate: u32) -> Self {
-        Self::new(FramedReader::rtu_request(baud_rate))
+    pub(crate) fn rtu(baud_rate: u32, opened: MonotonicTime) -> Self {
+        Self::new(
+            FramedReader::rtu_request(baud_rate),
+            ReplyTiming::Rtu(InterFrameGap::new(baud_rate, opened)),
+        )
     }
 
-    fn new(reader: FramedReader) -> Self {
+    fn new(reader: FramedReader, timing: ReplyTiming) -> Self {
         Self {
             reader,
             writer: FrameWriter::new(),
             phase: Phase::Receiving,
             decode: DecodeLevel::nothing(),
+            timing,
         }
     }
 
@@ -93,7 +141,10 @@ impl Server {
 impl Core for Server {
     fn step(&mut self, now: MonotonicTime) -> Step {
         match &self.phase {
-            Phase::Staged(_) => Step::Transmit,
+            Phase::Staged(_) => match self.timing.ready_at() {
+                Some(ready_at) if now < ready_at => Step::Until(ready_at),
+                _ => Step::Transmit,
+            },
             Phase::Held(_) => Step::Input,
             Phase::Receiving => match self.reader.next(now, self.decode) {
                 Ok(Some(frame)) => {
@@ -113,7 +164,10 @@ impl Core for Server {
         }
     }
 
-    fn written(&mut self, _: MonotonicTime) {
+    fn written(&mut self, now: MonotonicTime) {
+        if let Phase::Staged(length) = self.phase {
+            self.timing.written(length, now);
+        }
         self.phase = Phase::Receiving;
     }
 
@@ -123,6 +177,7 @@ impl Core for Server {
 
     fn received(&mut self, count: usize, now: MonotonicTime) {
         self.reader.received(count, now);
+        self.timing.received(count, now);
     }
 }
 
