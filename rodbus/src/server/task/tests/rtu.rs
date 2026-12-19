@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use tokio::time::Instant;
+
 use super::*;
-use crate::serial::test_util::with_crc;
+use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
 /// wrote nothing after the replies already read
@@ -197,6 +199,100 @@ async fn a_retry_sleep_ends_when_the_handle_is_dropped() {
         });
         assert_eq!(session.sleep_for(RETRY_DELAY).await, Err(Shutdown));
         assert_eq!(start.elapsed().as_secs(), DURING_THE_SLEEP.as_secs());
+    })
+    .await;
+}
+
+/// The baud rate of the timed sessions, slow enough that t3.5 and four character times wake
+/// tokio's timer at different milliseconds
+const BAUD_RATE: u32 = 1200;
+
+/// t3.5 at [`BAUD_RATE`], in whole nanoseconds
+const T3_5: Duration = Duration::from_nanos(32_083_331);
+
+/// One character time at [`BAUD_RATE`], in whole nanoseconds
+const CHAR_TIME: Duration = Duration::from_nanos(9_166_666);
+
+/// An RTU session serving [`Values`] as unit 1 over a pipe of 64 bytes each way, timed as a
+/// serial line at [`BAUD_RATE`], running in the background; returns the peer
+fn timed_rtu_session() -> tokio::io::DuplexStream {
+    let (commands, rx) = tokio::sync::mpsc::channel(1);
+    let mut session = SessionTask::rtu(
+        ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+        BAUD_RATE,
+        rx,
+        DecodeLevel::nothing(),
+    );
+    let (local, peer) = tokio::io::duplex(64);
+    tokio::spawn(async move {
+        let _commands = commands;
+        session
+            .run(&mut PhysLayer::new_serial_duplex(local, BAUD_RATE))
+            .await
+    });
+    peer
+}
+
+/// Read a reply, check it's `expected`, and return when its first byte and its last arrived
+async fn read_reply(peer: &mut tokio::io::DuplexStream, expected: &[u8]) -> (Instant, Instant) {
+    let mut reply = vec![0u8; expected.len()];
+    let (first, rest) = reply.split_first_mut().unwrap();
+    *first = peer.read_u8().await.unwrap();
+    let started = Instant::now();
+    peer.read_exact(rest).await.unwrap();
+    assert_eq!(reply, expected);
+    (started, Instant::now())
+}
+
+/// Check that `elapsed` is `expected`, to the timer's resolution
+fn assert_waited(elapsed: Duration, expected: Duration) {
+    assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
+    assert!(
+        elapsed <= expected.checked_add(TIMER_RESOLUTION).unwrap(),
+        "{elapsed:?} > {expected:?} + {TIMER_RESOLUTION:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rtu_reply_starts_once_the_line_has_been_quiet_for_t3_5_after_the_request() {
+    crate::common::test_support::watchdog(async {
+        let mut peer = timed_rtu_session();
+        // long after the port opened, so only the request decides the wait
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
+        let sent = Instant::now();
+        let (started, _) = read_reply(&mut peer, &rtu(1, &REGISTER_0X10)).await;
+        assert_waited(started.duration_since(sent), T3_5);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
+    crate::common::test_support::watchdog(async {
+        let mut peer = timed_rtu_session();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // a read of 40 registers, whose 85-byte reply is longer than the pipe, then a read of one
+        let first = rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x28]);
+        let values = (0x10u16..0x38).flat_map(u16::to_be_bytes);
+        let first_reply = rtu(1, &[0x03, 80].into_iter().chain(values).collect::<Vec<_>>());
+        peer.write_all(&[first, rtu(1, &READ_REGISTER_0X10)].concat())
+            .await
+            .unwrap();
+
+        // the first reply's write stalls until the peer reads, so it ends long after it started
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (_, first_ended) = read_reply(&mut peer, &first_reply).await;
+        let (second_started, _) = read_reply(&mut peer, &rtu(1, &REGISTER_0X10)).await;
+        // its last byte is still on the line one character time per byte after its write ended
+        let length = u32::try_from(first_reply.len()).unwrap();
+        let on_the_line = CHAR_TIME.checked_mul(length).unwrap();
+        assert_waited(
+            second_started.duration_since(first_ended),
+            on_the_line.checked_add(T3_5).unwrap(),
+        );
     })
     .await;
 }

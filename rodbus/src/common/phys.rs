@@ -88,6 +88,9 @@ pub(crate) enum PhysLayerImpl {
     Duplex(tokio::io::DuplexStream),
     #[cfg(all(test, feature = "enable-tls"))]
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
+    /// a pipe timed as a serial line at a baud rate
+    #[cfg(all(test, feature = "serial"))]
+    SerialDuplex(crate::serial::timing::SerialPort<tokio::io::DuplexStream>),
 }
 
 impl std::fmt::Debug for PhysLayer {
@@ -104,6 +107,8 @@ impl std::fmt::Debug for PhysLayer {
             PhysLayerImpl::Duplex(_) => f.write_str("Duplex"),
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(_) => f.write_str("TlsDuplex"),
+            #[cfg(all(test, feature = "serial"))]
+            PhysLayerImpl::SerialDuplex(_) => f.write_str("SerialDuplex"),
         }
     }
 }
@@ -144,6 +149,16 @@ impl PhysLayer {
         }
     }
 
+    /// A pipe timed as a serial line at `baud_rate` that opens now
+    #[cfg(all(test, feature = "serial"))]
+    pub(crate) fn new_serial_duplex(stream: tokio::io::DuplexStream, baud_rate: u32) -> Self {
+        Self {
+            layer: PhysLayerImpl::SerialDuplex(crate::serial::timing::SerialPort::new(
+                stream, baud_rate,
+            )),
+        }
+    }
+
     pub(crate) async fn read(
         &mut self,
         buffer: &mut [u8],
@@ -161,6 +176,8 @@ impl PhysLayer {
             PhysLayerImpl::Duplex(x) => x.read(buffer).await?,
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
+            #[cfg(all(test, feature = "serial"))]
+            PhysLayerImpl::SerialDuplex(x) => x.read(buffer).await?,
         };
 
         if decode_level.enabled() {
@@ -177,6 +194,10 @@ impl PhysLayer {
     pub(crate) fn quiet_from(&self) -> tokio::time::Instant {
         #[cfg(feature = "serial")]
         if let PhysLayerImpl::Serial(port) = &self.layer {
+            return port.quiet_from();
+        }
+        #[cfg(all(test, feature = "serial"))]
+        if let PhysLayerImpl::SerialDuplex(port) = &self.layer {
             return port.quiet_from();
         }
         tokio::time::Instant::now()
@@ -203,6 +224,8 @@ impl PhysLayer {
             PhysLayerImpl::Duplex(x) => x.write_all(data).await,
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(x) => x.write_all(data).await,
+            #[cfg(all(test, feature = "serial"))]
+            PhysLayerImpl::SerialDuplex(x) => x.write(data).await,
         }
     }
 }

@@ -9,14 +9,15 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A serial port whose writes keep the frames on the line apart by at least t3.5 of silence
-pub(crate) struct SerialPort {
-    stream: tokio_serial::SerialStream,
+/// A serial port's stream, timed by its inter-frame gap; tests run the timing over a pipe
+pub(crate) struct SerialPort<S = tokio_serial::SerialStream> {
+    stream: S,
     gap: InterFrameGap,
 }
 
-impl SerialPort {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> SerialPort<S> {
     /// A port that opens now, timed for `baud_rate`
-    pub(crate) fn new(stream: tokio_serial::SerialStream, baud_rate: u32) -> Self {
+    pub(crate) fn new(stream: S, baud_rate: u32) -> Self {
         Self {
             stream,
             gap: InterFrameGap::new(baud_rate),
