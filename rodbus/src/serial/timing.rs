@@ -8,39 +8,46 @@
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::serial::time::{MonotonicTime, TokioClock};
+
 /// A serial port whose writes keep the frames on the line apart by at least t3.5 of silence
 /// A serial port's stream, timed by its inter-frame gap; tests run the timing over a pipe
 pub(crate) struct SerialPort<S = tokio_serial::SerialStream> {
     stream: S,
+    clock: TokioClock,
     gap: InterFrameGap,
 }
 
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> SerialPort<S> {
     /// A port that opens now, timed for `baud_rate`
     pub(crate) fn new(stream: S, baud_rate: u32) -> Self {
+        let clock = TokioClock::new();
         Self {
             stream,
-            gap: InterFrameGap::new(baud_rate),
+            clock,
+            gap: InterFrameGap::new(baud_rate, clock.now()),
         }
     }
 
     /// Read into `buffer`, counting any bytes received as activity on the line
     pub(crate) async fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let length = self.stream.read(buffer).await?;
-        self.gap.after_read(length);
+        self.gap.after_read(length, self.clock.now());
         Ok(length)
     }
 
     /// When the line went, or is expected to go, quiet: after a write, the estimated end of its
     /// transmission, which the driver may still be sending
     pub(crate) fn quiet_from(&self) -> tokio::time::Instant {
-        self.gap.quiet_from
+        self.clock
+            .instant(self.gap.quiet_from)
+            .unwrap_or_else(tokio::time::Instant::now)
     }
 
     /// Write `data` once the line has been quiet for t3.5
     pub(crate) async fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.gap.before_write().await;
-        let _transmission = self.gap.transmission(data.len());
+        self.gap.before_write(self.clock).await;
+        let _transmission = self.gap.transmission(self.clock, data.len());
         self.stream.write_all(data).await
     }
 }
@@ -60,30 +67,29 @@ struct InterFrameGap {
     /// how long one character takes to send
     char_time: tokio::time::Duration,
     /// when the line went, or is expected to go, quiet: at first, when the port opened
-    quiet_from: tokio::time::Instant,
+    quiet_from: MonotonicTime,
 }
 
 impl InterFrameGap {
-    /// Timing for a port that opens now
-    fn new(baud_rate: u32) -> Self {
+    /// Timing for a port that `opened`
+    fn new(baud_rate: u32, opened: MonotonicTime) -> Self {
         Self {
             t3_5: inter_frame_delay(baud_rate),
             char_time: character_time(baud_rate),
-            quiet_from: tokio::time::Instant::now(),
+            quiet_from: opened,
         }
     }
 
-    /// Record that `length` bytes were just received
-    fn after_read(&mut self, length: usize) {
+    /// Record that `length` bytes were received at `now`
+    fn after_read(&mut self, length: usize, now: MonotonicTime) {
         if length > 0 {
-            self.line_busy_until(tokio::time::Instant::now());
+            self.line_busy_until(now);
         }
     }
 
-    /// Record that a write of `length` bytes just stopped, whether it completed or not
-    fn after_write(&mut self, length: usize) {
+    /// Record that a write of `length` bytes stopped at `now`, whether it completed or not
+    fn after_write(&mut self, length: usize, now: MonotonicTime) {
         let length = u32::try_from(length).unwrap_or(u32::MAX);
-        let now = tokio::time::Instant::now();
         // a frame takes at most seconds to send, so the sum is always representable
         let end = now
             .checked_add(self.char_time.saturating_mul(length))
@@ -96,41 +102,46 @@ impl InterFrameGap {
     /// The guard drops when the write completes, fails or is cancelled. A cancelled write may
     /// already have handed some or all of its bytes to the driver, so every case is treated as if
     /// all of them were, which can only lengthen the silence.
-    fn transmission(&mut self, length: usize) -> Transmission<'_> {
-        Transmission { gap: self, length }
+    fn transmission(&mut self, clock: TokioClock, length: usize) -> Transmission<'_> {
+        Transmission {
+            gap: self,
+            clock,
+            length,
+        }
     }
 
-    /// Wait until the line has been quiet for t3.5
+    /// Wait on `clock` until the line has been quiet for t3.5
     ///
     /// It doesn't change the state, so a cancelled wait leaves it as it was.
-    async fn before_write(&self) {
-        tokio::time::sleep_until(self.ready_at()).await;
+    async fn before_write(&self, clock: TokioClock) {
+        clock.sleep_until(self.ready_at()).await;
     }
 
     /// When the next frame may start
-    fn ready_at(&self) -> tokio::time::Instant {
+    fn ready_at(&self) -> MonotonicTime {
         // t3.5 is at most a few character times, so the sum is always representable
         self.quiet_from
             .checked_add(self.t3_5)
             .unwrap_or(self.quiet_from)
     }
 
-    /// The line stays busy until at least `instant`; bytes received during a transmission, such
-    /// as the echo of a two-wire bus, never shorten it
-    fn line_busy_until(&mut self, instant: tokio::time::Instant) {
-        self.quiet_from = self.quiet_from.max(instant);
+    /// The line stays busy until at least `time`; bytes received during a transmission, such as
+    /// the echo of a two-wire bus, never shorten it
+    fn line_busy_until(&mut self, time: MonotonicTime) {
+        self.quiet_from = self.quiet_from.max(time);
     }
 }
 
-/// Records a write in its [`InterFrameGap`] when dropped
+/// Records a write in its [`InterFrameGap`] when dropped, at the time its clock reads then
 struct Transmission<'a> {
     gap: &'a mut InterFrameGap,
+    clock: TokioClock,
     length: usize,
 }
 
 impl Drop for Transmission<'_> {
     fn drop(&mut self) {
-        self.gap.after_write(self.length);
+        self.gap.after_write(self.length, self.clock.now());
     }
 }
 
@@ -217,8 +228,8 @@ mod tests {
     const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
 
     /// Assert that a write starting now waits `expected`, to the timer's resolution
-    async fn assert_write_waits(gap: &InterFrameGap, expected: Duration) {
-        let mut write = tokio_test::task::spawn(gap.before_write());
+    async fn assert_write_waits(gap: &InterFrameGap, clock: TokioClock, expected: Duration) {
+        let mut write = tokio_test::task::spawn(gap.before_write(clock));
         if let Some(early) = expected.checked_sub(Duration::from_nanos(1)) {
             tokio::time::advance(early).await;
             assert!(write.poll().is_pending(), "the write started early");
@@ -230,18 +241,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_port_is_quiet_from_its_open_then_from_the_estimated_end_of_its_last_write() {
+        watchdog(async {
+            // the port's clock doesn't start at the runtime's
+            tokio::time::advance(Duration::from_millis(1234)).await;
+            let (stream, _peer) = tokio::io::duplex(1024);
+            let mut port = SerialPort::new(stream, 9600);
+            let opened = Instant::now();
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(port.quiet_from(), opened);
+
+            port.write(&[0; 8]).await.unwrap();
+            let on_the_line = CHAR_TIME_AT_9600.checked_mul(8).unwrap();
+            assert_eq!(
+                port.quiet_from(),
+                Instant::now().checked_add(on_the_line).unwrap()
+            );
+        })
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_wait_leaves_the_gap_unchanged() {
         watchdog(async {
-            let mut gap = InterFrameGap::new(9600);
-            gap.after_read(1);
+            let clock = TokioClock::new();
+            let mut gap = InterFrameGap::new(9600, clock.now());
+            gap.after_read(1, clock.now());
             let ready_at = gap.ready_at();
-            let mut write = tokio_test::task::spawn(gap.before_write());
+            let mut write = tokio_test::task::spawn(gap.before_write(clock));
             assert!(write.poll().is_pending());
             tokio::time::advance(Duration::from_millis(1)).await;
             assert!(write.poll().is_pending());
             drop(write);
             assert_eq!(gap.ready_at(), ready_at);
-            assert_write_waits(&gap, T3_5_AT_9600 - Duration::from_millis(1)).await;
+            assert_write_waits(&gap, clock, T3_5_AT_9600 - Duration::from_millis(1)).await;
         })
         .await
     }
@@ -249,11 +282,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_write_that_stops_early_is_assumed_to_have_queued_all_of_its_bytes_when_it_stopped() {
         watchdog(async {
-            let mut gap = InterFrameGap::new(9600);
-            let transmission = gap.transmission(8);
+            let clock = TokioClock::new();
+            let mut gap = InterFrameGap::new(9600, clock.now());
+            let transmission = gap.transmission(clock, 8);
             tokio::time::advance(Duration::from_millis(5)).await;
             drop(transmission);
-            assert_write_waits(&gap, CHAR_TIME_AT_9600 * 8 + T3_5_AT_9600).await;
+            assert_write_waits(&gap, clock, CHAR_TIME_AT_9600 * 8 + T3_5_AT_9600).await;
         })
         .await
     }
@@ -303,31 +337,32 @@ mod tests {
         fn check(baud_rate: u32, steps: &[Step]) -> Vec<Duration> {
             let (t3_5, char_time) = model_timing(baud_rate);
             run_paused(async {
-                let mut gap = InterFrameGap::new(baud_rate);
+                let clock = TokioClock::new();
+                let mut gap = InterFrameGap::new(baud_rate, clock.now());
                 let mut last_byte_end = Instant::now();
                 let mut waits = Vec::new();
                 for &(advance, op) in steps {
                     tokio::time::advance(advance).await;
                     match op {
                         Op::Read(length) => {
-                            gap.after_read(length);
+                            gap.after_read(length, clock.now());
                             if length > 0 {
                                 last_byte_end = last_byte_end.max(Instant::now());
                             }
                         }
                         Op::Write(length) => {
                             let ready_at = last_byte_end.checked_add(t3_5).unwrap();
-                            assert_eq!(gap.ready_at(), ready_at);
+                            assert_eq!(clock.instant(gap.ready_at()), Some(ready_at));
                             let now = Instant::now();
                             let wait = ready_at.saturating_duration_since(now);
                             if ready_at.checked_add(TIMER_RESOLUTION).unwrap() <= now {
-                                let mut write = tokio_test::task::spawn(gap.before_write());
+                                let mut write = tokio_test::task::spawn(gap.before_write(clock));
                                 assert!(write.poll().is_ready(), "the write waited");
                             }
-                            assert_write_waits(&gap, wait).await;
+                            assert_write_waits(&gap, clock, wait).await;
                             waits.push(wait);
                             let start = Instant::now();
-                            drop(gap.transmission(length));
+                            drop(gap.transmission(clock, length));
                             let sent = char_time.checked_mul(length.try_into().unwrap()).unwrap();
                             last_byte_end = last_byte_end.max(start.checked_add(sent).unwrap());
                         }

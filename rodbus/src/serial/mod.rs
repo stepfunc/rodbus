@@ -13,6 +13,7 @@ pub(crate) mod client;
 pub(crate) mod crc;
 pub(crate) mod frame;
 pub(crate) mod server;
+pub(crate) mod time;
 pub(crate) mod timing;
 
 /// Serial port settings
