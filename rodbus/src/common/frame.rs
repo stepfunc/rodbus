@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
+use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::{FrameParseError, RequestError};
 use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
@@ -243,6 +244,45 @@ impl FrameParser {
             #[cfg(feature = "serial")]
             FrameParser::Rtu(x) => x.reset(),
             FrameParser::Tcp(x) => x.reset(),
+        }
+    }
+
+    /// The bytes in `buffer` are seen at `now`, before a read adds to them: an RTU parser drops a
+    /// partial frame that the line's silence ended by `now`, and times the silence anew from it
+    fn observe(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
+        match self {
+            #[cfg(feature = "serial")]
+            FrameParser::Rtu(x) => x.observe(buffer, buffer.len(), now),
+            FrameParser::Tcp(x) => x.observe(buffer, now),
+        }
+    }
+
+    /// An RTU parser drops a partial frame in `buffer` that the line's silence ended by `now`
+    fn expire(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
+        match self {
+            #[cfg(feature = "serial")]
+            FrameParser::Rtu(x) => x.expire(buffer, now),
+            FrameParser::Tcp(x) => x.expire(buffer, now),
+        }
+    }
+
+    /// When the line's silence will end the partial frame in `buffer`, for an RTU parser holding
+    /// one
+    fn silent_at(&self, buffer: &ReadBuffer) -> Option<MonotonicTime> {
+        match self {
+            #[cfg(feature = "serial")]
+            FrameParser::Rtu(x) => x.silent_at(buffer.len()),
+            FrameParser::Tcp(x) => x.silent_at(buffer),
+        }
+    }
+
+    /// The reader is about to read more: an RTU parser reports the start of a run of bytes it
+    /// dropped
+    fn reading(&mut self) {
+        match self {
+            #[cfg(feature = "serial")]
+            FrameParser::Rtu(x) => x.report_start(),
+            FrameParser::Tcp(_) => {}
         }
     }
 
@@ -485,7 +525,7 @@ impl FrameWriter {
     }
 
     /// The first `len` bytes of the buffer, where the last frame was formatted
-    fn frame(&self, len: usize) -> &[u8] {
+    pub(crate) fn frame(&self, len: usize) -> &[u8] {
         self.buffer.get(..len).unwrap_or_default()
     }
 
@@ -547,19 +587,64 @@ impl FramedReader {
         decode_level: DecodeLevel,
     ) -> Result<Frame, ReadError> {
         loop {
-            match self.parser.parse(&mut self.buffer)? {
-                Some((frame, frame_type)) => {
-                    self.parser
-                        .received(&frame, &frame_type, decode_level.frame);
-                    return Ok(frame);
-                }
-                None => {
-                    self.parser
-                        .read_more(&mut self.buffer, io, decode_level.physical)
-                        .await?
-                }
+            if let Some(frame) = self.parse(decode_level.frame)? {
+                return Ok(frame);
             }
+            self.parser
+                .read_more(&mut self.buffer, io, decode_level.physical)
+                .await?;
         }
+    }
+
+    /// The next whole frame read so far, logged at `level`
+    fn parse(&mut self, level: FrameDecodeLevel) -> Result<Option<Frame>, FrameParseError> {
+        let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
+            return Ok(None);
+        };
+        self.parser.received(&frame, &frame_type, level);
+        Ok(Some(frame))
+    }
+
+    /// The space for the next read
+    pub(crate) fn space(&mut self) -> &mut [u8] {
+        self.buffer.free_space()
+    }
+
+    /// `count` bytes were read into [`Self::space`], and the read completed at `now`
+    ///
+    /// An RTU reader first drops a partial frame that the line's silence ended by `now`, so bytes
+    /// read after the silence never complete it, then times the silence from `now`. A read of no
+    /// bytes changes nothing.
+    pub(crate) fn received(&mut self, count: usize, now: MonotonicTime) {
+        if count == 0 {
+            return;
+        }
+        self.parser.observe(&mut self.buffer, now);
+        self.buffer.filled(count);
+    }
+
+    /// The next whole frame read so far, logged at `level`, or `None` until more is read
+    ///
+    /// Without a whole frame, an RTU reader drops a partial frame that the line's silence ended
+    /// by `now`. Whole frames are never dropped, however late they're asked for: the silence
+    /// only ends what was still partial when bytes last arrived. The error is a TCP frame's bad
+    /// header, which ends the session.
+    pub(crate) fn next(
+        &mut self,
+        now: MonotonicTime,
+        level: DecodeLevel,
+    ) -> Result<Option<Frame>, FrameParseError> {
+        let frame = self.parse(level.frame)?;
+        if frame.is_none() {
+            self.parser.expire(&mut self.buffer, now);
+            self.parser.reading();
+        }
+        Ok(frame)
+    }
+
+    /// When the line's silence will end the partial RTU frame read so far, if there is one
+    pub(crate) fn silent_at(&self) -> Option<MonotonicTime> {
+        self.parser.silent_at(&self.buffer)
     }
 
     /// The parser, for the RTU reader tests to inspect

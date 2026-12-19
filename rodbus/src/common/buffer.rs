@@ -54,7 +54,7 @@ impl ReadBuffer {
     /// An empty buffer starts over at the front, which allows the biggest read possible and avoids
     /// moving bytes later.
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
-    fn free_space(&mut self) -> &mut [u8] {
+    pub(crate) fn free_space(&mut self) -> &mut [u8] {
         if self.is_empty() {
             self.begin = 0;
             self.end = 0;
@@ -76,9 +76,9 @@ impl ReadBuffer {
         self.buffer.get_mut(self.end..).unwrap_or_default()
     }
 
-    /// Mark `count` bytes written into the free space as unread
-    fn filled(&mut self, count: usize) {
-        self.end = self.end.saturating_add(count);
+    /// Mark `count` bytes written into the free space as unread, or as many as it has room for
+    pub(crate) fn filled(&mut self, count: usize) {
+        self.end = self.end.saturating_add(count).min(self.buffer.len());
     }
 
     /// Append as much of `data` as fits, as a read would, returning how much was taken

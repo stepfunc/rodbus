@@ -4,21 +4,26 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::common::phys::PhysLayer;
-use crate::server::Authorization;
-use crate::{DecodeLevel, UnitId};
+//! The Tokio loop of a server's sessions, and the units it hands their cores
 
-use crate::common::frame::{
-    ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader, ReadError,
-};
-use crate::common::function::FunctionCode;
+use std::sync::Mutex;
+
+use tokio::sync::mpsc::error::TryRecvError;
+use tokio::task::coop::consume_budget;
+
+use crate::common::frame::ReadError;
+use crate::common::phys::PhysLayer;
+use crate::common::time::TokioClock;
+use crate::common::token::{Action, Read, Transmit, Wait};
 use crate::common::traits::FormatError;
+use crate::decode::PhysDecodeLevel;
 use crate::error::*;
+#[cfg(test)]
 use crate::exception::ExceptionCode;
 use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
-use crate::server::request::{Request, RequestDisplay};
-
-use scursor::ReadCursor;
+use crate::server::session::{RequestKind, Server, Unit, Units};
+use crate::server::Authorization;
+use crate::{DecodeLevel, UnitId};
 
 /// Commands that can be sent to a running server task
 #[derive(Copy, Clone)]
@@ -27,16 +32,38 @@ pub(crate) enum ServerCommand {
     ChangeDecoding(DecodeLevel),
 }
 
+/// Runs a server's sessions over the connections or ports it's given, one at a time
 pub(crate) struct SessionTask<T>
 where
     T: RequestHandler,
 {
     handlers: ServerHandlerMap<T>,
     auth: AuthorizationType,
+    /// commands from the handle, which closes when the handle is dropped
     commands: tokio::sync::mpsc::Receiver<ServerCommand>,
-    writer: FrameWriter,
-    reader: FramedReader,
+    framing: Framing,
     decode: DecodeLevel,
+}
+
+/// How a session frames its requests, which each connection or port open gets a new core for
+#[derive(Clone, Copy)]
+enum Framing {
+    Tcp,
+    #[cfg(feature = "serial")]
+    Rtu {
+        baud_rate: u32,
+    },
+}
+
+impl Framing {
+    /// The core of a session that starts now
+    fn server(self) -> Server {
+        match self {
+            Self::Tcp => Server::tcp(),
+            #[cfg(feature = "serial")]
+            Self::Rtu { baud_rate } => Server::rtu(baud_rate),
+        }
+    }
 }
 
 impl<T> SessionTask<T>
@@ -55,8 +82,7 @@ where
             handlers,
             auth,
             commands,
-            writer: FrameWriter::new(),
-            reader: FramedReader::tcp(),
+            framing: Framing::Tcp,
             decode,
         }
     }
@@ -73,21 +99,118 @@ where
             handlers,
             auth: AuthorizationType::None,
             commands,
-            writer: FrameWriter::new(),
-            reader: FramedReader::rtu_request(baud_rate),
+            framing: Framing::Rtu { baud_rate },
             decode,
         }
     }
 
-    /// Serve requests over `io` until the session ends, leaving no partial frame behind for the
-    /// next
+    /// Serve requests over `io` until the session ends. Its core goes with it, so nothing read
+    /// on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
+        let end = self.serve(io).await;
+        tracing::warn!("session error: {}", end);
+        end
+    }
+
+    async fn serve(&mut self, io: &mut PhysLayer) -> SessionEnd {
+        let clock = TokioClock::new();
+        let mut server = self.framing.server();
+        server.set_decode_level(self.decode);
         loop {
-            if let Err(end) = self.run_one(io).await {
-                tracing::warn!("session error: {}", end);
-                self.reader.reset();
+            if let Err(end) = self.step(&mut server, io, clock).await {
                 return end;
             }
+            // a step can complete without waiting on anything that spends the budget, as when it
+            // handles a request that gets no reply
+            consume_budget().await;
+        }
+    }
+
+    /// Poll `server` and do the one thing it returns: write the reply it offers, handle the
+    /// request it hands over, or wait until something ends the wait
+    ///
+    /// The handle is seen where the step writes or waits, and the decode level it sets is taken
+    /// where it waits, and while it writes; the server takes it once the step is done.
+    async fn step(
+        &mut self,
+        server: &mut Server,
+        io: &mut PhysLayer,
+        clock: TokioClock,
+    ) -> Result<(), SessionEnd> {
+        match server.poll(clock.now()) {
+            Action::Transmit { tx } => self.transmit(io, clock, tx).await?,
+            Action::Input { input } => input
+                .handle(&mut SessionUnits::new(&self.handlers, &self.auth))
+                .map_err(SessionEnd::Reply)?,
+            Action::Wait {
+                wait: Wait::Read { read, deadline },
+            } => {
+                if let Some(command) = self.wait(io, clock, read, deadline).await? {
+                    self.apply_command(command);
+                }
+            }
+            Action::Close { fault } => return Err(SessionEnd::Read(ReadError::BadFrame(fault))),
+        }
+        server.set_decode_level(self.decode);
+        Ok(())
+    }
+
+    /// Write the bytes `tx` offers, unless the handle is dropped first
+    ///
+    /// The handle's commands are the only way it can stop the session, so the write is raced
+    /// against taking them: a decode level set meanwhile is applied, and a write is only cut
+    /// short when the handle is gone.
+    async fn transmit(
+        &mut self,
+        io: &mut PhysLayer,
+        clock: TokioClock,
+        tx: Transmit<'_, Server>,
+    ) -> Result<(), SessionEnd> {
+        let level = self.decode.physical;
+        tokio::select! {
+            biased;
+            Shutdown = self.process_commands() => return Err(SessionEnd::Shutdown),
+            result = io.write(tx.chunk(), level) => {
+                result.map_err(|err| SessionEnd::Write(err.kind()))?;
+            }
+        }
+        tx.written(clock.now());
+        Ok(())
+    }
+
+    /// Wait for the first of bytes to read into `read`, a command from the handle, and the
+    /// deadline. Returns the command, for the caller to apply once the read no longer borrows
+    /// the core
+    ///
+    /// Biased, in a fixed order: the read first, taking one queued command with it, so a busy
+    /// line can't hold off the handle, nor the handle the line; then the queue; then the
+    /// deadline, so bytes that arrived by it are read before it's acted on. A dropped read loses
+    /// nothing: what was read stays in the core.
+    async fn wait(
+        &mut self,
+        io: &mut PhysLayer,
+        clock: TokioClock,
+        read: Read<'_, Server>,
+        deadline: Option<crate::common::time::MonotonicTime>,
+    ) -> Result<Option<ServerCommand>, SessionEnd> {
+        let level = self.decode.physical;
+        tokio::select! {
+            biased;
+            result = read_into(io, level, clock, read) => {
+                result?;
+                self.take_ready()
+            }
+            command = self.commands.recv() => command.map(Some).ok_or(SessionEnd::Shutdown),
+            () = clock.wait(deadline) => Ok(None),
+        }
+    }
+
+    /// The command queued, if there is one
+    fn take_ready(&mut self) -> Result<Option<ServerCommand>, SessionEnd> {
+        match self.commands.try_recv() {
+            Ok(command) => Ok(Some(command)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(SessionEnd::Shutdown),
         }
     }
 
@@ -104,7 +227,7 @@ where
         }
     }
 
-    #[cfg(feature = "serial")]
+    /// Apply the handle's commands until it's dropped
     async fn process_commands(&mut self) -> Shutdown {
         loop {
             match self.commands.recv().await {
@@ -114,91 +237,31 @@ where
         }
     }
 
-    async fn run_one(&mut self, io: &mut PhysLayer) -> Result<(), SessionEnd> {
-        tokio::select! {
-            frame = self.reader.next_frame(io, self.decode) => {
-                let frame = frame.map_err(SessionEnd::Read)?;
-                self.handle_frame(io, frame).await
-            }
-            cmd = self.commands.recv() => {
-               match cmd {
-                    None => Err(SessionEnd::Shutdown),
-                    Some(command) => {
-                        self.apply_command(command);
-                        Ok(())
-                    }
-               }
-            }
-        }
-    }
-
     fn apply_command(&mut self, command: ServerCommand) {
         match command {
             ServerCommand::ChangeDecoding(level) => self.decode = level,
         }
     }
+}
 
-    /// Answers a request to a unit this session serves; executes a broadcast write without a
-    /// reply; ignores everything else, whatever it holds
-    async fn handle_frame(&mut self, io: &mut PhysLayer, frame: Frame) -> Result<(), SessionEnd> {
-        let mut pdu = ReadCursor::new(frame.payload());
-        match frame.header.destination() {
-            FrameDestination::UnitId(unit_id) => {
-                let Some(handler) = self.handlers.get(unit_id) else {
-                    match frame.header {
-                        // on a shared serial line every server sees the requests to the others
-                        #[cfg(feature = "serial")]
-                        FrameHeader::Rtu(_) => {
-                            tracing::debug!("ignoring a request for unit id: {}", unit_id)
-                        }
-                        FrameHeader::Tcp { .. } => {
-                            tracing::warn!("received frame for unmapped unit id: {}", unit_id)
-                        }
-                    }
-                    return Ok(());
-                };
-                let reply = match accept(&self.auth, unit_id, &mut pdu, self.decode) {
-                    Ok(request) => request.get_reply(
-                        frame.header,
-                        lock_handler(handler).as_mut(),
-                        &mut self.writer,
-                        self.decode,
-                    ),
-                    Err(Refusal::Empty) => return Ok(()),
-                    Err(Refusal::Exception(function, ex)) => {
-                        self.writer
-                            .format_ex(frame.header, function, ex, self.decode)
-                    }
-                }
-                .map_err(SessionEnd::Reply)?;
-                io.write(reply, self.decode.physical)
-                    .await
-                    .map_err(|err| SessionEnd::Write(err.kind()))?;
-            }
-            // nothing answers a broadcast, so a refused one is only dropped; only RTU sessions
-            // receive one, and nothing authorizes their requests
-            #[cfg(feature = "serial")]
-            FrameDestination::Broadcast => {
-                let Ok(request) = parse(&mut pdu, self.decode) else {
-                    return Ok(());
-                };
-                match request {
-                    // nothing replies to a broadcast, so an exception from a handler goes nowhere
-                    Request::Write(write) => {
-                        for handler in self.handlers.iter_mut() {
-                            let _: Result<(), ExceptionCode> =
-                                write.execute(lock_handler(handler).as_mut());
-                        }
-                    }
-                    read => {
-                        tracing::warn!("broadcast is not supported for {}", read.get_function());
-                    }
-                }
-            }
-        }
-
-        Ok(())
+/// Read into the space `read` lends, and tell the core what was read and when the read completed
+async fn read_into(
+    io: &mut PhysLayer,
+    level: PhysDecodeLevel,
+    clock: TokioClock,
+    mut read: Read<'_, Server>,
+) -> Result<(), SessionEnd> {
+    let count = io
+        .read(read.space(), level)
+        .await
+        .map_err(|err| SessionEnd::Read(err.into()))?;
+    if count == 0 {
+        return Err(SessionEnd::Read(ReadError::Io(
+            std::io::ErrorKind::UnexpectedEof,
+        )));
     }
+    read.received(count, clock.now());
+    Ok(())
 }
 
 /// Why a session ended
@@ -225,61 +288,56 @@ impl std::fmt::Display for SessionEnd {
     }
 }
 
-/// Why a request is refused before any handler sees it
-enum Refusal {
-    /// The frame holds no function code, so there is nothing to answer
-    Empty,
-    /// Answered, unless broadcast, with this exception
-    Exception(ExceptionFor, ExceptionCode),
+/// The units a session serves: its server's handlers, which its client's authorization may
+/// restrict
+struct SessionUnits<'a, T: RequestHandler> {
+    handlers: &'a ServerHandlerMap<T>,
+    auth: &'a AuthorizationType,
 }
 
-/// Parses the request in a frame's `pdu`, addressed to `unit_id`, and checks that it's authorized
-fn accept<'a>(
-    auth: &AuthorizationType,
-    unit_id: UnitId,
-    pdu: &'a mut ReadCursor,
-    decode: DecodeLevel,
-) -> Result<Request<'a>, Refusal> {
-    let request = parse(pdu, decode)?;
-    match auth.is_authorized(unit_id, &request) {
-        Authorization::Allow => Ok(request),
-        Authorization::Deny => Err(Refusal::Exception(
-            ExceptionFor::Function(request.get_function()),
-            ExceptionCode::IllegalFunction,
-        )),
+impl<'a, T: RequestHandler> SessionUnits<'a, T> {
+    fn new(handlers: &'a ServerHandlerMap<T>, auth: &'a AuthorizationType) -> Self {
+        Self { handlers, auth }
     }
 }
 
-/// Parses the request in a frame's `pdu`
-fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>, Refusal> {
-    let Ok(value) = pdu.read_u8() else {
-        tracing::warn!("received an empty frame");
-        return Err(Refusal::Empty);
-    };
-    let Some(function) = FunctionCode::get(value) else {
-        tracing::warn!("received unknown function code: {}", value);
-        return Err(Refusal::Exception(
-            ExceptionFor::Unknown(value),
-            ExceptionCode::IllegalFunction,
-        ));
-    };
+impl<T: RequestHandler> Units for SessionUnits<'_, T> {
+    type Handler = T;
 
-    let request = match Request::parse(function, pdu) {
-        Ok(x) => x,
-        Err(rejection) => {
-            tracing::warn!("error parsing {:?} request: {}", function, rejection);
-            return Err(Refusal::Exception(
-                ExceptionFor::Function(function),
-                rejection.exception(),
-            ));
+    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = T> + '_> {
+        let handler = self.handlers.handler(id)?;
+        Some(SessionUnit {
+            id,
+            handler,
+            auth: self.auth,
+        })
+    }
+
+    #[cfg(feature = "serial")]
+    fn with_each<F: FnMut(&mut T)>(&mut self, mut f: F) {
+        for handler in self.handlers.iter() {
+            f(lock_handler(handler).as_mut());
         }
-    };
+    }
+}
 
-    if decode.app.enabled() {
-        tracing::info!("PDU RX - {}", RequestDisplay::new(decode.app, &request));
+/// A unit a session serves, as its client may use it
+struct SessionUnit<'a, T> {
+    id: UnitId,
+    handler: &'a Mutex<Box<T>>,
+    auth: &'a AuthorizationType,
+}
+
+impl<T: RequestHandler> Unit for SessionUnit<'_, T> {
+    type Handler = T;
+
+    fn authorize(&self, request: RequestKind) -> Authorization {
+        self.auth.is_authorized(self.id, request)
     }
 
-    Ok(request)
+    fn with_handler<R, F: FnOnce(&mut T) -> R>(self, f: F) -> R {
+        f(lock_handler(self.handler).as_mut())
+    }
 }
 
 /// Determines how authorization of user defined requests are handled
@@ -292,7 +350,7 @@ pub(crate) enum AuthorizationType {
 }
 
 impl AuthorizationType {
-    pub(crate) fn is_authorized(&self, unit_id: UnitId, request: &Request) -> Authorization {
+    pub(crate) fn is_authorized(&self, unit_id: UnitId, request: RequestKind) -> Authorization {
         match (self, unit_id, request) {
             (AuthorizationType::None, _, _) => Authorization::Allow,
             #[cfg(feature = "enable-tls")]

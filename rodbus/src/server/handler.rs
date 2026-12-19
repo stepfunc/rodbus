@@ -167,9 +167,15 @@ where
         self.handlers.insert(id, server)
     }
 
+    /// The handler of the unit `id`, if the map has one
+    pub(crate) fn handler(&self, id: UnitId) -> Option<&Mutex<Box<T>>> {
+        self.handlers.get(&id).map(Arc::as_ref)
+    }
+
+    /// Every handler, in the order of their unit ids
     #[cfg(feature = "serial")]
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut ServerHandlerType<T>> {
-        self.handlers.values_mut()
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Mutex<Box<T>>> {
+        self.handlers.values().map(Arc::as_ref)
     }
 }
 

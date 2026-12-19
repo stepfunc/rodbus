@@ -17,6 +17,7 @@ mod address_filter;
 pub(crate) mod handler;
 pub(crate) mod request;
 pub(crate) mod response;
+pub(crate) mod session;
 pub(crate) mod task;
 pub(crate) mod types;
 

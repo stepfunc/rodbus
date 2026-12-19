@@ -8,7 +8,7 @@
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::serial::time::{MonotonicTime, TokioClock};
+use crate::common::time::{MonotonicTime, TokioClock};
 
 /// A serial port whose writes keep the frames on the line apart by at least t3.5 of silence
 /// A serial port's stream, timed by its inter-frame gap; tests run the timing over a pipe

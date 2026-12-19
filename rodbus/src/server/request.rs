@@ -12,6 +12,7 @@ use crate::error::{AduParseError, InvalidRange};
 use crate::exception::ExceptionCode;
 use crate::server::handler::RequestHandler;
 use crate::server::response::{BitWriter, RegisterWriter};
+use crate::server::session::RequestKind;
 use crate::server::*;
 use crate::types::*;
 
@@ -36,15 +37,6 @@ pub(crate) enum WriteRequest<'a> {
 }
 
 impl WriteRequest<'_> {
-    pub(crate) fn get_function(&self) -> FunctionCode {
-        match self {
-            WriteRequest::SingleCoil(_) => FunctionCode::WriteSingleCoil,
-            WriteRequest::SingleRegister(_) => FunctionCode::WriteSingleRegister,
-            WriteRequest::MultipleCoils(_) => FunctionCode::WriteMultipleCoils,
-            WriteRequest::MultipleRegisters(_) => FunctionCode::WriteMultipleRegisters,
-        }
-    }
-
     /// Makes the write through the handler, the only place a write reaches it
     pub(crate) fn execute<T: RequestHandler + ?Sized>(
         &self,
@@ -61,12 +53,26 @@ impl WriteRequest<'_> {
 
 impl<'a> Request<'a> {
     pub(crate) fn get_function(&self) -> FunctionCode {
+        self.kind().function()
+    }
+
+    /// What the request asks for, without its values
+    pub(crate) fn kind(&self) -> RequestKind {
         match self {
-            Request::ReadCoils(_) => FunctionCode::ReadCoils,
-            Request::ReadDiscreteInputs(_) => FunctionCode::ReadDiscreteInputs,
-            Request::ReadHoldingRegisters(_) => FunctionCode::ReadHoldingRegisters,
-            Request::ReadInputRegisters(_) => FunctionCode::ReadInputRegisters,
-            Request::Write(write) => write.get_function(),
+            Request::ReadCoils(range) => RequestKind::ReadCoils(range.get()),
+            Request::ReadDiscreteInputs(range) => RequestKind::ReadDiscreteInputs(range.get()),
+            Request::ReadHoldingRegisters(range) => RequestKind::ReadHoldingRegisters(range.get()),
+            Request::ReadInputRegisters(range) => RequestKind::ReadInputRegisters(range.get()),
+            Request::Write(WriteRequest::SingleCoil(x)) => RequestKind::WriteSingleCoil(x.index),
+            Request::Write(WriteRequest::SingleRegister(x)) => {
+                RequestKind::WriteSingleRegister(x.index)
+            }
+            Request::Write(WriteRequest::MultipleCoils(x)) => {
+                RequestKind::WriteMultipleCoils(x.range)
+            }
+            Request::Write(WriteRequest::MultipleRegisters(x)) => {
+                RequestKind::WriteMultipleRegisters(x.range)
+            }
         }
     }
 

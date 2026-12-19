@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Time for the RTU timing: the timing logic takes a [`MonotonicTime`] as an argument and returns
+//! Time for the sessions: the protocol logic takes a [`MonotonicTime`] as an argument and returns
 //! deadlines, and the I/O code reads it from a [`TokioClock`]
 
 use std::time::Duration;
 
-/// A point in time, as the time elapsed since an epoch the I/O code chooses
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// A point in time, as the time elapsed since an epoch the I/O code chooses; the default is the
+/// epoch
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct MonotonicTime(Duration);
 
 impl MonotonicTime {
@@ -21,6 +22,7 @@ impl MonotonicTime {
     }
 
     /// The time `duration` after this one, if it can be represented
+    #[cfg(feature = "serial")]
     pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
         self.0.checked_add(duration).map(Self)
     }
@@ -54,6 +56,18 @@ impl TokioClock {
     pub(crate) async fn sleep_until(&self, time: MonotonicTime) {
         if let Some(instant) = self.instant(time) {
             tokio::time::sleep_until(instant).await;
+        }
+    }
+
+    /// Wait until `deadline`, or forever without one. A deadline already reached returns at once,
+    /// without a sleep: Tokio rounds a sleep up to its next millisecond, so a session waiting
+    /// until the time it was polled at would wait a tick
+    pub(crate) async fn wait(&self, deadline: Option<MonotonicTime>) {
+        let Some(deadline) = deadline else {
+            return std::future::pending().await;
+        };
+        if deadline > self.now() {
+            self.sleep_until(deadline).await;
         }
     }
 }
