@@ -250,39 +250,35 @@ impl FrameParser {
     /// The bytes in `buffer` are seen at `now`, before a read adds to them: an RTU parser drops a
     /// partial frame that the line's silence ended by `now`, and times the silence anew from it
     fn observe(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match self {
+        match (self, buffer, now) {
             #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.observe(buffer, buffer.len(), now),
-            FrameParser::Tcp(x) => x.observe(buffer, now),
+            (FrameParser::Rtu(x), buffer, now) => x.observe(buffer, buffer.len(), now),
+            // MBAP frames carry their length, so time changes nothing
+            (FrameParser::Tcp(_), _, _) => {}
         }
     }
 
-    /// An RTU parser drops a partial frame in `buffer` that the line's silence ended by `now`
-    fn expire(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match self {
+    /// `buffer` holds no whole frame, and the reader is about to read more: an RTU parser drops a
+    /// partial frame that the line's silence ended by `now`, and reports the start of a run of
+    /// bytes it dropped
+    fn waiting(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
+        match (self, buffer, now) {
             #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.expire(buffer, now),
-            FrameParser::Tcp(x) => x.expire(buffer, now),
+            (FrameParser::Rtu(x), buffer, now) => {
+                x.expire(buffer, now);
+                x.report_start();
+            }
+            (FrameParser::Tcp(_), _, _) => {}
         }
     }
 
     /// When the line's silence will end the partial frame in `buffer`, for an RTU parser holding
     /// one
     fn silent_at(&self, buffer: &ReadBuffer) -> Option<MonotonicTime> {
-        match self {
+        match (self, buffer) {
             #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.silent_at(buffer.len()),
-            FrameParser::Tcp(x) => x.silent_at(buffer),
-        }
-    }
-
-    /// The reader is about to read more: an RTU parser reports the start of a run of bytes it
-    /// dropped
-    fn reading(&mut self) {
-        match self {
-            #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.report_start(),
-            FrameParser::Tcp(_) => {}
+            (FrameParser::Rtu(x), buffer) => x.silent_at(buffer.len()),
+            (FrameParser::Tcp(_), _) => None,
         }
     }
 
@@ -636,8 +632,7 @@ impl FramedReader {
     ) -> Result<Option<Frame>, FrameParseError> {
         let frame = self.parse(level.frame)?;
         if frame.is_none() {
-            self.parser.expire(&mut self.buffer, now);
-            self.parser.reading();
+            self.parser.waiting(&mut self.buffer, now);
         }
         Ok(frame)
     }

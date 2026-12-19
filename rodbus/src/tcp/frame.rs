@@ -8,7 +8,6 @@ use crate::common::buffer::ReadBuffer;
 use crate::common::frame::{
     Frame, FrameHeader, FrameInfo, FrameType, FunctionField, PduLength, TxId,
 };
-use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::FrameDecodeLevel;
 use crate::error::{FrameParseError, InternalError};
@@ -117,17 +116,6 @@ impl MbapParser {
 
     pub(crate) fn reset(&mut self) {
         self.state = ParseState::Begin;
-    }
-
-    /// MBAP frames carry their length, so the time a read completed changes nothing
-    pub(crate) fn observe(&mut self, _: &mut ReadBuffer, _: MonotonicTime) {}
-
-    /// MBAP frames carry their length, so silence ends none
-    pub(crate) fn expire(&mut self, _: &mut ReadBuffer, _: MonotonicTime) {}
-
-    /// MBAP frames carry their length, so silence ends none
-    pub(crate) fn silent_at(&self, _: &ReadBuffer) -> Option<MonotonicTime> {
-        None
     }
 }
 

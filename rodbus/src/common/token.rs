@@ -162,26 +162,3 @@ impl<C: Core> Read<'_, C> {
         self.0.received(count, now);
     }
 }
-
-impl<C> std::fmt::Debug for Action<'_, C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Transmit { .. } => f.write_str("Transmit"),
-            Self::Input { .. } => f.write_str("Input"),
-            Self::Wait { wait } => f.debug_struct("Wait").field("wait", wait).finish(),
-            Self::Close { fault } => f.debug_struct("Close").field("fault", fault).finish(),
-        }
-    }
-}
-
-impl<C> std::fmt::Debug for Wait<'_, C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read { deadline, .. } => f
-                .debug_struct("Read")
-                .field("deadline", deadline)
-                .finish_non_exhaustive(),
-            Self::Until(deadline) => f.debug_tuple("Until").field(deadline).finish(),
-        }
-    }
-}
