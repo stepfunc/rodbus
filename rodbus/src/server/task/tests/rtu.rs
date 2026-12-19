@@ -296,3 +296,81 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
     })
     .await;
 }
+
+/// Counts the registers written to it
+struct CountsWrites(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl RequestHandler for CountsWrites {
+    fn write_single_register(
+        &mut self,
+        _: crate::types::Indexed<u16>,
+    ) -> Result<(), ExceptionCode> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// catches a wait that reads before it looks at the handle's queue, where a command still queued
+// hid the dropped handle while the core ran everything the read brought
+#[tokio::test(start_paused = true)]
+async fn a_dropped_handle_ends_an_rtu_session_before_input_read_after_it() {
+    crate::common::test_support::watchdog(async {
+        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (commands, rx) = tokio::sync::mpsc::channel(1);
+        let mut session = SessionTask::rtu(
+            ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap()),
+            crate::serial::SerialSettings::default().baud_rate,
+            rx,
+            DecodeLevel::nothing(),
+        );
+        let (local, mut peer) = tokio::io::duplex(1024);
+        let task =
+            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+        // let the session wait for a request first
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // before the session runs again: a command queued, the handle dropped, and eight
+        // broadcast writes to read
+        commands
+            .send(ServerCommand::ChangeDecoding(DecodeLevel::nothing()))
+            .await
+            .unwrap();
+        drop(commands);
+        let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
+        peer.write_all(&broadcast.repeat(8)).await.unwrap();
+
+        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
+        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+// catches a wait for a reply's gap that doesn't watch the handle, which would write the reply
+// once the gap ends
+#[tokio::test(start_paused = true)]
+async fn a_dropped_handle_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() {
+    crate::common::test_support::watchdog(async {
+        // t3.5 at 300 baud is about 128 ms
+        let (commands, rx) = tokio::sync::mpsc::channel(1);
+        let mut session = SessionTask::rtu(
+            ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+            300,
+            rx,
+            DecodeLevel::nothing(),
+        );
+        let (local, mut peer) = tokio::io::duplex(64);
+        let task =
+            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+        peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let dropped = Instant::now();
+
+        drop(commands);
+        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
+        assert_eq!(dropped.elapsed(), Duration::ZERO);
+        let mut written = Vec::new();
+        peer.read_to_end(&mut written).await.unwrap();
+        assert_eq!(written, []);
+    })
+    .await;
+}

@@ -91,16 +91,16 @@ impl Server {
         Self::new(FramedReader::tcp(), ReplyTiming::Immediate)
     }
 
-    /// A session reading the requests on a serial line at `baud_rate`, whose port `opened`
+    /// A session reading the requests on a serial line at `baud_rate`
     ///
-    /// Each reply starts once the line has been quiet for t3.5 since the latest of the port
-    /// opening, the last bytes received and the estimated end of the last reply.
+    /// Each reply starts once the line has been quiet for t3.5 since the latest of the last bytes
+    /// received and the estimated end of the last reply.
     #[cfg(feature = "serial")]
-    pub(crate) fn rtu(baud_rate: u32, opened: MonotonicTime) -> Self {
-        Self::new(
-            FramedReader::rtu_request(baud_rate),
-            ReplyTiming::Rtu(InterFrameGap::new(baud_rate, opened)),
-        )
+    pub(crate) fn rtu(baud_rate: u32) -> Self {
+        // the port's open never decides a reply's gap: every reply follows the bytes of its
+        // request, which arrive after it
+        let gap = InterFrameGap::new(baud_rate, MonotonicTime::default());
+        Self::new(FramedReader::rtu_request(baud_rate), ReplyTiming::Rtu(gap))
     }
 
     fn new(reader: FramedReader, timing: ReplyTiming) -> Self {

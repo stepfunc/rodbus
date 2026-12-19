@@ -8,7 +8,6 @@
 
 use std::sync::Mutex;
 
-use tokio::sync::mpsc::error::TryRecvError;
 use tokio::task::coop::consume_budget;
 
 use crate::common::frame::ReadError;
@@ -56,12 +55,12 @@ enum Framing {
 }
 
 impl Framing {
-    /// The core of a session whose connection or port `opened`
-    fn server(self, opened: MonotonicTime) -> Server {
-        match (self, opened) {
-            (Self::Tcp, _) => Server::tcp(),
+    /// The core of a session that starts now
+    fn server(self) -> Server {
+        match self {
+            Self::Tcp => Server::tcp(),
             #[cfg(feature = "serial")]
-            (Self::Rtu { baud_rate }, opened) => Server::rtu(baud_rate, opened),
+            Self::Rtu { baud_rate } => Server::rtu(baud_rate),
         }
     }
 }
@@ -114,8 +113,7 @@ where
 
     async fn serve(&mut self, io: &mut PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
-        let mut server = self.framing.server(clock.now());
-        server.set_decode_level(self.decode);
+        let mut server = self.framing.server();
         loop {
             if let Err(end) = self.step(&mut server, io, clock).await {
                 return end;
@@ -130,36 +128,25 @@ where
     /// request it hands over, or wait until something ends the wait
     ///
     /// The handle is seen where the step writes or waits, and the decode level it sets is taken
-    /// where it waits, and while it writes; the server takes it once the step is done.
+    /// there too; the server takes it at the next step.
     async fn step(
         &mut self,
         server: &mut Server,
         io: &mut PhysLayer,
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
+        server.set_decode_level(self.decode);
         match server.poll(clock.now()) {
-            Action::Transmit { tx } => self.transmit(io, clock, tx).await?,
-            Action::Input { input } => input
-                .handle(&mut SessionUnits::new(&self.handlers, &self.auth))
-                .map_err(SessionEnd::Reply)?,
+            Action::Transmit { tx } => self.transmit(io, clock, tx).await,
+            Action::Input { input } => input.handle(self).map_err(SessionEnd::Reply),
             Action::Wait {
                 wait: Wait::Read { read, deadline },
-            } => {
-                if let Some(command) = self.wait(io, clock, read, deadline).await? {
-                    self.apply_command(command);
-                }
-            }
+            } => self.wait(io, clock, read, deadline).await,
             Action::Wait {
                 wait: Wait::Until(deadline),
-            } => {
-                if let Some(command) = self.wait_until(clock, deadline).await? {
-                    self.apply_command(command);
-                }
-            }
-            Action::Close { fault } => return Err(SessionEnd::Read(ReadError::BadFrame(fault))),
+            } => self.wait_until(clock, deadline).await,
+            Action::Close { fault } => Err(SessionEnd::Read(ReadError::BadFrame(fault))),
         }
-        server.set_decode_level(self.decode);
-        Ok(())
     }
 
     /// Write the bytes `tx` offers, unless the handle is dropped first
@@ -185,54 +172,47 @@ where
         Ok(())
     }
 
-    /// Wait for the first of bytes to read into `read`, a command from the handle, and the
-    /// deadline. Returns the command, for the caller to apply once the read no longer borrows
-    /// the core
+    /// Wait for the first of a command from the handle, bytes to read into `read`, and the
+    /// deadline, and apply the command
     ///
-    /// Biased, in a fixed order: the read first, taking one queued command with it, so a busy
-    /// line can't hold off the handle, nor the handle the line; then the queue; then the
-    /// deadline, so bytes that arrived by it are read before it's acted on. A dropped read loses
-    /// nothing: what was read stays in the core.
+    /// Biased, in a fixed order: the handle's queue first, so a dropped handle ends the session
+    /// before anything read after it reaches the core; then the read; then the deadline. A
+    /// dropped read loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
         clock: TokioClock,
         read: Read<'_, Server>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<ServerCommand>, SessionEnd> {
+    ) -> Result<(), SessionEnd> {
         let level = self.decode.physical;
         tokio::select! {
             biased;
-            result = read_into(io, level, clock, read) => {
-                result?;
-                self.take_ready()
-            }
-            command = self.commands.recv() => command.map(Some).ok_or(SessionEnd::Shutdown),
-            () = clock.wait(deadline) => Ok(None),
+            command = self.commands.recv() => self.apply(command),
+            result = read_into(io, level, clock, read) => result,
+            () = clock.wait(deadline) => Ok(()),
         }
     }
 
-    /// Wait for the first of a command from the handle and the deadline, reading nothing.
-    /// Returns the command
+    /// Wait for the first of a command from the handle and the deadline, reading nothing, and
+    /// apply the command
     async fn wait_until(
         &mut self,
         clock: TokioClock,
         deadline: MonotonicTime,
-    ) -> Result<Option<ServerCommand>, SessionEnd> {
+    ) -> Result<(), SessionEnd> {
         tokio::select! {
             biased;
-            command = self.commands.recv() => command.map(Some).ok_or(SessionEnd::Shutdown),
-            () = clock.wait(Some(deadline)) => Ok(None),
+            command = self.commands.recv() => self.apply(command),
+            () = clock.wait(Some(deadline)) => Ok(()),
         }
     }
 
-    /// The command queued, if there is one
-    fn take_ready(&mut self) -> Result<Option<ServerCommand>, SessionEnd> {
-        match self.commands.try_recv() {
-            Ok(command) => Ok(Some(command)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(SessionEnd::Shutdown),
-        }
+    /// Apply a command the handle's queue gave, or end the session if the handle is gone
+    fn apply(&mut self, command: Option<ServerCommand>) -> Result<(), SessionEnd> {
+        let command = command.ok_or(SessionEnd::Shutdown)?;
+        self.apply_command(command);
+        Ok(())
     }
 
     #[cfg(feature = "serial")]
@@ -309,20 +289,8 @@ impl std::fmt::Display for SessionEnd {
     }
 }
 
-/// The units a session serves: its server's handlers, which its client's authorization may
-/// restrict
-struct SessionUnits<'a, T: RequestHandler> {
-    handlers: &'a ServerHandlerMap<T>,
-    auth: &'a AuthorizationType,
-}
-
-impl<'a, T: RequestHandler> SessionUnits<'a, T> {
-    fn new(handlers: &'a ServerHandlerMap<T>, auth: &'a AuthorizationType) -> Self {
-        Self { handlers, auth }
-    }
-}
-
-impl<T: RequestHandler> Units for SessionUnits<'_, T> {
+/// A session serves its server's handlers, which its client's authorization may restrict
+impl<T: RequestHandler> Units for SessionTask<T> {
     type Handler = T;
 
     fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = T> + '_> {
@@ -330,7 +298,7 @@ impl<T: RequestHandler> Units for SessionUnits<'_, T> {
         Some(SessionUnit {
             id,
             handler,
-            auth: self.auth,
+            auth: &self.auth,
         })
     }
 
