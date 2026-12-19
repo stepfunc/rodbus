@@ -7,8 +7,7 @@
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::common::traits::Loggable;
 use crate::common::traits::Parse;
-use crate::common::traits::Serialize;
-use crate::error::RequestError;
+use crate::common::traits::{FormatError, Serialize};
 use crate::exception::ExceptionCode;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::types::{
@@ -35,7 +34,7 @@ fn log_parsed<T: Parse + std::fmt::Display>(
 }
 
 impl Serialize for AddressRange {
-    fn serialize(&self, cur: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
         cur.write_u16_be(self.start)?;
         cur.write_u16_be(self.count)?;
         Ok(())
@@ -54,14 +53,14 @@ impl Loggable for AddressRange {
 }
 
 impl Serialize for ExceptionCode {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         cursor.write_u8((*self).into())?;
         Ok(())
     }
 }
 
 impl Serialize for Indexed<bool> {
-    fn serialize(&self, cur: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
         cur.write_u16_be(self.index)?;
         cur.write_u16_be(coil_to_u16(self.value))?;
         Ok(())
@@ -80,7 +79,7 @@ impl Loggable for Indexed<bool> {
 }
 
 impl Serialize for Indexed<u16> {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         cursor.write_u16_be(self.index)?;
         cursor.write_u16_be(self.value)?;
         Ok(())
@@ -107,7 +106,7 @@ fn write_packed_bits(
     cursor: &mut WriteCursor,
     byte_count: u8,
     mut bits: impl Iterator<Item = Result<bool, ExceptionCode>>,
-) -> Result<(), RequestError> {
+) -> Result<(), FormatError> {
     cursor.write_u8(byte_count)?;
 
     let mut byte: u8 = 0;
@@ -134,7 +133,7 @@ impl<T> Serialize for BitWriter<T>
 where
     T: Fn(u16) -> Result<bool, ExceptionCode>,
 {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         write_packed_bits(
             cursor,
             self.range.byte_count(),
@@ -172,7 +171,7 @@ impl<T> Serialize for RegisterWriter<T>
 where
     T: Fn(u16) -> Result<u16, ExceptionCode>,
 {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         // write the number of bytes that follow
         cursor.write_u8(self.range.byte_count())?;
 
@@ -212,7 +211,7 @@ where
 }
 
 impl Serialize for LimitedWrite<bool> {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         self.range().serialize(cursor)?;
         write_packed_bits(
             cursor,
@@ -223,7 +222,7 @@ impl Serialize for LimitedWrite<bool> {
 }
 
 impl Serialize for LimitedWrite<u16> {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         self.range().serialize(cursor)?;
         cursor.write_u8(self.byte_count())?;
 
@@ -644,7 +643,7 @@ mod tests {
     }
 
     /// `value` serialized into a buffer of exactly `capacity` bytes, or its error
-    fn serialize_into(value: &dyn Serialize, capacity: usize) -> Result<Vec<u8>, RequestError> {
+    fn serialize_into(value: &dyn Serialize, capacity: usize) -> Result<Vec<u8>, FormatError> {
         let mut buffer = vec![0u8; capacity];
         let mut cursor = WriteCursor::new(&mut buffer);
         value.serialize(&mut cursor)?;
@@ -664,7 +663,7 @@ mod tests {
         count: u16,
         failing: Option<u16>,
         capacity: usize,
-    ) -> (Result<Vec<u8>, RequestError>, Vec<u16>) {
+    ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
         let range = AddressRange::try_from(START, count)
             .unwrap()
             .of_read_bits()
@@ -691,7 +690,7 @@ mod tests {
             let (result, asked) = read_bits(10, Some(failing), 300);
             assert_eq!(
                 result,
-                Err(RequestError::Exception(
+                Err(FormatError::Exception(
                     crate::exception::ExceptionCode::IllegalDataAddress
                 ))
             );
@@ -705,7 +704,7 @@ mod tests {
         assert_eq!(read_bits(10, None, 3).0, Ok(vec![0x02, 0x0B, 0x01]));
         assert_eq!(
             read_bits(10, None, 2).0,
-            Err(RequestError::Internal(
+            Err(FormatError::Internal(
                 InternalError::InsufficientWriteSpace(1, 0)
             ))
         );
@@ -713,7 +712,7 @@ mod tests {
         assert_eq!(read_bits(16, None, 3).0, Ok(vec![0x02, 0x0B, 0x01]));
         assert_eq!(
             read_bits(16, None, 2).0,
-            Err(RequestError::Internal(
+            Err(FormatError::Internal(
                 InternalError::InsufficientWriteSpace(1, 0)
             ))
         );
@@ -727,7 +726,7 @@ mod tests {
     fn read_registers(
         failing: Option<u16>,
         capacity: usize,
-    ) -> (Result<Vec<u8>, RequestError>, Vec<u16>) {
+    ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
         let range = AddressRange::try_from(START, 3)
             .unwrap()
             .of_read_registers()
@@ -753,7 +752,7 @@ mod tests {
             let (result, asked) = read_registers(Some(failing), 300);
             assert_eq!(
                 result,
-                Err(RequestError::Exception(
+                Err(FormatError::Exception(
                     crate::exception::ExceptionCode::ServerDeviceFailure
                 ))
             );
@@ -776,7 +775,7 @@ mod tests {
         );
         assert_eq!(
             read_registers(None, 6).0,
-            Err(RequestError::Internal(
+            Err(FormatError::Internal(
                 InternalError::InsufficientWriteSpace(2, 1)
             ))
         );

@@ -360,7 +360,7 @@ impl ClientLoop {
                 &request.details,
                 self.decode,
             )
-            .map_err(ExchangeError::Rejected)?;
+            .map_err(|err| ExchangeError::Rejected(err.into()))?;
 
         // the timeout covers sending the request as well as receiving the response. Both phases
         // share one wait (a broadcast write replaces it once sent), so the request has at most one timer

@@ -12,6 +12,7 @@ use crate::common::frame::{
     ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader, ReadError,
 };
 use crate::common::function::FunctionCode;
+use crate::common::traits::FormatError;
 use crate::error::*;
 use crate::exception::ExceptionCode;
 use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
@@ -210,7 +211,7 @@ pub(crate) enum SessionEnd {
     /// Writing a reply failed
     Write(std::io::ErrorKind),
     /// A reply couldn't be formatted
-    Reply(RequestError),
+    Reply(FormatError),
 }
 
 impl std::fmt::Display for SessionEnd {

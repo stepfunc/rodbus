@@ -8,7 +8,7 @@ use std::fmt::Display;
 
 use crate::client::message::Promise;
 use crate::common::function::FunctionCode;
-use crate::common::traits::{Parse, Serialize};
+use crate::common::traits::{FormatError, Parse, Serialize};
 use crate::decode::AppDecodeLevel;
 use crate::error::RequestError;
 
@@ -30,7 +30,7 @@ where
         Self { request, promise }
     }
 
-    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         self.request.serialize(cursor)
     }
 

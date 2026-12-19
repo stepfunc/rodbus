@@ -8,10 +8,62 @@ use crate::decode::AppDecodeLevel;
 use crate::error::*;
 use crate::ExceptionCode;
 
-use scursor::{ReadCursor, WriteCursor};
+use scursor::{ReadCursor, WriteCursor, WriteError};
 
 pub(crate) trait Serialize {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError>;
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError>;
+}
+
+/// Why a frame couldn't be formatted
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FormatError {
+    /// A reply's handler answered with an exception part way through the body
+    Exception(ExceptionCode),
+    /// The frame didn't fit the writer, or the cursor was misused
+    Internal(InternalError),
+}
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Exception(ex) => ex.fmt(f),
+            Self::Internal(err) => err.fmt(f),
+        }
+    }
+}
+
+impl From<ExceptionCode> for FormatError {
+    fn from(ex: ExceptionCode) -> Self {
+        Self::Exception(ex)
+    }
+}
+
+impl From<InternalError> for FormatError {
+    fn from(err: InternalError) -> Self {
+        Self::Internal(err)
+    }
+}
+
+impl From<WriteError> for FormatError {
+    fn from(err: WriteError) -> Self {
+        Self::Internal(match err {
+            WriteError::WriteOverflow { remaining, written } => {
+                InternalError::InsufficientWriteSpace(written, remaining)
+            }
+            WriteError::NumericOverflow | WriteError::BadSeek { .. } => {
+                InternalError::BadSeekOperation
+            }
+        })
+    }
+}
+
+impl From<FormatError> for RequestError {
+    fn from(err: FormatError) -> Self {
+        match err {
+            FormatError::Exception(ex) => Self::Exception(ex),
+            FormatError::Internal(err) => Self::Internal(err),
+        }
+    }
 }
 
 pub(crate) trait Loggable {

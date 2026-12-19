@@ -6,7 +6,7 @@
 
 use crate::client::message::Promise;
 use crate::common::function::FunctionCode;
-use crate::common::traits::Serialize;
+use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
 use crate::error::RequestError;
 use crate::error::{InvalidRange, InvalidRequest};
@@ -133,7 +133,7 @@ where
         Self { request, promise }
     }
 
-    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), RequestError> {
+    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         self.request.serialize(cursor)
     }
 
@@ -174,7 +174,7 @@ mod tests {
     use crate::DecodeLevel;
 
     /// The length of the frame `request` is formatted into with `header`
-    fn frame_length(header: FrameHeader, request: &RequestDetails) -> Result<usize, RequestError> {
+    fn frame_length(header: FrameHeader, request: &RequestDetails) -> Result<usize, FormatError> {
         FrameWriter::new()
             .format_request(header, request.function(), request, DecodeLevel::nothing())
             .map(<[u8]>::len)

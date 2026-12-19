@@ -6,9 +6,9 @@
 
 use crate::common::frame::{ExceptionFor, FrameHeader, FrameWriter, TxLog};
 use crate::common::function::FunctionCode;
-use crate::common::traits::{Loggable, Serialize};
+use crate::common::traits::{FormatError, Loggable, Serialize};
 use crate::decode::AppDecodeLevel;
-use crate::error::{AduParseError, InvalidRange, RequestError};
+use crate::error::{AduParseError, InvalidRange};
 use crate::exception::ExceptionCode;
 use crate::server::handler::RequestHandler;
 use crate::server::response::{BitWriter, RegisterWriter};
@@ -76,7 +76,7 @@ impl<'a> Request<'a> {
         handler: &mut H,
         writer: &'b mut FrameWriter,
         log: L,
-    ) -> Result<&'b [u8], RequestError>
+    ) -> Result<&'b [u8], FormatError>
     where
         H: RequestHandler + ?Sized,
         L: TxLog,
@@ -87,7 +87,7 @@ impl<'a> Request<'a> {
             writer: &mut FrameWriter,
             result: Result<T, ExceptionCode>,
             log: L,
-        ) -> Result<&[u8], RequestError>
+        ) -> Result<&[u8], FormatError>
         where
             T: Serialize + Loggable,
             L: TxLog,
