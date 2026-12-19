@@ -6,7 +6,7 @@
 
 //! The Tokio loop of a server's sessions, and the units it hands their cores
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
@@ -36,7 +36,8 @@ pub(crate) struct SessionTask<T>
 where
     T: RequestHandler,
 {
-    handlers: ServerHandlerMap<T>,
+    /// shared by every session of the server
+    handlers: Arc<ServerHandlerMap<T>>,
     auth: AuthorizationType,
     /// commands from the handle, which closes when the handle is dropped
     commands: tokio::sync::mpsc::Receiver<ServerCommand>,
@@ -72,7 +73,7 @@ where
     /// A session over TCP or TLS, which frames requests with MBAP headers and whose requests
     /// `auth` authorizes
     pub(crate) fn tcp(
-        handlers: ServerHandlerMap<T>,
+        handlers: Arc<ServerHandlerMap<T>>,
         auth: AuthorizationType,
         commands: tokio::sync::mpsc::Receiver<ServerCommand>,
         decode: DecodeLevel,
@@ -89,7 +90,7 @@ where
     /// A session reading the requests on a serial line at `baud_rate`, which nothing authorizes
     #[cfg(feature = "serial")]
     pub(crate) fn rtu(
-        handlers: ServerHandlerMap<T>,
+        handlers: Arc<ServerHandlerMap<T>>,
         baud_rate: u32,
         commands: tokio::sync::mpsc::Receiver<ServerCommand>,
         decode: DecodeLevel,
@@ -384,14 +385,14 @@ mod tests {
     ) -> SessionTask<T> {
         match link {
             Link::Tcp => SessionTask::tcp(
-                handlers,
+                Arc::new(handlers),
                 AuthorizationType::None,
                 commands,
                 DecodeLevel::nothing(),
             ),
             #[cfg(feature = "serial")]
             Link::Rtu => SessionTask::rtu(
-                handlers,
+                Arc::new(handlers),
                 crate::serial::SerialSettings::default().baud_rate,
                 commands,
                 DecodeLevel::nothing(),
@@ -426,7 +427,7 @@ mod tests {
         crate::common::test_support::watchdog(async {
             let (commands, rx) = tokio::sync::mpsc::channel(1);
             let mut session = SessionTask::tcp(
-                ServerHandlerMap::<Values>::new(),
+                Arc::new(ServerHandlerMap::<Values>::new()),
                 AuthorizationType::None,
                 rx,
                 DecodeLevel::nothing(),
@@ -503,7 +504,7 @@ mod tests {
         watchdog(async {
             let (commands, rx) = tokio::sync::mpsc::channel(1);
             let mut session = SessionTask::tcp(
-                ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+                Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
                 AuthorizationType::None,
                 rx,
                 DecodeLevel::nothing(),
@@ -585,7 +586,7 @@ mod tests {
             ));
             let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
             let mut peer = serve(|commands| {
-                SessionTask::tcp(handlers, auth, commands, DecodeLevel::nothing())
+                SessionTask::tcp(Arc::new(handlers), auth, commands, DecodeLevel::nothing())
             });
 
             peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
