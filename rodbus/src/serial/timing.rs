@@ -193,7 +193,7 @@ mod tests {
 
     use super::*;
     use crate::common::test_support::{run_paused, watchdog};
-    use crate::serial::test_util::TIMER_RESOLUTION;
+    use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600, TIMER_RESOLUTION};
 
     #[test]
     fn the_inter_frame_delay_is_3_5_character_times_up_to_19200_baud() {
@@ -215,12 +215,6 @@ mod tests {
         assert_eq!(character_time(115_200), Duration::from_nanos(95_486));
         assert_eq!(character_time(0), Duration::from_micros(500));
     }
-
-    /// t3.5 at 9600 baud, in whole nanoseconds
-    const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
-
-    /// One character time at 9600 baud, in whole nanoseconds
-    const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
 
     /// Assert that a write starting now waits `expected`, to the timer's resolution, as a port
     /// waits for `gap` on `clock`

@@ -457,6 +457,45 @@ mod tests {
     /// The PDU of the reply to [`READ_REGISTER_0X10`] from [`Values`]
     const REGISTER_0X10: [u8; 4] = [0x03, 0x02, 0x00, 0x10];
 
+    /// Counts the registers written to it
+    struct CountsWrites(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl RequestHandler for CountsWrites {
+        fn write_single_register(
+            &mut self,
+            _: crate::types::Indexed<u16>,
+        ) -> Result<(), ExceptionCode> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    // catches a failed reply write that ends the session as anything but a write error, or that
+    // lets the next pipelined request run
+    #[tokio::test]
+    async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_runs() {
+        watchdog(async {
+            let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let handlers =
+                ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap());
+            let (mut peer, task) =
+                run_session(|commands| unauthorized(Link::Tcp, handlers, commands));
+            // two writes of the register at 0x10, then the peer is gone before any reply
+            let write = [0x06, 0x00, 0x10, 0x00, 0x01];
+            peer.write_all(&[mbap(1, 1, &write), mbap(2, 1, &write)].concat())
+                .await
+                .unwrap();
+            drop(peer);
+
+            assert_eq!(
+                task.await.unwrap(),
+                SessionEnd::Write(std::io::ErrorKind::BrokenPipe)
+            );
+            assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        })
+        .await;
+    }
+
     // catches a reply's write that isn't raced against the handle, which a peer that stops
     // reading would hold up forever
     #[tokio::test(start_paused = true)]

@@ -138,47 +138,39 @@ fn write_register(index: u16, value: u16) -> Vec<u8> {
     [&[0x06][..], &index.to_be_bytes(), &value.to_be_bytes()].concat()
 }
 
-/// The first of [`two_writes`], and its reply
+/// A write of a register to unit 1, and its reply
 fn first_write() -> Vec<u8> {
     mbap(1, 1, &write_register(0x10, 0xAA))
 }
 
-/// The second of [`two_writes`], and its reply
+/// Another write of a register to unit 1, and its reply
 fn second_write() -> Vec<u8> {
     mbap(2, 1, &write_register(0x20, 0xBB))
 }
 
-/// Two writes of registers to unit 1, pipelined
-fn two_writes() -> Vec<u8> {
-    [first_write(), second_write()].concat()
-}
-
 // catches a core that takes the next request while a reply is staged, so the second write runs
-// before the first is answered, and one that drops a reply whose write was dropped
+// before the first is answered; one that drops a reply whose write was dropped, or the request
+// read behind it; and one that parses only when bytes arrive, so a request read with the one
+// before it waits for another read after that one's reply is written
 #[test]
-fn a_reply_whose_write_is_dropped_is_offered_again_before_the_next_request_runs() {
+fn pipelined_requests_are_answered_in_turn_when_a_reply_is_offered_again() {
     let mut server = Server::tcp();
     let mut handler = Registers::default();
-    feed(&mut server, &two_writes(), at(0), at(0));
+    feed(
+        &mut server,
+        &[first_write(), second_write()].concat(),
+        at(0),
+        at(0),
+    );
     handle(&mut server, at(0), &mut handler);
 
     assert_eq!(poll(&mut server, at(0)), Polled::Transmit(first_write()));
     assert_eq!(poll(&mut server, at(1)), Polled::Transmit(first_write()));
     assert_eq!(handler.written, [Indexed::new(0x10, 0xAA)]);
-}
 
-// catches a core that parses only when bytes arrive, so a request read with the one before it
-// waits for another read after that one's reply is written
-#[test]
-fn a_request_read_with_the_one_before_it_is_handed_over_once_that_reply_is_written() {
-    let mut server = Server::tcp();
-    let mut handler = Registers::default();
-    feed(&mut server, &two_writes(), at(0), at(0));
-    handle(&mut server, at(0), &mut handler);
-    write(&mut server, at(0));
-
-    handle(&mut server, at(0), &mut handler);
-    assert_eq!(poll(&mut server, at(0)), Polled::Transmit(second_write()));
+    write(&mut server, at(1));
+    handle(&mut server, at(1), &mut handler);
+    assert_eq!(poll(&mut server, at(1)), Polled::Transmit(second_write()));
     assert_eq!(
         handler.written,
         [Indexed::new(0x10, 0xAA), Indexed::new(0x20, 0xBB)]
@@ -203,17 +195,12 @@ fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
 #[cfg(feature = "serial")]
 mod rtu {
     use super::*;
-    use crate::serial::test_util::rtu;
+    use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::serial::timing::MIN_RTU_SILENCE;
 
-    /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`]
+    /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
+    /// are [`T3_5`] and [`CHAR_TIME`]
     const BAUD_RATE: u32 = 9600;
-
-    /// t3.5 at [`BAUD_RATE`], in whole nanoseconds
-    const T3_5: Duration = Duration::from_nanos(4_010_415);
-
-    /// One character time at [`BAUD_RATE`], in whole nanoseconds
-    const CHAR_TIME: Duration = Duration::from_nanos(1_145_833);
 
     /// The time `after` past `time`
     fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
@@ -376,5 +363,20 @@ mod rtu {
             handler.written,
             [Indexed::new(0x10, 0xAA), Indexed::new(0x20, 0xBB)]
         );
+    }
+
+    // catches a reply's write that restarts the silence of a partial request read with the
+    // request it answers, which would keep the partial request past its silence
+    #[test]
+    fn writing_a_reply_doesnt_restart_the_silence_of_a_partial_request_read_before_it() {
+        let mut server = Server::rtu(BAUD_RATE);
+        let mut handler = Registers::default();
+        let request = rtu(1, &write_register(0x10, 0xAA));
+        let partial = read_register()[..3].to_vec();
+        feed(&mut server, &[request, partial].concat(), at(0), at(0));
+        handle(&mut server, at(0), &mut handler);
+        write(&mut server, at(100));
+
+        assert_eq!(poll(&mut server, at(100)), Polled::Read(None));
     }
 }

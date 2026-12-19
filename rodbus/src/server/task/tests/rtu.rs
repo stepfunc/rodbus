@@ -297,19 +297,6 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
     .await;
 }
 
-/// Counts the registers written to it
-struct CountsWrites(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl RequestHandler for CountsWrites {
-    fn write_single_register(
-        &mut self,
-        _: crate::types::Indexed<u16>,
-    ) -> Result<(), ExceptionCode> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-}
-
 // catches a wait that reads before it looks at the handle's queue, where a command still queued
 // hid the dropped handle while the core ran everything the read brought
 #[tokio::test(start_paused = true)]

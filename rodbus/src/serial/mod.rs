@@ -119,6 +119,12 @@ pub(crate) mod test_util {
     /// How late tokio may wake a timer: it rounds deadlines up to the next millisecond
     pub(crate) const TIMER_RESOLUTION: Duration = Duration::from_millis(1);
 
+    /// t3.5 at 9600 baud, in whole nanoseconds
+    pub(crate) const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
+
+    /// One character time at 9600 baud, in whole nanoseconds
+    pub(crate) const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
+
     /// A path that can't be opened, so every attempt to open the port fails
     pub(crate) const UNOPENABLE: &str = "/dev/rodbus-does-not-exist";
 
