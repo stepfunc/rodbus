@@ -97,9 +97,9 @@ enum ExchangeError {
     /// consecutive timeouts
     Timeout,
     /// The request failed on its own (an exception, a bad response, ...); the session goes on.
-    /// The frame writer and the request handlers report a [`RequestError`], so the type doesn't
-    /// rule out [`RequestError::ResponseTimeout`] here, but none of them reports one: only the
-    /// deadline does, as [`ExchangeError::Timeout`]
+    /// The request handlers report a [`RequestError`], so the type doesn't rule out
+    /// [`RequestError::ResponseTimeout`] here, but none of them reports one: only the deadline
+    /// does, as [`ExchangeError::Timeout`]
     Rejected(RequestError),
 }
 
