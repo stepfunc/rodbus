@@ -353,4 +353,28 @@ mod rtu {
         assert_eq!(poll(&mut server, at(100)), Polled::Until(gap_ends));
         assert_eq!(poll(&mut server, gap_ends), Polled::Transmit(second));
     }
+
+    // catches a core that drops what is buffered behind a request that gets no reply, as a
+    // broadcast write, so a request read with it is lost
+    #[test]
+    fn a_request_read_behind_a_broadcast_write_is_answered() {
+        let mut server = Server::rtu(BAUD_RATE, at(0));
+        let mut handler = Registers::default();
+        let broadcast = rtu(0, &write_register(0x10, 0xAA));
+        let request = rtu(1, &write_register(0x20, 0xBB));
+        feed(
+            &mut server,
+            &[broadcast, request.clone()].concat(),
+            at(0),
+            at(0),
+        );
+        handle(&mut server, at(0), &mut handler);
+
+        handle(&mut server, at(0), &mut handler);
+        assert_eq!(poll(&mut server, at(100)), Polled::Transmit(request));
+        assert_eq!(
+            handler.written,
+            [Indexed::new(0x10, 0xAA), Indexed::new(0x20, 0xBB)]
+        );
+    }
 }
