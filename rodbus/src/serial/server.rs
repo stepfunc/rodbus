@@ -6,12 +6,10 @@
 
 use std::sync::Arc;
 
-use crate::common::cancellation::ShutdownSignal;
 use crate::serial::OpenPort;
+use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
-use crate::server::{
-    RequestHandler, ServerHandle, ServerHandlerMap, SERVER_COMMAND_CHANNEL_CAPACITY,
-};
+use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::{DecodeLevel, RetryStrategy, SerialSettings, Shutdown};
 
 pub(crate) struct RtuServerTask<T>
@@ -21,8 +19,8 @@ where
     port: String,
     retry: Box<dyn RetryStrategy>,
     settings: SerialSettings,
+    /// sees the handle's stop, which every wait of the task watches
     session: SessionTask<T>,
-    shutdown: ShutdownSignal,
 }
 
 impl<T> RtuServerTask<T>
@@ -37,27 +35,24 @@ where
         handlers: ServerHandlerMap<T>,
         decode: DecodeLevel,
     ) -> (ServerHandle, Self) {
-        let (tx, rx) = tokio::sync::mpsc::channel(SERVER_COMMAND_CHANNEL_CAPACITY);
-        let (shutdown, signal) = crate::common::cancellation::pair();
+        let (handle, control) = pair(decode);
         let task = Self {
             port: path.to_string(),
             retry,
             settings,
-            session: SessionTask::rtu(Arc::new(handlers), settings.baud_rate, rx, decode),
-            shutdown: signal,
+            session: SessionTask::rtu(Arc::new(handlers), settings.baud_rate, control),
         };
-        (ServerHandle::new(tx, shutdown), task)
+        (handle, task)
     }
 
     /// Run until the handle is dropped or shutdown is requested
-    pub(crate) async fn run_until_shutdown(&mut self) {
-        // cloned because `run` borrows the whole task
-        let shutdown = self.shutdown.clone();
-        shutdown.run_until_cancelled(self.run()).await;
-    }
-
-    async fn run(&mut self) -> Shutdown {
+    ///
+    /// A port isn't opened once the handle has stopped the task, even before the task first runs.
+    pub(crate) async fn run(&mut self) -> Shutdown {
         loop {
+            if self.session.is_stopped() {
+                return Shutdown;
+            }
             match crate::serial::open(&self.port, self.settings) {
                 Ok(port) => {
                     if let Err(Shutdown) = self.run_port(port).await {
@@ -105,7 +100,7 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::common::phys::PhysLayer;
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::{watchdog, Stop};
     use crate::serial::test_util::{RecordingRetry, RetryCall, DELAY, UNOPENABLE};
     use crate::server::create_rtu_server_task;
     use crate::UnitId;
@@ -145,6 +140,30 @@ mod tests {
         .await;
     }
 
+    // catches a task that opens the port before it looks at the handle, where a server stopped
+    // before it first runs would still open (and here fail to open) its port
+    #[tokio::test(start_paused = true)]
+    async fn a_task_stopped_before_it_runs_doesnt_open_the_port() {
+        watchdog(async {
+            for stop in Stop::ALL {
+                let (calls, mut retry) = tokio::sync::mpsc::unbounded_channel();
+                let (handle, task) = create_rtu_server_task(
+                    UNOPENABLE,
+                    SerialSettings::default(),
+                    Box::new(RecordingRetry { calls }),
+                    ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
+                    DecodeLevel::nothing(),
+                );
+
+                let _handle = stop.apply(handle);
+                task.run().await;
+                // a failed open would have asked the strategy for a delay
+                assert_eq!(retry.recv().await, None, "{stop:?}");
+            }
+        })
+        .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn dropping_the_handle_while_waiting_to_reopen_the_port_ends_the_task_at_once() {
         watchdog(async {
@@ -160,7 +179,6 @@ mod tests {
             assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));
             let waiting_since = Instant::now();
 
-            // dropping the handle doesn't cancel the task, it closes the command channel
             drop(handle);
 
             // the strategy goes with the task, without being asked for another delay

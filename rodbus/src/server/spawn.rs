@@ -35,7 +35,7 @@ impl<T: RequestHandler> std::fmt::Debug for ServerTask<T> {
     }
 }
 
-/// Each task owns the command receiver and shutdown signal of its [`ServerHandle`]
+/// Each task observes the state its [`ServerHandle`] sets
 enum ServerTaskInner<T: RequestHandler> {
     Tcp(Box<TcpServerTask<T>>),
     #[cfg(feature = "serial")]
@@ -64,11 +64,13 @@ impl<T: RequestHandler> ServerTask<T> {
     /// [`ServerHandle::shutdown`] is called.
     pub async fn run(self) {
         match self.inner {
-            ServerTaskInner::Tcp(mut task) => task.run_until_shutdown().await,
+            ServerTaskInner::Tcp(mut task) => task.run().await,
             #[cfg(test)]
-            ServerTaskInner::Memory(mut task) => task.run_until_shutdown().await,
+            ServerTaskInner::Memory(mut task) => task.run().await,
             #[cfg(feature = "serial")]
-            ServerTaskInner::Rtu(mut task) => task.run_until_shutdown().await,
+            ServerTaskInner::Rtu(mut task) => {
+                task.run().await;
+            }
         }
         tracing::info!("server shutdown");
     }
