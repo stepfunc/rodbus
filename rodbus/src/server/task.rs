@@ -468,6 +468,35 @@ mod tests {
     /// The PDU of the reply to [`READ_REGISTER_0X10`] from [`Values`]
     const REGISTER_0X10: [u8; 4] = [0x03, 0x02, 0x00, 0x10];
 
+    // catches a reply's write that isn't raced against the handle, which a peer that stops
+    // reading would hold up forever
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_handle_ends_a_session_whose_reply_cant_be_written() {
+        watchdog(async {
+            let (commands, rx) = tokio::sync::mpsc::channel(1);
+            let mut session = SessionTask::tcp(
+                ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+                AuthorizationType::None,
+                rx,
+                DecodeLevel::nothing(),
+            );
+            // the reply's 11 bytes don't fit, and the peer never reads them
+            let (local, mut peer) = tokio::io::duplex(8);
+            let task =
+                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+            peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
+                .await
+                .unwrap();
+            // the paused clock only moves once the session is stuck writing
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+            drop(commands);
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
+            assert_eq!(ended.unwrap().unwrap(), SessionEnd::Shutdown);
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_session_ends() {
         watchdog(async {
