@@ -32,7 +32,7 @@ fn rtu_values_session() -> (
 ) {
     let (commands, rx) = tokio::sync::mpsc::channel(1);
     let session = SessionTask::rtu(
-        ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+        Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
         crate::serial::SerialSettings::default().baud_rate,
         rx,
         DecodeLevel::nothing(),
@@ -218,7 +218,7 @@ const CHAR_TIME: Duration = Duration::from_nanos(9_166_666);
 fn timed_rtu_session() -> tokio::io::DuplexStream {
     let (commands, rx) = tokio::sync::mpsc::channel(1);
     let mut session = SessionTask::rtu(
-        ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+        Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
         BAUD_RATE,
         rx,
         DecodeLevel::nothing(),
@@ -305,7 +305,10 @@ async fn a_dropped_handle_ends_an_rtu_session_before_input_read_after_it() {
         let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (commands, rx) = tokio::sync::mpsc::channel(1);
         let mut session = SessionTask::rtu(
-            ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap()),
+            Arc::new(ServerHandlerMap::single(
+                UnitId::new(1),
+                CountsWrites(writes.clone()).wrap(),
+            )),
             crate::serial::SerialSettings::default().baud_rate,
             rx,
             DecodeLevel::nothing(),
@@ -340,7 +343,7 @@ async fn a_dropped_handle_ends_an_rtu_session_waiting_for_a_reply_gap_without_th
         // t3.5 at 300 baud is about 128 ms
         let (commands, rx) = tokio::sync::mpsc::channel(1);
         let mut session = SessionTask::rtu(
-            ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+            Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
             300,
             rx,
             DecodeLevel::nothing(),

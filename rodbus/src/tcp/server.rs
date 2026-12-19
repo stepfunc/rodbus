@@ -19,6 +19,7 @@ use crate::server::{AddressFilter, ServerHandle, SERVER_COMMAND_CHANNEL_CAPACITY
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 
 /// event sent back to the server task when a session ends
@@ -226,7 +227,8 @@ where
 
 /// The server's sessions, and what a new session starts with
 struct Sessions<T: RequestHandler> {
-    handlers: ServerHandlerMap<T>,
+    /// shared by every session
+    handlers: Arc<ServerHandlerMap<T>>,
     tracker: SessionTracker,
     decode: DecodeLevel,
     tx: tokio::sync::mpsc::Sender<SessionClose>,
@@ -247,7 +249,7 @@ where
     ) -> Self {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         Self {
-            handlers,
+            handlers: Arc::new(handlers),
             tracker: SessionTracker::new(max_sessions),
             decode,
             tx,

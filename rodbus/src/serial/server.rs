@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::sync::Arc;
+
 use crate::common::cancellation::ShutdownSignal;
 use crate::serial::OpenPort;
 use crate::server::task::{SessionEnd, SessionTask};
@@ -41,7 +43,7 @@ where
             port: path.to_string(),
             retry,
             settings,
-            session: SessionTask::rtu(handlers, settings.baud_rate, rx, decode),
+            session: SessionTask::rtu(Arc::new(handlers), settings.baud_rate, rx, decode),
             shutdown: signal,
         };
         (ServerHandle::new(tx, shutdown), task)

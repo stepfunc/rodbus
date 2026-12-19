@@ -818,7 +818,12 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
             let authorizer = crate::tcp::tls::RoleAuthorizer::new(authorizer, ROLE.to_string());
             let auth = AuthorizationType::Handler(authorizer);
             serve(|commands| {
-                SessionTask::tcp(handlers, auth, commands, crate::DecodeLevel::nothing())
+                SessionTask::tcp(
+                    Arc::new(handlers),
+                    auth,
+                    commands,
+                    crate::DecodeLevel::nothing(),
+                )
             })
         }
     };
