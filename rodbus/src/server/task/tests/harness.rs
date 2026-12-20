@@ -10,7 +10,6 @@
 use std::sync::Arc;
 
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::Link;
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
 use crate::server::control::{pair, ServerObserver};
@@ -26,34 +25,16 @@ impl RequestHandler for Values {
     }
 }
 
-/// A session over `link` serving `handlers`, which authorizes nothing
+/// A TCP session serving `handlers`, which authorizes nothing
 pub(super) fn unauthorized<T: RequestHandler>(
-    link: Link,
     handlers: ServerHandlerMap<T>,
     control: ServerObserver,
 ) -> SessionTask<T> {
-    match link {
-        Link::Tcp => SessionTask::tcp(Arc::new(handlers), AuthorizationType::None, control),
-        #[cfg(feature = "serial")]
-        Link::Rtu => SessionTask::rtu(
-            Arc::new(handlers),
-            crate::serial::SerialSettings::default().baud_rate,
-            control,
-        ),
-    }
+    SessionTask::tcp(Arc::new(handlers), AuthorizationType::None, control)
 }
 
 /// The session `new` makes from what the handle sets, run over a pipe until the peer closes
-/// it; returns the peer
-pub(super) fn serve<T, F>(new: F) -> tokio::io::DuplexStream
-where
-    T: RequestHandler,
-    F: FnOnce(ServerObserver) -> SessionTask<T>,
-{
-    run_session(new).0
-}
-
-/// Like [`serve`], also returning how the session ends
+/// it; returns the peer and how the session ends
 pub(super) fn run_session<T, F>(
     new: F,
 ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>)

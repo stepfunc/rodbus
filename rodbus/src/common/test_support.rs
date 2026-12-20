@@ -68,23 +68,43 @@ const ABORT_GRACE: Duration = Duration::from_secs(5);
 /// The test fails by panicking when the runtime next polls it. A test that never yields, such as
 /// one busy-looping on a current-thread runtime, is never polled again, so the thread aborts the
 /// process if the test still hasn't finished [`ABORT_GRACE`] after the watchdog expired.
-pub(crate) async fn watchdog<T>(test: impl Future<Output = T>) -> T {
+pub(crate) async fn watchdog<T, F: Future<Output = T>>(test: F) -> T {
+    let (expired_tx, expired_rx) = tokio::sync::oneshot::channel::<()>();
+    let _finished = arm(move || {
+        // the test may have finished meanwhile and dropped the receiver
+        let _: Result<(), ()> = expired_tx.send(());
+    });
+    tokio::select! {
+        output = test => output,
+        _ = expired_rx => panic!("the test didn't finish within {WATCHDOG:?} of wall-clock time"),
+    }
+}
+
+/// Run a synchronous test body, aborting the process if it hasn't finished [`ABORT_GRACE`] after
+/// [`WATCHDOG`] of wall-clock time expired: nothing can make a body that never returns fail
+pub(crate) fn watchdog_sync<T, F: FnOnce() -> T>(test: F) -> T {
+    let _finished = arm(|| {});
+    test()
+}
+
+/// Start the thread of a watchdog for the test running on this thread: once [`WATCHDOG`]
+/// expires it calls `expired`, and it aborts the process if the test still hasn't finished
+/// [`ABORT_GRACE`] later. The test finishes when the guard returned drops
+fn arm<E: FnOnce() + Send + 'static>(expired: E) -> Finished {
     let name = std::thread::current()
         .name()
         .unwrap_or("<unnamed>")
         .to_owned();
-    let (expired_tx, expired_rx) = tokio::sync::oneshot::channel::<()>();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let settled = Arc::new(AtomicBool::new(false));
-    let _finished = Finished {
+    let finished = Finished {
         settled: settled.clone(),
         _wake: done_tx,
     };
     std::thread::spawn(move || {
         use std::sync::mpsc::RecvTimeoutError;
         if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(WATCHDOG) {
-            // the test may have finished meanwhile and dropped the receiver
-            let _: Result<(), ()> = expired_tx.send(());
+            expired();
             if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(ABORT_GRACE) {
                 // the test may finish after the timeout, so only abort if it hasn't settled first
                 if settled.swap(true, Ordering::SeqCst) {
@@ -94,16 +114,13 @@ pub(crate) async fn watchdog<T>(test: impl Future<Output = T>) -> T {
                 drop(writeln!(
                     std::io::stderr(),
                     "test {name} didn't finish within {WATCHDOG:?} of wall-clock time, \
-                     and didn't yield to fail within {ABORT_GRACE:?} more; aborting"
+                     and didn't fail within {ABORT_GRACE:?} more; aborting"
                 ));
                 std::process::abort();
             }
         }
     });
-    tokio::select! {
-        output = test => output,
-        _ = expired_rx => panic!("the test didn't finish within {WATCHDOG:?} of wall-clock time"),
-    }
+    finished
 }
 
 /// Run a test on a current-thread runtime of its own with the clock paused, under a [`watchdog`]
@@ -118,7 +135,7 @@ pub(crate) fn run_paused<T>(test: impl Future<Output = T>) -> T {
         .block_on(watchdog(test))
 }
 
-/// Settles a [`watchdog`] when the test finishes, panics or is dropped, so the watchdog thread
+/// Settles a watchdog when the test finishes, panics or is dropped, so the watchdog thread
 /// can't abort the process afterwards, then wakes the thread by dropping the sender
 struct Finished {
     settled: Arc<AtomicBool>,

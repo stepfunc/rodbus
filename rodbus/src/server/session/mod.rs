@@ -9,10 +9,14 @@
 //! request on
 
 mod core;
+#[cfg(test)]
+mod harness;
 mod units;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use self::core::*;
+#[cfg(test)]
+pub(crate) use harness::*;
 pub(crate) use units::*;
