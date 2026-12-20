@@ -28,12 +28,24 @@ pub(crate) struct SessionTask<T>
 where
     T: RequestHandler,
 {
-    /// shared by every session of the server
-    handlers: Arc<ServerHandlerMap<T>>,
-    auth: AuthorizationType,
+    units: SessionUnits<T>,
     /// the decode level the handle set, and the session's stop
     control: ServerObserver,
     framing: Framing,
+}
+
+/// The units a session serves: its server's handlers, which its client's authorization may
+/// restrict
+pub(super) struct SessionUnits<T: RequestHandler> {
+    /// shared by every session of the server
+    handlers: Arc<ServerHandlerMap<T>>,
+    auth: AuthorizationType,
+}
+
+impl<T: RequestHandler> SessionUnits<T> {
+    pub(super) fn new(handlers: Arc<ServerHandlerMap<T>>, auth: AuthorizationType) -> Self {
+        Self { handlers, auth }
+    }
 }
 
 /// How a session frames its requests, which each connection or port open gets a new core for
@@ -69,8 +81,7 @@ where
         control: ServerObserver,
     ) -> Self {
         Self {
-            handlers,
-            auth,
+            units: SessionUnits::new(handlers, auth),
             control,
             framing: Framing::Tcp,
         }
@@ -84,8 +95,7 @@ where
         control: ServerObserver,
     ) -> Self {
         Self {
-            handlers,
-            auth: AuthorizationType::None,
+            units: SessionUnits::new(handlers, AuthorizationType::None),
             control,
             framing: Framing::Rtu { baud_rate },
         }
@@ -131,7 +141,7 @@ where
         server.set_decode_level(decode);
         match server.poll(clock.now()) {
             Action::Transmit { tx } => self.transmit(io, clock, decode.physical, tx).await,
-            Action::Input { input } => input.handle(self).map_err(SessionEnd::Reply),
+            Action::Input { input } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
             Action::Wait {
                 wait: Wait::Read { read, deadline },
             } => self.wait(io, clock, decode, read, deadline).await,
@@ -267,8 +277,7 @@ impl std::fmt::Display for SessionEnd {
     }
 }
 
-/// A session serves its server's handlers, which its client's authorization may restrict
-impl<T: RequestHandler> Units for SessionTask<T> {
+impl<T: RequestHandler> Units for SessionUnits<T> {
     type Handler = T;
 
     fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = T> + '_> {
