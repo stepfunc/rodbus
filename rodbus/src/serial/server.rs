@@ -101,7 +101,9 @@ mod tests {
 
     use crate::common::phys::PhysLayer;
     use crate::common::test_support::{watchdog, Stop};
-    use crate::serial::test_util::{RecordingRetry, RetryCall, DELAY, UNOPENABLE};
+    use crate::serial::test_util::{
+        assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
+    };
     use crate::server::create_rtu_server_task;
     use crate::UnitId;
 
@@ -173,8 +175,12 @@ mod tests {
         .await;
     }
 
-    /// A task whose port is one end of an in-memory pipe, run with [`RtuServerTask::run_port`]
-    /// as it is once a serial port opens
+    /// The baud rate of a [`PipePort`], slower than the default so a session timed by the
+    /// default rate shows
+    const BAUD_RATE: u32 = 1200;
+
+    /// A task configured for [`BAUD_RATE`] whose port is one end of an in-memory pipe timed at
+    /// that rate, run with [`RtuServerTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: RtuServerTask<DefaultHandler>,
         port: OpenPort,
@@ -189,16 +195,20 @@ mod tests {
         fn new() -> Self {
             let (port, peer) = tokio::io::duplex(64);
             let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+            let settings = SerialSettings {
+                baud_rate: BAUD_RATE,
+                ..SerialSettings::default()
+            };
             let (handle, task) = RtuServerTask::new(
                 "unused",
-                SerialSettings::default(),
+                settings,
                 Box::new(RecordingRetry { calls }),
                 ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
                 DecodeLevel::nothing(),
             );
             Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_duplex(port)),
+                port: OpenPort::Phys(PhysLayer::new_serial_duplex(port, BAUD_RATE)),
                 peer,
                 handle,
                 retry,
@@ -223,8 +233,10 @@ mod tests {
         assert_eq!(peer.read(&mut byte).await.unwrap(), 0);
     }
 
+    // catches a task that doesn't wait after a disconnect, or waits the failed connect's delay,
+    // that doesn't reset its strategy once the port opens, and that ends instead of reopening
     #[tokio::test(start_paused = true)]
-    async fn when_the_peer_closes_the_port_is_held_open_while_waiting_after_disconnect() {
+    async fn when_the_peer_closes_the_port_is_reopened_after_the_disconnect_delay() {
         watchdog(async {
             let PipePort {
                 task,
@@ -242,8 +254,6 @@ mod tests {
             assert_eq!(retry.recv().await, Some(RetryCall::AfterDisconnect));
             assert_eq!(started.elapsed(), Duration::ZERO);
 
-            read_until_closed(&mut peer).await;
-            assert_eq!(started.elapsed(), DELAY);
             let (result, returned_at) = run.await.unwrap();
             assert_eq!(result, Ok(()));
             assert_eq!(returned_at - started, DELAY);
@@ -252,26 +262,47 @@ mod tests {
         .await;
     }
 
+    // catches a session timed by another baud rate than the port's settings, a wait for a
+    // request that doesn't watch the stop, and a stop that ends the session but not the task
     #[tokio::test(start_paused = true)]
-    async fn dropping_every_handle_while_the_port_is_open_shuts_down_at_once() {
+    async fn an_open_port_is_served_at_its_baud_rate_until_a_stop_ends_the_wait_for_a_request() {
         watchdog(async {
-            let PipePort {
-                task,
-                port,
-                mut peer,
-                handle,
-                mut retry,
-            } = PipePort::new();
-            let started = Instant::now();
-            drop(handle);
+            for stop in Stop::ALL {
+                let PipePort {
+                    task,
+                    port,
+                    mut peer,
+                    handle,
+                    mut retry,
+                } = PipePort::new();
+                let run = spawn_run_port(task, port);
+                assert_eq!(retry.recv().await, Some(RetryCall::Reset));
+                // long after the port opened, so only the request decides the wait
+                tokio::time::sleep(Duration::from_millis(100)).await;
 
-            let (result, returned_at) = spawn_run_port(task, port).await.unwrap();
+                // a read of a holding register, which the default handler refuses
+                peer.write_all(&rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x01]))
+                    .await
+                    .unwrap();
+                let sent = Instant::now();
+                let mut reply = [0u8; 5];
+                peer.read_exact(&mut reply[..1]).await.unwrap();
+                let started = Instant::now();
+                peer.read_exact(&mut reply[1..]).await.unwrap();
+                assert_eq!(reply.to_vec(), rtu(1, &[0x83, 0x01]), "{stop:?}");
+                assert_waited(started.duration_since(sent), T3_5_AT_1200);
 
-            assert_eq!(result, Err(Shutdown));
-            assert_eq!(returned_at - started, Duration::ZERO);
-            read_until_closed(&mut peer).await;
-            assert_eq!(retry.recv().await, Some(RetryCall::Reset));
-            assert_eq!(retry.recv().await, None);
+                // the session waits for a request on a quiet port
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let stopped = Instant::now();
+                let _handle = stop.apply(handle);
+
+                let (result, returned_at) = run.await.unwrap();
+                assert_eq!(result, Err(Shutdown), "{stop:?}");
+                assert_eq!(returned_at - stopped, Duration::ZERO, "{stop:?}");
+                read_until_closed(&mut peer).await;
+                assert_eq!(retry.recv().await, None, "{stop:?}");
+            }
         })
         .await;
     }

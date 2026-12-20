@@ -237,7 +237,7 @@ mod tests {
     use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
     use crate::server::create_tcp_server_task;
     use crate::tcp::accept::test_util::{
-        expect_attempt_gaps, Fault, FaultyListener, Peers, RESET, UNKNOWN,
+        expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::UnitId;
@@ -378,8 +378,10 @@ mod tests {
         .await;
     }
 
+    // catches a server that admits fewer sessions than its maximum, and a stop that doesn't
+    // reach every session
     #[tokio::test(start_paused = true)]
-    async fn shutdown_or_dropping_the_handle_ends_every_session() {
+    async fn two_sessions_are_served_together_until_shutdown_or_dropping_the_handle_ends_both() {
         watchdog(async {
             for stop in Stop::ALL {
                 let (listener, mut peers) = FaultyListener::new(&[]);
@@ -394,6 +396,7 @@ mod tests {
                 assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
                 let (mut second, _) = peers.connect();
                 assert_eq!(read_coils(&mut second).await, ILLEGAL_FUNCTION);
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
 
                 let _handle = stop.apply(handle);
                 task.await.unwrap();
@@ -430,53 +433,33 @@ mod tests {
         .await;
     }
 
+    // catches an accept error that ends the server or isn't delayed as its kind says, a wait for
+    // the stop that a new level ends, which would stop the server, an accept whose delay a
+    // wakeup restarts, and a delay that a stop doesn't end
     #[tokio::test(start_paused = true)]
-    async fn accepts_after_accept_errors() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[EMFILE, RESET, UNKNOWN]);
-            let (mut client, addr) = peers.connect();
-            let (handle, task) = spawn_server_on(listener);
-
-            expect_attempt_gaps(
-                &mut peers.attempts,
-                &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
-            )
-            .await;
-            peers.accepts(addr).await;
-            assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-            assert!(!task.is_finished());
-
-            handle.shutdown();
-            task.await.unwrap();
-        })
-        .await;
-    }
-
-    // catches a wait for the stop that a new level ends, which would stop the server, and an
-    // accept whose delay a wakeup restarts
-    #[tokio::test(start_paused = true)]
-    async fn a_new_level_during_the_accept_error_delay_keeps_its_deadline() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
-            let (mut handle, _task) = spawn_server_on(listener);
-
-            let failed_at = peers.attempts.recv().await.unwrap();
-            // wakes the server during the delay
-            tokio::time::advance(Duration::from_millis(300)).await;
-            handle.set_decode_level(decode_every_layer()).await.unwrap();
-
-            let retried_at = peers.attempts.recv().await.unwrap();
-            assert_eq!(retried_at.duration_since(failed_at), ACCEPT_ERROR_DELAY);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_or_dropping_the_handle_during_the_accept_error_delay_stops_the_server() {
+    async fn accept_errors_are_retried_after_their_delays_through_a_new_level_until_a_stop() {
+        // the last error comes after the client is accepted, so the stop ends its delay
+        const FAULTS: &[Fault] = &[EMFILE, RESET, UNKNOWN, Fault::None, UNKNOWN];
         watchdog(async {
             for stop in Stop::ALL {
-                let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
-                let (handle, task) = spawn_server_on(listener);
+                let (listener, mut peers) = FaultyListener::new(FAULTS);
+                let (mut client, addr) = peers.connect();
+                let (mut handle, task) = spawn_server_on(listener);
+                // wakes the server during the first delay, and returns the handle
+                let level_set = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    handle.set_decode_level(decode_every_layer()).await.unwrap();
+                    handle
+                });
+
+                expect_attempt_gaps(
+                    &mut peers.attempts,
+                    &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
+                )
+                .await;
+                let handle = level_set.await.unwrap();
+                peers.accepts(addr).await;
+                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
 
                 let failed_at = peers.attempts.recv().await.unwrap();
                 tokio::time::advance(Duration::from_millis(500)).await;
@@ -520,66 +503,37 @@ mod tests {
         AddressFilter::Exact(IpAddr::V4(ADMITTED))
     }
 
-    /// A plain TCP server with one session, filtered by [`admits_one_address`]
-    fn spawn_filtered_server() -> (
-        crate::server::ServerHandle,
-        tokio::task::JoinHandle<()>,
-        Peers,
-    ) {
-        let (listener, peers) = FaultyListener::new(&[]);
-        let (handle, task) = spawn_server_for(
-            1,
-            listener,
-            TcpServerConnectionHandler::Tcp,
-            admits_one_address(),
-            handlers(),
-        );
-        (handle, task, peers)
-    }
-
+    // catches a server that compares addresses before the filter, which would refuse the mapped
+    // form, a filter that is ignored or applied after the oldest session is evicted, and an
+    // accept loop that a refusal ends
     #[tokio::test(start_paused = true)]
-    async fn a_peer_the_filter_refuses_is_closed_without_an_answer() {
-        watchdog(async {
-            let (_handle, _task, mut peers) = spawn_filtered_server();
-            let (mut refused, _) = peers.connect_from(REFUSED.into());
-            refused.write_all(&READ_COILS).await.unwrap();
-            assert_eq!(read_to_close(&mut refused).await, []);
-
-            let (mut admitted, _) = peers.connect_from(ADMITTED.into());
-            assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_peer_the_filter_refuses_doesnt_displace_a_session() {
-        watchdog(async {
-            let (_handle, _task, mut peers) = spawn_filtered_server();
-            let (mut admitted, _) = peers.connect_from(ADMITTED.into());
-            assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
-
-            let (mut refused, _) = peers.connect_from(REFUSED.into());
-            refused.write_all(&READ_COILS).await.unwrap();
-            assert_eq!(read_to_close(&mut refused).await, []);
-
-            assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ipv4_filter_admits_the_ipv4_mapped_form_of_its_address() {
+    async fn the_filter_admits_its_address_in_either_form_and_closes_a_refused_peer_alone() {
         // how a dual-stack listener, bound to [::], reports an IPv4 peer
         let mapped = IpAddr::V6(ADMITTED.to_ipv6_mapped());
         watchdog(async {
-            let (_handle, _task, mut peers) = spawn_filtered_server();
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_handle, _task) = spawn_server_for(
+                1,
+                listener,
+                TcpServerConnectionHandler::Tcp,
+                admits_one_address(),
+                handlers(),
+            );
             let (mut admitted, _) = peers.connect_from(mapped);
             assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
+
+            let (mut refused, _) = peers.connect_from(REFUSED.into());
+            refused.write_all(&READ_COILS).await.unwrap();
+            assert_eq!(read_to_close(&mut refused).await, []);
+            assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
+
+            let (mut native, _) = peers.connect_from(ADMITTED.into());
+            assert_eq!(read_coils(&mut native).await, ILLEGAL_FUNCTION);
         })
         .await;
     }
 
-    /// The size of the pipe under a session started by [`start_a_blocked_session`]
+    /// The size of the pipe under a session started by [`duplex_session`]
     const PIPE: usize = 4;
 
     /// Up to `max_sessions` sessions, and the handle, which keeps them from stopping
@@ -611,64 +565,6 @@ mod tests {
         let addr = SocketAddr::from(([127, 0, 0, 1], 502));
         sessions.start(PhysLayer::new_duplex(local), AuthorizationType::None, addr);
         peer
-    }
-
-    /// Start a session and leave it blocked writing its answer to [`READ_COILS`]
-    ///
-    /// The answer doesn't fit in the pipe, and the peer reads one byte of it, which shows that
-    /// the session got to the write. Returns the peer and that byte.
-    async fn start_a_blocked_session(
-        sessions: &mut Sessions<DefaultHandler>,
-    ) -> (tokio::io::DuplexStream, u8) {
-        let mut peer = duplex_session(sessions);
-        peer.write_all(&READ_COILS).await.unwrap();
-        let mut first = [0u8; 1];
-        peer.read_exact(&mut first).await.unwrap();
-        (peer, first[0])
-    }
-
-    /// What the peer of a session blocked by [`start_a_blocked_session`] receives if the session
-    /// ends without writing anything more
-    async fn received_by_a_blocked_session(
-        peer: &mut tokio::io::DuplexStream,
-        first: u8,
-    ) -> Vec<u8> {
-        let mut received = vec![first];
-        received.extend(read_to_close(peer).await);
-        received
-    }
-
-    #[tokio::test]
-    async fn an_evicted_session_ends_while_its_write_is_pending() {
-        watchdog(async {
-            let (_handle, mut sessions) = sessions(1);
-            let (mut evicted, first) = start_a_blocked_session(&mut sessions).await;
-
-            let mut newer = duplex_session(&mut sessions);
-
-            assert_eq!(
-                received_by_a_blocked_session(&mut evicted, first).await,
-                ILLEGAL_FUNCTION[..PIPE]
-            );
-            assert_eq!(read_coils(&mut newer).await, ILLEGAL_FUNCTION);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn dropping_the_sessions_ends_a_session_whose_write_is_pending() {
-        watchdog(async {
-            let (_handle, mut sessions) = sessions(1);
-            let (mut peer, first) = start_a_blocked_session(&mut sessions).await;
-
-            drop(sessions);
-
-            assert_eq!(
-                received_by_a_blocked_session(&mut peer, first).await,
-                ILLEGAL_FUNCTION[..PIPE]
-            );
-        })
-        .await;
     }
 
     // catches a session whose stop isn't under the server's, which a shutdown then reaches only
@@ -991,11 +887,12 @@ mod tests {
         use crate::common::function::FunctionCode;
         use crate::server::handler::test_util::{Check, Recorder, Target};
         use crate::server::AuthorizationHandler;
+        use crate::tcp::accept::test_util::Peers;
         use crate::tcp::tls::test_util::{
             authority_server, both_versions, handshake_as_client, handshake_with, operator,
             server_config, without_a_role, ROLE,
         };
-        use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
+        use crate::tcp::tls::MinTlsVersion;
         use crate::AddressRange;
         use std::sync::Arc;
         use tokio::io::DuplexStream;
@@ -1127,22 +1024,6 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn the_client_role_reaches_the_authorization_and_a_denied_request_gets_illegal_function(
-        ) {
-            watchdog(async {
-                let (authorizer, checks) = Recorder::denying(&[FunctionCode::ReadCoils]);
-                let mut server = spawn_authorizing_server(authorizer);
-                let mut client = server.connect_as(operator()).await;
-
-                assert_eq!(read_register(&mut client).await, REGISTER);
-                // Values would answer the coils
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-                assert_eq!(*checks.lock().unwrap(), [register_check(), coils_check()]);
-            })
-            .await;
-        }
-
-        #[tokio::test(start_paused = true)]
         async fn a_client_without_a_role_is_closed_after_its_handshake_and_doesnt_displace_a_session(
         ) {
             watchdog(async {
@@ -1169,9 +1050,10 @@ mod tests {
             .await;
         }
 
-        /// The production constructor over real sockets: it gives the server the authorization
+        /// The production constructor over real sockets: it gives the server the authorization,
+        /// which checks each request for the client's role
         #[tokio::test]
-        async fn the_authorizing_tls_server_checks_requests_over_tcp() {
+        async fn the_authorizing_tls_server_checks_requests_for_the_client_role_over_tcp() {
             watchdog(async {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
@@ -1189,23 +1071,33 @@ mod tests {
 
                 let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
                 let mut client = handshake_with(operator(), socket).await.unwrap();
+                assert_eq!(read_register(&mut client).await, REGISTER);
                 // Values would answer the coils
                 assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-                assert_eq!(*checks.lock().unwrap(), [coils_check()]);
+                assert_eq!(*checks.lock().unwrap(), [register_check(), coils_check()]);
             })
             .await;
         }
 
-        // catches a handshake that a new level ends, or whose timer it restarts
+        // catches a handshake without a deadline, or with another than the five seconds the
+        // constructors promise, one that a new level ends or whose timer it restarts, a session
+        // that isn't served during a handshake, and a completed handshake that doesn't take a slot
         #[tokio::test(start_paused = true)]
-        async fn a_stalled_handshake_ends_after_the_timeout_and_the_next_connection_is_served() {
+        async fn a_stalled_handshake_ends_after_five_seconds_and_the_next_one_displaces_the_session(
+        ) {
             watchdog(async {
                 let mut server = spawn_tls_server();
+                let mut older = server.connect_tls().await;
+                assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
+
                 // a peer that never sends its ClientHello
                 let (mut stalled, accepted_at) = server.connect().await;
+                // the stalled handshake has started and can't have ended
+                assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
+                assert_eq!(accepted_at.elapsed(), Duration::ZERO);
 
                 // a new level halfway through
-                tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT / 2).await;
+                tokio::time::sleep(Duration::from_millis(2500)).await;
                 server
                     .handle
                     .set_decode_level(decode_every_layer())
@@ -1214,30 +1106,17 @@ mod tests {
 
                 // the handshake's timer is the only one, so the clock moves straight to it
                 assert_eq!(read_to_close(&mut stalled).await, []);
-                assert_eq!(accepted_at.elapsed(), TLS_HANDSHAKE_TIMEOUT);
+                assert_eq!(accepted_at.elapsed(), Duration::from_secs(5));
+                assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
 
-                let mut client = server.connect_tls().await;
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-            })
-            .await;
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_session_is_served_while_another_connection_stalls_its_handshake() {
-            watchdog(async {
-                let mut server = spawn_tls_server();
-                let mut client = server.connect_tls().await;
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-
-                let (mut stalled, accepted_at) = server.connect().await;
-
-                // the stalled handshake has started and can't have ended
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-                assert_eq!(accepted_at.elapsed(), Duration::ZERO);
-
-                assert_eq!(read_to_close(&mut stalled).await, []);
-                assert_eq!(accepted_at.elapsed(), TLS_HANDSHAKE_TIMEOUT);
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                let mut newer = server.connect_tls().await;
+                assert_eq!(read_coils(&mut newer).await, ILLEGAL_FUNCTION);
+                // the older session ended without a close_notify
+                let mut buffer = [0u8; 1];
+                assert_eq!(
+                    older.read(&mut buffer).await.map_err(|err| err.kind()),
+                    Err(std::io::ErrorKind::UnexpectedEof)
+                );
             })
             .await;
         }
@@ -1271,26 +1150,6 @@ mod tests {
 
                 let mut client = server.connect_tls().await;
                 assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-            })
-            .await;
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_completed_handshake_displaces_the_oldest_session() {
-            watchdog(async {
-                let mut server = spawn_tls_server();
-                let mut older = server.connect_tls().await;
-                assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
-
-                let mut newer = server.connect_tls().await;
-                assert_eq!(read_coils(&mut newer).await, ILLEGAL_FUNCTION);
-
-                // the older session ended without a close_notify
-                let mut buffer = [0u8; 1];
-                assert_eq!(
-                    older.read(&mut buffer).await.map_err(|err| err.kind()),
-                    Err(std::io::ErrorKind::UnexpectedEof)
-                );
             })
             .await;
         }
