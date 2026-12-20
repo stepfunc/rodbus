@@ -74,7 +74,7 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
-        self.stop.cancel();
+        self.shutdown();
     }
 }
 

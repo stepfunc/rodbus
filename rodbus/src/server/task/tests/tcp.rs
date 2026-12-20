@@ -62,8 +62,8 @@ impl QuietSession {
 }
 
 // catches a wait that only a stop ends, where a waiting session takes a new level only when a
-// request arrives, and a session that steps with a level other than the one the handle set
-// last
+// request arrives, and a session that reads the level without marking it seen, whose next
+// step would end at once (what the step hands the core isn't observable here)
 #[test]
 fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it() {
     let (mut handle, control) = pair(DecodeLevel::nothing());
@@ -136,11 +136,27 @@ async fn session_writing_a_reply(
     (peer, task)
 }
 
-// catches a reply's write that isn't raced against the stop, which a peer that stops reading
-// would hold up forever, and a write that wins when the stop and the room to write come
-// together, as under tokio-util's own `run_until_cancelled`, which polls the operation first
+// catches a reply's write that isn't raced against the stop, or whose race doesn't wake for it,
+// which a peer that stops reading would hold up forever
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_session_whose_reply_cant_be_written() {
+    watchdog(async {
+        for stop in Stop::ALL {
+            let (handle, control) = pair(DecodeLevel::nothing());
+            let (_peer, task) = session_writing_a_reply(control).await;
+
+            let _handle = stop.apply(handle);
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
+            assert_eq!(ended.unwrap().unwrap(), SessionEnd::Shutdown, "{stop:?}");
+        }
+    })
+    .await;
+}
+
+// catches a write that wins when the stop and the room to write come together, as under
+// tokio-util's own `run_until_cancelled`, which polls the operation first
+#[tokio::test(start_paused = true)]
+async fn a_stop_wins_over_room_to_write_the_rest_of_a_reply() {
     watchdog(async {
         for stop in Stop::ALL {
             let (handle, control) = pair(DecodeLevel::nothing());
