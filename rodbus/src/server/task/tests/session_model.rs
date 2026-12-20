@@ -47,7 +47,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{serve, unauthorized};
+use super::harness::{serve, unauthorized};
 use crate::common::bits::div_ceil;
 #[cfg(feature = "enable-tls")]
 use crate::common::function::FunctionCode;

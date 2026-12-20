@@ -6,15 +6,23 @@
 
 //! Server sessions over RTU framing
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
 use tokio::time::Instant;
 
-use super::*;
+use super::harness::*;
+use crate::common::frame::ReadError;
+use crate::common::phys::PhysLayer;
+use crate::decode::DecodeLevel;
+use crate::error::Shutdown;
 use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
+use crate::server::control::pair;
+use crate::server::handler::{RequestHandler, ServerHandlerMap};
+use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::ServerHandle;
+use crate::UnitId;
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
 /// wrote nothing after the replies already read
