@@ -7,39 +7,37 @@
 //! The handle of a server's task, and what the task and its sessions see of it: the decode level,
 //! and whether to stop
 //!
-//! The handle sets the state and never waits for the task. The task and each session read it
-//! wherever they write or wait, so a stop or a new level doesn't have to reach the front of a
-//! queue.
+//! The handle sets the level and requests the stop, and never waits for the task. The task and
+//! each session look at both wherever they write or wait, so neither has to reach the front of a
+//! queue. The stop is a tree: each TCP session has its own under the server's, which the server
+//! requests when it evicts the session, or when it ends.
 
 use std::future::Future;
 
 use tokio::sync::watch;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::decode::DecodeLevel;
 use crate::error::Shutdown;
 
-/// A server's handle and the task's half of its state, which starts at `decode`
+/// A server's handle and the task's half of its state, whose level starts at `decode`
 pub(crate) fn pair(decode: DecodeLevel) -> (ServerHandle, ServerObserver) {
-    let (tx, rx) = watch::channel(State {
-        decode,
-        stop: false,
-    });
-    (ServerHandle { tx }, ServerObserver { rx })
-}
-
-/// What the handle has set
-#[derive(Clone, Copy, Debug)]
-struct State {
-    decode: DecodeLevel,
-    /// set once, by [`ServerHandle::shutdown`]
-    stop: bool,
+    let (level, receiver) = watch::channel(decode);
+    let stop = CancellationToken::new();
+    let observer = ServerObserver {
+        level: receiver,
+        stop: stop.clone(),
+    };
+    (ServerHandle { level, stop }, observer)
 }
 
 /// Handle to the server async task. The associated task is shutdown when the handle is dropped or
 /// [`ServerHandle::shutdown`] is called.
 #[derive(Debug)]
 pub struct ServerHandle {
-    tx: watch::Sender<State>,
+    level: watch::Sender<DecodeLevel>,
+    /// the root of the server's stops
+    stop: CancellationToken,
 }
 
 impl ServerHandle {
@@ -49,12 +47,12 @@ impl ServerHandle {
     /// a request, or after the response it is writing. Fails once the server task and its
     /// sessions have ended.
     pub async fn set_decode_level(&mut self, level: DecodeLevel) -> Result<(), Shutdown> {
-        if self.tx.is_closed() {
+        if self.level.is_closed() {
             return Err(Shutdown);
         }
-        let changed = self.tx.send_if_modified(|state| {
-            let changed = state.decode != level;
-            state.decode = level;
+        let changed = self.level.send_if_modified(|current| {
+            let changed = *current != level;
+            *current = level;
             changed
         });
         if changed {
@@ -70,72 +68,66 @@ impl ServerHandle {
     ///
     /// Calling this more than once, or after the task has already terminated, has no effect.
     pub fn shutdown(&self) {
-        // plain `send` loses the value when no observer exists, and a second call would wake
-        // every observer again
-        self.tx.send_if_modified(|state| {
-            let changed = !state.stop;
-            state.stop = true;
-            changed
-        });
+        self.stop.cancel();
     }
 }
 
-/// The task's half: the level a session steps with, and the stop, which dropping the handle is
-/// too
-///
-/// Every wait checks the current value, so a clone made after a stop, or one whose earlier
-/// waits saw a change, doesn't miss it.
-#[derive(Clone)]
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+/// The task's half: the level a session steps with, and a stop, the server's or a session's own
 pub(crate) struct ServerObserver {
-    rx: watch::Receiver<State>,
+    level: watch::Receiver<DecodeLevel>,
+    stop: CancellationToken,
 }
 
 impl ServerObserver {
-    /// The decode level the handle set last
-    pub(crate) fn decode(&self) -> DecodeLevel {
-        self.rx.borrow().decode
+    /// What a session observes: the same level, and a stop of its own under this one, which
+    /// dropping the guard requests
+    pub(crate) fn session(&self) -> (DropGuard, Self) {
+        let stop = self.stop.child_token();
+        let observer = Self {
+            level: self.level.clone(),
+            stop: stop.clone(),
+        };
+        (stop.drop_guard(), observer)
     }
 
-    /// True once the handle asked to stop or was dropped
+    /// The decode level the handle set last, which [`Self::changed`] then waits for a change to
+    pub(crate) fn decode(&mut self) -> DecodeLevel {
+        *self.level.borrow_and_update()
+    }
+
+    /// True once the stop was requested
     #[cfg(feature = "serial")]
     pub(crate) fn is_stopped(&self) -> bool {
-        // `has_changed` fails only once the handle is gone
-        self.rx.borrow().stop || self.rx.has_changed().is_err()
+        self.stop.is_cancelled()
     }
 
-    /// Wait until the handle asks to stop or is dropped
-    pub(crate) async fn stopped(&mut self) {
-        // an error means the handle is gone, which is a stop too
-        drop(self.rx.wait_for(|state| state.stop).await);
-    }
-
-    /// Run `operation` to completion, unless the handle asks to stop or is dropped first, in
-    /// which case it's dropped
+    /// Run `operation` to completion, unless the stop is requested first, in which case it's
+    /// dropped
     pub(crate) async fn until_stopped<F: Future>(&mut self, operation: F) -> Option<F::Output> {
+        // tokio-util's `run_until_cancelled` polls the operation first, so an operation that is
+        // ready would win over a stop already requested
         tokio::select! {
             biased;
-            () = self.stopped() => None,
+            () = self.stop.cancelled() => None,
             output = operation => Some(output),
         }
     }
 
-    /// Wait until the decode level is no longer `current` or the handle asks to stop or is
-    /// dropped, and fail for the stop
-    pub(crate) async fn changed_from(&mut self, current: DecodeLevel) -> Result<(), Shutdown> {
-        let stop = match self
-            .rx
-            .wait_for(|state| state.stop || state.decode != current)
-            .await
-        {
-            Ok(state) => state.stop,
-            Err(_) => true,
-        };
-        // a handle that set a level and was dropped before the wait looked leaves that level as
-        // the last value, which the wait returns without an error
-        if stop || self.rx.has_changed().is_err() {
-            return Err(Shutdown);
+    /// Wait until the handle sets a level after the one [`Self::decode`] returned, or the stop is
+    /// requested, and fail for the stop
+    pub(crate) async fn changed(&mut self) -> Result<(), Shutdown> {
+        tokio::select! {
+            biased;
+            () = self.stop.cancelled() => Err(Shutdown),
+            // the watch closes only with the handle, whose drop is a stop
+            changed = self.level.changed() => changed.map_err(|_| Shutdown),
         }
-        Ok(())
     }
 }
 
@@ -155,11 +147,11 @@ mod tests {
     // observes it
     #[tokio::test]
     async fn set_decode_level_publishes_the_level_until_nothing_observes_it() {
-        let (mut handle, observer) = pair(DecodeLevel::nothing());
+        let (mut handle, mut observer) = pair(DecodeLevel::nothing());
         let level = data_values();
 
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
-        assert_eq!(observer.clone().decode(), level);
+        assert_eq!(observer.decode(), level);
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
 
         drop(observer);
@@ -170,11 +162,12 @@ mod tests {
         );
     }
 
-    // catches a wait that trusts a value the closed watch still returns
+    // catches a wait that takes the level the handle set before it was dropped for a change,
+    // which the stop coming first in the race rules out
     #[test]
     fn a_handle_dropped_after_setting_a_level_is_a_stop_for_a_wait_on_the_old_one() {
         let (mut handle, mut observer) = pair(DecodeLevel::nothing());
-        let mut wait = tokio_test::task::spawn(observer.changed_from(DecodeLevel::nothing()));
+        let mut wait = tokio_test::task::spawn(observer.changed());
         assert_pending!(wait.poll());
 
         assert_ready!(tokio_test::task::spawn(handle.set_decode_level(data_values())).poll())
@@ -184,23 +177,33 @@ mod tests {
         assert_ready_eq!(wait.poll(), Err(Shutdown));
     }
 
-    // catches a stop that only a change reaches, which an observer cloned after it never sees
+    // catches waits that only a closed watch ends, which a shutdown with the handle alive
+    // doesn't close
     #[test]
-    fn an_observer_cloned_after_a_shutdown_sees_it() {
-        let (handle, observer) = pair(DecodeLevel::nothing());
+    fn a_shutdown_with_the_handle_alive_ends_the_waits() {
+        let (handle, mut observer) = pair(DecodeLevel::nothing());
         handle.shutdown();
-        let mut clone = observer.clone();
 
-        assert_ready!(tokio_test::task::spawn(clone.stopped()).poll());
         assert_ready_eq!(
-            tokio_test::task::spawn(clone.changed_from(DecodeLevel::nothing())).poll(),
+            tokio_test::task::spawn(observer.changed()).poll(),
             Err(Shutdown)
         );
         assert_ready_eq!(
-            tokio_test::task::spawn(clone.until_stopped(std::future::ready(()))).poll(),
+            tokio_test::task::spawn(observer.until_stopped(std::future::ready(()))).poll(),
             None
         );
         // the handle outlived the shutdown
         drop(handle);
+    }
+
+    // catches a session observer given a receiver of another watch, which sees only the level
+    // set before the session started
+    #[tokio::test]
+    async fn a_session_sees_a_level_the_handle_sets_after_it_starts() {
+        let (mut handle, observer) = pair(DecodeLevel::nothing());
+        let (_stop, mut session) = observer.session();
+
+        handle.set_decode_level(data_values()).await.unwrap();
+        assert_eq!(session.decode(), data_values());
     }
 }

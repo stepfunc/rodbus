@@ -31,7 +31,7 @@ where
     /// shared by every session of the server
     handlers: Arc<ServerHandlerMap<T>>,
     auth: AuthorizationType,
-    /// the decode level the handle set, and its stop
+    /// the decode level the handle set, and the session's stop
     control: ServerObserver,
     framing: Framing,
 }
@@ -119,8 +119,8 @@ where
     /// request it hands over, or wait until something ends the wait
     ///
     /// The step takes the decode level the handle set last; a wait also ends when the handle
-    /// sets another, so the next step takes that one. The handle's stop is seen where the step
-    /// writes or waits.
+    /// sets another, so the next step takes that one. A stop is seen where the step writes or
+    /// waits.
     pub(super) async fn step(
         &mut self,
         server: &mut Server,
@@ -137,12 +137,12 @@ where
             } => self.wait(io, clock, decode, read, deadline).await,
             Action::Wait {
                 wait: Wait::Until(deadline),
-            } => self.wait_until(clock, decode, deadline).await,
+            } => self.wait_until(clock, deadline).await,
             Action::Close { fault } => Err(SessionEnd::Read(ReadError::BadFrame(fault))),
         }
     }
 
-    /// Write the bytes `tx` offers, unless the handle stops the session first
+    /// Write the bytes `tx` offers, unless the session is stopped first
     ///
     /// A write is only cut short by a stop: a level set meanwhile is taken at the next step.
     async fn transmit(
@@ -161,12 +161,12 @@ where
         Ok(())
     }
 
-    /// Wait for the first of a stop or a level other than `decode` from the handle, bytes to
-    /// read into `read`, and the deadline
+    /// Wait for the first of a stop, a new level from the handle, bytes to read into `read`, and
+    /// the deadline
     ///
-    /// Biased, in a fixed order: the handle first, so a stop ends the session before anything
-    /// read after it reaches the core; then the read; then the deadline. A dropped read loses
-    /// nothing: what was read stays in the core.
+    /// Biased, in a fixed order: the stop and the level first, so a stop ends the session before
+    /// anything read after it reaches the core; then the read; then the deadline. A dropped read
+    /// loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
@@ -177,43 +177,42 @@ where
     ) -> Result<(), SessionEnd> {
         tokio::select! {
             biased;
-            changed = self.control.changed_from(decode) => changed.map_err(SessionEnd::from),
+            changed = self.control.changed() => changed.map_err(SessionEnd::from),
             result = read_into(io, decode.physical, clock, read) => result,
             () = clock.wait(deadline) => Ok(()),
         }
     }
 
-    /// Wait for the first of a stop or a level other than `decode` from the handle and the
-    /// deadline, reading nothing
+    /// Wait for the first of a stop, a new level from the handle, and the deadline, reading
+    /// nothing
     async fn wait_until(
         &mut self,
         clock: TokioClock,
-        decode: DecodeLevel,
         deadline: MonotonicTime,
     ) -> Result<(), SessionEnd> {
         tokio::select! {
             biased;
-            changed = self.control.changed_from(decode) => changed.map_err(SessionEnd::from),
+            changed = self.control.changed() => changed.map_err(SessionEnd::from),
             () = clock.wait(Some(deadline)) => Ok(()),
         }
     }
 
-    /// True once the handle asked to stop or was dropped
+    /// True once the session is stopped
     #[cfg(feature = "serial")]
     pub(crate) fn is_stopped(&self) -> bool {
         self.control.is_stopped()
     }
 
-    /// Sleep for `duration`, unless the handle stops the session first
+    /// Sleep for `duration`, unless the session is stopped first
     #[cfg(feature = "serial")]
     pub(crate) async fn sleep_for(
         &mut self,
         duration: std::time::Duration,
     ) -> Result<(), Shutdown> {
-        match tokio::time::timeout(duration, self.control.stopped()).await {
-            Ok(()) => Err(Shutdown),
-            Err(_elapsed) => Ok(()),
-        }
+        self.control
+            .until_stopped(tokio::time::sleep(duration))
+            .await
+            .ok_or(Shutdown)
     }
 }
 
@@ -240,7 +239,8 @@ async fn read_into(
 /// Why a session ended
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
-    /// The server's handle was dropped
+    /// The session was stopped: by the server's handle, or by the server, which evicted it or
+    /// ended
     Shutdown,
     /// Reading a request failed
     Read(ReadError),

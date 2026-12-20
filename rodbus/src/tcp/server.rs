@@ -10,7 +10,8 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::JoinSet;
+use tokio_util::sync::DropGuard;
 use tracing::Instrument;
 
 use crate::common::phys::{PhysLayer, Socket};
@@ -146,14 +147,19 @@ where
 struct Sessions<T: RequestHandler> {
     /// shared by every session
     handlers: Arc<ServerHandlerMap<T>>,
-    /// the handle's stop, and the level a session steps with, which each session gets a clone of
+    /// the handle's stop, and the level a session steps with; each session observes the level
+    /// and a stop of its own under this one
     control: ServerObserver,
     max_sessions: NonZeroUsize,
     next_id: u128,
+    /// the sessions admitted and not yet seen to end, oldest first, which the maximum counts;
+    /// dropping an entry's guard stops its session
+    ///
+    /// Declared before `tasks`, so dropping the sessions stops every session before their tasks
+    /// are aborted.
+    admitted: BTreeMap<u128, DropGuard>,
     /// every session's task, which returns the session's id; dropping it aborts them
     tasks: JoinSet<u128>,
-    /// the sessions admitted and not yet seen to end, oldest first, which the maximum counts
-    admitted: BTreeMap<u128, AbortHandle>,
 }
 
 impl<T> Sessions<T>
@@ -170,8 +176,8 @@ where
             control,
             max_sessions,
             next_id: 0,
-            tasks: JoinSet::new(),
             admitted: BTreeMap::new(),
+            tasks: JoinSet::new(),
         }
     }
 
@@ -190,18 +196,17 @@ where
         );
 
         if self.admitted.len() >= self.max_sessions.get() {
-            if let Some((oldest, task)) = self.admitted.pop_first() {
+            // dropping its guard stops the session at its next write or wait
+            if let Some((oldest, _stop)) = self.admitted.pop_first() {
                 tracing::warn!(
                     "exceeded max connections, closing oldest session: {}",
                     oldest
                 );
-                // a session only sees the handle's stop, so it's aborted, which also ends one
-                // writing to a peer that doesn't read
-                task.abort();
             }
         }
 
-        let mut task = SessionTask::tcp(self.handlers.clone(), auth, self.control.clone());
+        let (stop, control) = self.control.session();
+        let mut task = SessionTask::tcp(self.handlers.clone(), auth, control);
         let session = async move {
             task.run(&mut phys).await;
             tracing::info!("session shutdown");
@@ -209,14 +214,14 @@ where
         };
         let session =
             session.instrument(tracing::info_span!("Session", "id" = ?id, "remote" = ?addr));
-        let task = self.tasks.spawn(session);
-        self.admitted.insert(id, task);
+        self.tasks.spawn(session);
+        self.admitted.insert(id, stop);
     }
 
     /// Forget every session whose task has ended
     ///
-    /// An evicted session was forgotten when it was aborted, so its cancelled task's result is
-    /// ignored.
+    /// An evicted session's id was removed when it was evicted, so its result, when it comes, is
+    /// a no-op.
     fn forget_ended(&mut self) {
         while let Some(ended) = self.tasks.try_join_next() {
             if let Ok(id) = ended {
@@ -229,7 +234,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::test_support::{watchdog, Stop};
+    use crate::common::test_support::{mbap, watchdog, Stop};
     use crate::decode::AppDecodeLevel;
     use crate::server::create_tcp_server_task;
     use crate::tcp::accept::test_util::{
@@ -238,6 +243,7 @@ mod tests {
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::UnitId;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -582,12 +588,30 @@ mod tests {
 
     /// Up to `max_sessions` sessions, and the handle, which keeps them from stopping
     fn sessions(max_sessions: usize) -> (ServerHandle, Sessions<DefaultHandler>) {
-        let (handle, control) = pair(DecodeLevel::nothing());
-        (handle, Sessions::new(max_sessions, handlers(), control))
+        sessions_of(max_sessions, handlers())
     }
 
-    fn duplex_session(sessions: &mut Sessions<DefaultHandler>) -> tokio::io::DuplexStream {
-        let (local, peer) = tokio::io::duplex(PIPE);
+    /// Up to `max_sessions` sessions serving `handlers`, and the handle, which keeps them from
+    /// stopping
+    fn sessions_of<T: RequestHandler>(
+        max_sessions: usize,
+        handlers: ServerHandlerMap<T>,
+    ) -> (ServerHandle, Sessions<T>) {
+        let (handle, control) = pair(DecodeLevel::nothing());
+        (handle, Sessions::new(max_sessions, handlers, control))
+    }
+
+    /// Start a session over a pipe of [`PIPE`] bytes, and return its peer
+    fn duplex_session<T: RequestHandler>(sessions: &mut Sessions<T>) -> tokio::io::DuplexStream {
+        duplex_session_of(sessions, PIPE)
+    }
+
+    /// Start a session over a pipe of `size` bytes, and return its peer
+    fn duplex_session_of<T: RequestHandler>(
+        sessions: &mut Sessions<T>,
+        size: usize,
+    ) -> tokio::io::DuplexStream {
+        let (local, peer) = tokio::io::duplex(size);
         let addr = SocketAddr::from(([127, 0, 0, 1], 502));
         sessions.start(PhysLayer::new_duplex(local), AuthorizationType::None, addr);
         peer
@@ -649,6 +673,130 @@ mod tests {
             );
         })
         .await;
+    }
+
+    // catches a session whose stop isn't under the server's, which a shutdown then reaches only
+    // once the accept loop ends and drops the sessions
+    #[tokio::test(start_paused = true)]
+    async fn a_session_started_after_a_shutdown_ends_at_once() {
+        watchdog(async {
+            let (handle, mut sessions) = sessions(1);
+            handle.shutdown();
+
+            let mut peer = duplex_session(&mut sessions);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut peer)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+        })
+        .await;
+    }
+
+    /// A read of the coil at 7 from `unit`
+    fn read_one_coil(unit: u8) -> Vec<u8> {
+        mbap(1, unit, &[0x01, 0x00, 0x07, 0x00, 0x01])
+    }
+
+    /// Answers every coil read with the coil on, and holds the first: it tells the [`Hold`] that
+    /// the read started, then waits until the [`Hold`] releases it or is dropped
+    ///
+    /// The wait blocks its worker, so a test that holds a read needs a second one.
+    struct HeldReads {
+        reads: Arc<AtomicUsize>,
+        started: tokio::sync::mpsc::UnboundedSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    /// The test's end of a [`HeldReads`]
+    struct Hold {
+        reads: Arc<AtomicUsize>,
+        started: tokio::sync::mpsc::UnboundedReceiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    impl HeldReads {
+        fn new() -> (Self, Hold) {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (started, started_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (release_tx, release) = std::sync::mpsc::channel();
+            let handler = Self {
+                reads: reads.clone(),
+                started,
+                release,
+            };
+            let hold = Hold {
+                reads,
+                started: started_rx,
+                release: release_tx,
+            };
+            (handler, hold)
+        }
+    }
+
+    impl RequestHandler for HeldReads {
+        fn read_coil(&self, _address: u16) -> Result<bool, crate::ExceptionCode> {
+            let first = self.reads.fetch_add(1, Ordering::SeqCst) == 0;
+            // a read nothing holds, because the hold is gone, answers at once
+            if first && self.started.send(()).is_ok() {
+                // an error means the hold is gone
+                let _released = self.release.recv();
+            }
+            Ok(true)
+        }
+    }
+
+    /// How a test stops a session that is inside a handler
+    #[derive(Clone, Copy, Debug)]
+    enum StopInAHandler {
+        /// a new session evicts it
+        Evict,
+        /// the sessions are dropped, as when the accept loop ends
+        DropTheSessions,
+    }
+
+    /// Stop a session that has several requests buffered while it handles the first, and return
+    /// how many its handler saw and the bytes it answered
+    ///
+    /// The peer closes its side once the requests are written, so a session that isn't stopped
+    /// answers them all and ends at once.
+    async fn stop_in_a_handler(how: StopInAHandler) -> (usize, Vec<u8>) {
+        let (handler, mut hold) = HeldReads::new();
+        let (_handle, mut sessions) =
+            sessions_of(1, ServerHandlerMap::single(UnitId::new(1), handler.wrap()));
+        // the pipe holds every request and every answer
+        let mut peer = duplex_session_of(&mut sessions, 1024);
+        peer.write_all(&read_one_coil(1).repeat(8)).await.unwrap();
+        peer.shutdown().await.unwrap();
+        hold.started.recv().await.unwrap();
+
+        // the newer session's peer stays open and quiet
+        let _newer = match how {
+            StopInAHandler::Evict => Some(duplex_session(&mut sessions)),
+            StopInAHandler::DropTheSessions => {
+                drop(sessions);
+                None
+            }
+        };
+        hold.release.send(()).unwrap();
+
+        let answered = read_to_close(&mut peer).await;
+        (hold.reads.load(Ordering::SeqCst), answered)
+    }
+
+    // catches an eviction that doesn't reach the session's stop, as an abort alone, which a
+    // session mid-poll on another worker sees only once it waits, and a session that observes
+    // the server's stop instead of its own
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_evicted_in_a_handler_handles_and_answers_nothing_more() {
+        let stopped = watchdog(stop_in_a_handler(StopInAHandler::Evict)).await;
+        assert_eq!(stopped, (1, Vec::new()));
+    }
+
+    // catches sessions that only the abort of the dropped tasks ends, as when the map holds a
+    // bare token, which dropping doesn't cancel
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_whose_sessions_are_dropped_in_a_handler_handles_and_answers_nothing_more() {
+        let stopped = watchdog(stop_in_a_handler(StopInAHandler::DropTheSessions)).await;
+        assert_eq!(stopped, (1, Vec::new()));
     }
 
     #[tokio::test(start_paused = true)]

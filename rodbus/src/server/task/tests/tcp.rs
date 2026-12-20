@@ -68,7 +68,8 @@ impl QuietSession {
 fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it() {
     let (mut handle, control) = pair(DecodeLevel::nothing());
     let clock = TokioClock::new();
-    let mut running = QuietSession::new(control.clone());
+    let (_running_stop, running_control) = control.session();
+    let mut running = QuietSession::new(running_control);
     let mut step = running.step(clock);
     assert_pending!(step.poll());
 
@@ -79,7 +80,8 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
     let mut running_step = running.step(clock);
     assert_pending!(running_step.poll());
 
-    let mut started = QuietSession::new(control);
+    let (_started_stop, started_control) = control.session();
+    let mut started = QuietSession::new(started_control);
     let mut started_step = started.step(clock);
     assert_pending!(started_step.poll());
 
@@ -133,18 +135,22 @@ async fn session_writing_a_reply(
     (peer, task)
 }
 
-// catches a reply's write that isn't raced against the handle, which a peer that stops
-// reading would hold up forever
+// catches a reply's write that isn't raced against the stop, which a peer that stops reading
+// would hold up forever, and a write that wins when the stop and the room to write come
+// together, as under tokio-util's own `run_until_cancelled`, which polls the operation first
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_session_whose_reply_cant_be_written() {
     watchdog(async {
         for stop in Stop::ALL {
             let (handle, control) = pair(DecodeLevel::nothing());
-            let (_peer, task) = session_writing_a_reply(control).await;
+            let (mut peer, task) = session_writing_a_reply(control).await;
 
             let _handle = stop.apply(handle);
-            let ended = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
-            assert_eq!(ended.unwrap().unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            // reading makes room for the rest of the reply before the session runs again
+            let mut written = Vec::new();
+            peer.read_to_end(&mut written).await.unwrap();
+            assert_eq!(written, mbap(1, 1, &REGISTER_0X10)[..8], "{stop:?}");
+            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
         }
     })
     .await;
