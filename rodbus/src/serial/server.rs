@@ -48,15 +48,15 @@ where
     /// Run until the handle is dropped or shutdown is requested
     ///
     /// A port isn't opened once the handle has stopped the task, even before the task first runs.
-    pub(crate) async fn run(&mut self) -> Shutdown {
+    pub(crate) async fn run(&mut self) {
         loop {
             if self.session.is_stopped() {
-                return Shutdown;
+                return;
             }
             match crate::serial::open(&self.port, self.settings) {
                 Ok(port) => {
                     if let Err(Shutdown) = self.run_port(port).await {
-                        return Shutdown;
+                        return;
                     }
                 }
                 Err(err) => {
@@ -67,7 +67,7 @@ where
                         err
                     );
                     if let Err(Shutdown) = self.session.sleep_for(delay).await {
-                        return Shutdown;
+                        return;
                     }
                 }
             }
@@ -110,32 +110,48 @@ mod tests {
     struct DefaultHandler;
     impl RequestHandler for DefaultHandler {}
 
+    /// A server for a port that can't be opened, so every attempt fails and the task falls into
+    /// its retry delay, and the calls the task makes on its retry strategy
+    fn unopenable_port() -> (
+        ServerHandle,
+        crate::server::ServerTask<DefaultHandler>,
+        UnboundedReceiver<RetryCall>,
+    ) {
+        let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+        let (handle, task) = create_rtu_server_task(
+            UNOPENABLE,
+            SerialSettings::default(),
+            Box::new(RecordingRetry { calls }),
+            ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
+            DecodeLevel::nothing(),
+        );
+        (handle, task, retry)
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn shutdown_interrupts_the_wait_before_reopening_the_port() {
+    async fn a_stop_interrupts_the_wait_before_reopening_the_port() {
         watchdog(async {
-            let (calls, mut retry) = tokio::sync::mpsc::unbounded_channel();
+            for stop in Stop::ALL {
+                let (handle, task, mut retry) = unopenable_port();
+                let task = tokio::spawn(task.run());
 
-            // a path that cannot be opened, so the task fails and falls into its retry delay
-            let (handle, task) = create_rtu_server_task(
-                UNOPENABLE,
-                SerialSettings::default(),
-                Box::new(RecordingRetry { calls }),
-                ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                DecodeLevel::nothing(),
-            );
-            let task = tokio::spawn(task.run());
+                // wait until opening the port has actually failed, otherwise the task might be
+                // stopped before it ever reaches the delay and the test would prove nothing
+                assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));
+                let waiting_since = Instant::now();
 
-            // wait until opening the port has actually failed, otherwise the task might be
-            // cancelled before it ever reaches the delay and the test would prove nothing
-            assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));
-            let waiting_since = Instant::now();
+                let _handle = stop.apply(handle);
 
-            handle.shutdown();
-
-            task.await.unwrap();
-            // the paused clock would advance through the delay if nothing interrupted it
-            assert_eq!(waiting_since.elapsed(), Duration::ZERO);
-            assert_eq!(retry.try_recv(), Err(TryRecvError::Disconnected));
+                task.await.unwrap();
+                // the paused clock would advance through the delay if nothing interrupted it
+                assert_eq!(waiting_since.elapsed(), Duration::ZERO, "{stop:?}");
+                // the strategy goes with the task, without being asked for another delay
+                assert_eq!(
+                    retry.try_recv(),
+                    Err(TryRecvError::Disconnected),
+                    "{stop:?}"
+                );
+            }
         })
         .await;
     }
@@ -146,46 +162,13 @@ mod tests {
     async fn a_task_stopped_before_it_runs_doesnt_open_the_port() {
         watchdog(async {
             for stop in Stop::ALL {
-                let (calls, mut retry) = tokio::sync::mpsc::unbounded_channel();
-                let (handle, task) = create_rtu_server_task(
-                    UNOPENABLE,
-                    SerialSettings::default(),
-                    Box::new(RecordingRetry { calls }),
-                    ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                    DecodeLevel::nothing(),
-                );
+                let (handle, task, mut retry) = unopenable_port();
 
                 let _handle = stop.apply(handle);
                 task.run().await;
                 // a failed open would have asked the strategy for a delay
                 assert_eq!(retry.recv().await, None, "{stop:?}");
             }
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_the_handle_while_waiting_to_reopen_the_port_ends_the_task_at_once() {
-        watchdog(async {
-            let (calls, mut retry) = tokio::sync::mpsc::unbounded_channel();
-            let (handle, task) = create_rtu_server_task(
-                UNOPENABLE,
-                SerialSettings::default(),
-                Box::new(RecordingRetry { calls }),
-                ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                DecodeLevel::nothing(),
-            );
-            let task = tokio::spawn(task.run());
-            assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));
-            let waiting_since = Instant::now();
-
-            drop(handle);
-
-            // the strategy goes with the task, without being asked for another delay
-            assert_eq!(retry.recv().await, None);
-            task.await.unwrap();
-            // the paused clock would advance through the delay if nothing interrupted it
-            assert_eq!(waiting_since.elapsed(), Duration::ZERO);
         })
         .await;
     }
@@ -322,14 +305,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_port_that_cannot_open_is_retried_after_the_failed_connect_delay() {
         watchdog(async {
-            let (calls, mut retry) = tokio::sync::mpsc::unbounded_channel();
-            let (_handle, task) = create_rtu_server_task(
-                UNOPENABLE,
-                SerialSettings::default(),
-                Box::new(RecordingRetry { calls }),
-                ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                DecodeLevel::nothing(),
-            );
+            let (_handle, task, mut retry) = unopenable_port();
             tokio::spawn(task.run());
 
             assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));

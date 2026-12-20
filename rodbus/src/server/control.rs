@@ -136,22 +136,20 @@ mod tests {
     use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
     use super::*;
-    use crate::decode::AppDecodeLevel;
+    use crate::common::test_support::decode_every_layer;
 
-    /// A level other than [`DecodeLevel::nothing`]
-    fn data_values() -> DecodeLevel {
-        DecodeLevel::nothing().application(AppDecodeLevel::DataValues)
-    }
-
-    // catches a setter that fails for a level that doesn't change, or that succeeds once nothing
-    // observes it
+    // catches a setter that fails for a level that doesn't change or after a shutdown that left
+    // something observing it, or that succeeds once nothing observes it, and an observer that
+    // loses a layer of the level
     #[tokio::test]
     async fn set_decode_level_publishes_the_level_until_nothing_observes_it() {
         let (mut handle, mut observer) = pair(DecodeLevel::nothing());
-        let level = data_values();
+        let level = decode_every_layer();
 
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
         assert_eq!(observer.decode(), level);
+        assert_eq!(handle.set_decode_level(level).await, Ok(()));
+        handle.shutdown();
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
 
         drop(observer);
@@ -170,8 +168,10 @@ mod tests {
         let mut wait = tokio_test::task::spawn(observer.changed());
         assert_pending!(wait.poll());
 
-        assert_ready!(tokio_test::task::spawn(handle.set_decode_level(data_values())).poll())
-            .unwrap();
+        assert_ready!(
+            tokio_test::task::spawn(handle.set_decode_level(decode_every_layer())).poll()
+        )
+        .unwrap();
         drop(handle);
 
         assert_ready_eq!(wait.poll(), Err(Shutdown));
@@ -203,7 +203,7 @@ mod tests {
         let (mut handle, observer) = pair(DecodeLevel::nothing());
         let (_stop, mut session) = observer.session();
 
-        handle.set_decode_level(data_values()).await.unwrap();
-        assert_eq!(session.decode(), data_values());
+        handle.set_decode_level(decode_every_layer()).await.unwrap();
+        assert_eq!(session.decode(), decode_every_layer());
     }
 }

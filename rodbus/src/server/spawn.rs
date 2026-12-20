@@ -68,9 +68,7 @@ impl<T: RequestHandler> ServerTask<T> {
             #[cfg(test)]
             ServerTaskInner::Memory(mut task) => task.run().await,
             #[cfg(feature = "serial")]
-            ServerTaskInner::Rtu(mut task) => {
-                task.run().await;
-            }
+            ServerTaskInner::Rtu(mut task) => task.run().await,
         }
         tracing::info!("server shutdown");
     }

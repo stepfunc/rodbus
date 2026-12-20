@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use super::harness::*;
 use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::Stop;
+use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
 use crate::error::Shutdown;
 use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
@@ -182,7 +182,7 @@ async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
         // the task returns the handle, so it outlives the sleep
         let handle = tokio::spawn(async move {
             tokio::time::sleep(DURING_THE_SLEEP).await;
-            handle.set_decode_level(data_values()).await.unwrap();
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
             handle
         });
         assert_eq!(session.sleep_for(RETRY_DELAY).await, Ok(()));
@@ -340,7 +340,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
 
             // before the session runs again: a new level set, the stop, and eight broadcast
             // writes to read
-            handle.set_decode_level(data_values()).await.unwrap();
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
             let _handle = stop.apply(handle);
             let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
             peer.write_all(&broadcast.repeat(8)).await.unwrap();

@@ -14,7 +14,7 @@ use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 use super::harness::*;
 use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{mbap, watchdog, Link, Stop};
+use crate::common::test_support::{decode_every_layer, mbap, watchdog, Link, Stop};
 use crate::common::time::TokioClock;
 use crate::decode::DecodeLevel;
 use crate::error::FrameParseError;
@@ -73,7 +73,8 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
     let mut step = running.step(clock);
     assert_pending!(step.poll());
 
-    assert_ready!(tokio_test::task::spawn(handle.set_decode_level(data_values())).poll()).unwrap();
+    assert_ready!(tokio_test::task::spawn(handle.set_decode_level(decode_every_layer())).poll())
+        .unwrap();
     assert!(step.is_woken());
     assert_ready_eq!(step.poll(), Ok(()));
     drop(step);
@@ -164,7 +165,7 @@ async fn a_new_level_leaves_a_reply_being_written_whole() {
         let (mut handle, control) = pair(DecodeLevel::nothing());
         let (mut peer, task) = session_writing_a_reply(control).await;
 
-        handle.set_decode_level(data_values()).await.unwrap();
+        handle.set_decode_level(decode_every_layer()).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         assert!(!task.is_finished());
 

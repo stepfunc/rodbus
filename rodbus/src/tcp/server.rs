@@ -183,10 +183,9 @@ where
 
     /// Start a session over `phys`, ending the oldest if the server is full
     ///
-    /// The sessions that have ended are forgotten first, so they don't count.
+    /// The sessions whose end has been seen are forgotten before anyone is evicted, so they don't
+    /// count.
     fn start(&mut self, mut phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr) {
-        self.forget_ended();
-
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         tracing::info!(
@@ -195,6 +194,7 @@ where
             id
         );
 
+        self.forget_ended();
         if self.admitted.len() >= self.max_sessions.get() {
             // dropping its guard stops the session at its next write or wait
             if let Some((oldest, _stop)) = self.admitted.pop_first() {
@@ -234,8 +234,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::test_support::{mbap, watchdog, Stop};
-    use crate::decode::AppDecodeLevel;
+    use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
     use crate::server::create_tcp_server_task;
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, Peers, RESET, UNKNOWN,
@@ -464,10 +463,7 @@ mod tests {
             let failed_at = peers.attempts.recv().await.unwrap();
             // wakes the server during the delay
             tokio::time::advance(Duration::from_millis(300)).await;
-            handle
-                .set_decode_level(DecodeLevel::nothing().application(AppDecodeLevel::DataValues))
-                .await
-                .unwrap();
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
 
             let retried_at = peers.attempts.recv().await.unwrap();
             assert_eq!(retried_at.duration_since(failed_at), ACCEPT_ERROR_DELAY);
@@ -696,6 +692,19 @@ mod tests {
         mbap(1, unit, &[0x01, 0x00, 0x07, 0x00, 0x01])
     }
 
+    /// The answer to [`read_one_coil`] from a [`HeldReads`]: the coil is on
+    fn coil_on(unit: u8) -> Vec<u8> {
+        mbap(1, unit, &[0x01, 0x01, 0x01])
+    }
+
+    /// Send [`read_one_coil`] to `unit` and check the answer from a [`HeldReads`]
+    async fn expect_coil_on(peer: &mut tokio::io::DuplexStream, unit: u8) {
+        peer.write_all(&read_one_coil(unit)).await.unwrap();
+        let mut answer = vec![0u8; coil_on(unit).len()];
+        peer.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer, coil_on(unit));
+    }
+
     /// Answers every coil read with the coil on, and holds the first: it tells the [`Hold`] that
     /// the read started, then waits until the [`Hold`] releases it or is dropped
     ///
@@ -797,6 +806,50 @@ mod tests {
     async fn a_session_whose_sessions_are_dropped_in_a_handler_handles_and_answers_nothing_more() {
         let stopped = watchdog(stop_in_a_handler(StopInAHandler::DropTheSessions)).await;
         assert_eq!(stopped, (1, Vec::new()));
+    }
+
+    /// Forget the sessions whose end has been seen, until no more than `live` are left
+    ///
+    /// A session's peer sees it end before its task does, so this waits for the tasks.
+    async fn forget_all_but(sessions: &mut Sessions<HeldReads>, live: usize) {
+        sessions.forget_ended();
+        while sessions.admitted.len() > live {
+            tokio::task::yield_now().await;
+            sessions.forget_ended();
+        }
+    }
+
+    // catches admission that counts the sessions' tasks instead of the sessions admitted: an
+    // evicted session that is still in a handler keeps its task, which would then count against
+    // the newest sessions and evict one of them
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_evicted_session_still_in_a_handler_doesnt_count_against_the_maximum() {
+        watchdog(async {
+            let (held, mut hold) = HeldReads::new();
+            // nothing holds unit 2's reads
+            let (free, _) = HeldReads::new();
+            let mut handlers = ServerHandlerMap::single(UnitId::new(1), held.wrap());
+            handlers.add(UnitId::new(2), free.wrap());
+            let (_handle, mut sessions) = sessions_of(2, handlers);
+
+            let mut evicted = duplex_session(&mut sessions);
+            evicted.write_all(&read_one_coil(1)).await.unwrap();
+            hold.started.recv().await.unwrap();
+            let mut closed = duplex_session(&mut sessions);
+            expect_coil_on(&mut closed, 2).await;
+            let mut older = duplex_session(&mut sessions);
+            expect_coil_on(&mut older, 2).await;
+
+            closed.shutdown().await.unwrap();
+            assert_eq!(read_to_close(&mut closed).await, []);
+            forget_all_but(&mut sessions, 1).await;
+
+            let mut newer = duplex_session(&mut sessions);
+            expect_coil_on(&mut older, 2).await;
+            expect_coil_on(&mut newer, 2).await;
+            hold.release.send(()).unwrap();
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1143,12 +1196,21 @@ mod tests {
             .await;
         }
 
+        // catches a handshake that a new level ends, or whose timer it restarts
         #[tokio::test(start_paused = true)]
         async fn a_stalled_handshake_ends_after_the_timeout_and_the_next_connection_is_served() {
             watchdog(async {
                 let mut server = spawn_tls_server();
                 // a peer that never sends its ClientHello
                 let (mut stalled, accepted_at) = server.connect().await;
+
+                // a new level halfway through
+                tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT / 2).await;
+                server
+                    .handle
+                    .set_decode_level(decode_every_layer())
+                    .await
+                    .unwrap();
 
                 // the handshake's timer is the only one, so the clock moves straight to it
                 assert_eq!(read_to_close(&mut stalled).await, []);
@@ -1243,9 +1305,7 @@ mod tests {
                     // a new level during the handshake doesn't end it
                     server
                         .handle
-                        .set_decode_level(
-                            DecodeLevel::nothing().application(AppDecodeLevel::DataValues),
-                        )
+                        .set_decode_level(decode_every_layer())
                         .await
                         .unwrap();
                     tokio::task::yield_now().await;

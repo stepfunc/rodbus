@@ -26,11 +26,6 @@ impl RequestHandler for Values {
     }
 }
 
-/// A level other than [`DecodeLevel::nothing`]
-pub(super) fn data_values() -> DecodeLevel {
-    DecodeLevel::nothing().application(crate::AppDecodeLevel::DataValues)
-}
-
 /// A session over `link` serving `handlers`, which authorizes nothing
 pub(super) fn unauthorized<T: RequestHandler>(
     link: Link,
@@ -50,16 +45,22 @@ pub(super) fn unauthorized<T: RequestHandler>(
 
 /// The session `new` makes from what the handle sets, run over a pipe until the peer closes
 /// it; returns the peer
-pub(super) fn serve<T: RequestHandler>(
-    new: impl FnOnce(ServerObserver) -> SessionTask<T>,
-) -> tokio::io::DuplexStream {
+pub(super) fn serve<T, F>(new: F) -> tokio::io::DuplexStream
+where
+    T: RequestHandler,
+    F: FnOnce(ServerObserver) -> SessionTask<T>,
+{
     run_session(new).0
 }
 
 /// Like [`serve`], also returning how the session ends
-pub(super) fn run_session<T: RequestHandler>(
-    new: impl FnOnce(ServerObserver) -> SessionTask<T>,
-) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>) {
+pub(super) fn run_session<T, F>(
+    new: F,
+) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>)
+where
+    T: RequestHandler,
+    F: FnOnce(ServerObserver) -> SessionTask<T>,
+{
     let (handle, control) = pair(DecodeLevel::nothing());
     let mut session = new(control);
     let (local, peer) = tokio::io::duplex(1024);

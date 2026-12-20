@@ -588,6 +588,38 @@ mod tests {
         assert!(map.add(UnitId::new(1), DefaultHandler {}.wrap()).is_some());
     }
 
+    /// Holds one register, at every address
+    struct Register(u16);
+
+    impl RequestHandler for Register {
+        fn read_holding_register(&self, _address: u16) -> Result<u16, ExceptionCode> {
+            Ok(self.0)
+        }
+
+        fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
+            self.0 = value.value;
+            Ok(())
+        }
+    }
+
+    // catches a clone of the map that doesn't share its handlers, whose sessions would serve
+    // units the application no longer reaches
+    #[test]
+    fn a_clone_of_a_map_shares_its_handlers() {
+        let unit = UnitId::new(1);
+        let map = ServerHandlerMap::single(unit, Register(1).wrap());
+        let clone = map.clone();
+
+        let written = lock_handler(clone.handler(unit).unwrap())
+            .as_mut()
+            .write_single_register(Indexed::new(0, 7));
+        assert_eq!(written, Ok(()));
+        assert_eq!(
+            lock_handler(map.handler(unit).unwrap()).read_holding_register(0),
+            Ok(7)
+        );
+    }
+
     #[test]
     fn a_present_value_converts_to_itself() {
         assert_eq!(Some(&0x1234u16).to_result(), Ok(0x1234));

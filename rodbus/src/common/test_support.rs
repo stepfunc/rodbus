@@ -10,8 +10,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 use crate::server::ServerHandle;
 use crate::types::Indexed;
+
+/// A decode level other than [`DecodeLevel::nothing`] at every layer, so a level that loses one
+/// of them on its way shows
+pub(crate) fn decode_every_layer() -> DecodeLevel {
+    DecodeLevel::new(
+        AppDecodeLevel::DataValues,
+        FrameDecodeLevel::Payload,
+        PhysDecodeLevel::Data,
+    )
+}
 
 /// Single coil writes and their bytes, from the example of MODBUS Application Protocol
 /// Specification V1.1b3 6.5 with the coil both on and off
