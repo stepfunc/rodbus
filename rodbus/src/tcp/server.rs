@@ -1002,7 +1002,7 @@ mod tests {
         use crate::tcp::accept::test_util::Peers;
         use crate::tcp::tls::test_util::{
             authority_server, both_versions, handshake_as_client, handshake_with, operator,
-            peer_client_config, server_config, without_a_role, ROLE,
+            server_config, without_a_role, ROLE,
         };
         use crate::tcp::tls::MinTlsVersion;
         use crate::AddressRange;
@@ -1010,7 +1010,6 @@ mod tests {
         use tokio::io::DuplexStream;
         use tokio::time::Instant;
         use tokio_rustls::rustls;
-        use tokio_rustls::rustls::pki_types::ServerName;
 
         /// Answers coil and holding register reads from the address itself: odd coils are on,
         /// holding registers hold their address
@@ -1052,27 +1051,22 @@ mod tests {
 
         /// Spawn the server `server` configures over in-memory connections
         fn spawn(server: TcpServer) -> Server {
+            spawn_with(server, handlers())
+        }
+
+        /// Spawn the server `server` configures for `handlers` over in-memory connections
+        fn spawn_with<T: RequestHandler>(
+            server: TcpServer,
+            handlers: ServerHandlerMap<T>,
+        ) -> Server {
             let (listener, peers) = FaultyListener::new(&[]);
-            let (handle, task) = spawn_server_for(server, listener, handlers());
+            let (handle, task) = spawn_server_for(server, listener, handlers);
             Server {
                 handle,
                 task,
                 peers,
             }
         }
-
-        /// The first flight of a client's handshake with a [`raw_tls`] server
-        fn client_hello() -> Vec<u8> {
-            let name = ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED).into());
-            let config = Arc::new(peer_client_config(both_versions()));
-            let mut connection = rustls::ClientConnection::new(config, name).unwrap();
-            let mut hello = Vec::new();
-            connection.write_tls(&mut hello).unwrap();
-            hello
-        }
-
-        /// The content type of a TLS record that carries handshake messages
-        const HANDSHAKE_RECORD: u8 = 0x16;
 
         impl Server {
             /// Connect a peer from 127.0.0.1, and return it once the server has accepted it,
@@ -1087,17 +1081,6 @@ mod tests {
                 let (stream, addr) = self.peers.connect_from(ip);
                 let accepted_at = self.peers.accepts(addr).await;
                 (stream, accepted_at)
-            }
-
-            /// Connect a peer that sends its ClientHello, sees the server answer, and goes no
-            /// further, so that its handshake holds a place
-            async fn stall_after_hello(&mut self) -> DuplexStream {
-                let (mut peer, _) = self.connect().await;
-                peer.write_all(&client_hello()).await.unwrap();
-                let mut record_type = [0; 1];
-                peer.read_exact(&mut record_type).await.unwrap();
-                assert_eq!(record_type, [HANDSHAKE_RECORD]);
-                peer
             }
 
             /// Connect a client and complete its handshake
@@ -1119,24 +1102,25 @@ mod tests {
         /// A TLS server with one session that checks requests with `authorizer` and answers
         /// them from [`Values`]
         fn spawn_authorizing_server(authorizer: Arc<dyn AuthorizationHandler>) -> Server {
-            let (listener, peers) = FaultyListener::new(&[]);
-            let server = in_memory()
-                .max_sessions(ONE)
-                .tls_with_authorization(authority_server(), authorizer);
-            let (handle, task) = spawn_server_for(
-                server,
-                listener,
+            spawn_with(
+                in_memory()
+                    .max_sessions(ONE)
+                    .tls_with_authorization(authority_server(), authorizer),
                 ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
-            );
-            Server {
-                handle,
-                task,
-                peers,
+            )
+        }
+
+        /// How many handshakes the TLS server `task` runs at once
+        fn handshake_limit<T: RequestHandler, L>(task: &ServerTask<T, L>) -> NonZeroUsize {
+            match &task.connections {
+                Connections::Tls(handshakes) => handshakes.max,
+                Connections::Plain => panic!("a plain server has no handshakes"),
             }
         }
 
         // catches a TLS setter that keeps the mode selected before it, and one that resets the
-        // filter, the maximum or the decode level set before it
+        // filter, the maximum, the decode level or the handshake limit set before it. And a
+        // default handshake limit other than 16
         #[test]
         fn each_tls_setter_replaces_the_mode_and_keeps_the_other_options() {
             let (authorizer, _checks) = Recorder::denying(&[]);
@@ -1145,6 +1129,7 @@ mod tests {
                     .filter(admits_one_address())
                     .max_sessions(TWO)
                     .decode_level(decode_every_layer())
+                    .max_handshakes(ONE)
             };
             for (server, mode) in [
                 (
@@ -1172,7 +1157,15 @@ mod tests {
                     decode_every_layer(),
                     "{mode}"
                 );
+                assert_eq!(handshake_limit(&task), ONE, "{mode}");
             }
+
+            let (listener, _peers) = FaultyListener::new(&[]);
+            let (_handle, task) = in_memory()
+                .tls(raw_tls())
+                .options
+                .build(listener, handlers());
+            assert_eq!(handshake_limit(&task), NonZeroUsize::new(16).unwrap());
         }
 
         /// A read of the holding register at 0x10 from unit 1, which [`Values`] answers with 0x10
@@ -1399,8 +1392,9 @@ mod tests {
             .await;
         }
 
-        // catches a handshake run on the accept loop: the next peer would wait for the stalled
-        // one's timeout
+        // catches a handshake run on the accept loop, and handshakes joined in the order their
+        // connections were accepted: either way the next peer would wait for the stalled one's
+        // timeout
         #[tokio::test(start_paused = true)]
         async fn a_stalled_handshake_doesnt_hold_up_the_next_peer() {
             watchdog(async {
@@ -1417,57 +1411,45 @@ mod tests {
 
         // catches a full pool that waits for a place, or has one more than configured: the peer
         // over the limit would be closed only by a timeout. And one with a place fewer: the
-        // second peer would get no answer to its ClientHello. The limit is set before TLS is
-        // selected, which keeps it.
+        // second peer's handshake would fail. And a session's age counted from when its
+        // connection was accepted, under which the first peer's session would be the older one
+        // and the newest would displace it. The limit is set before TLS is selected, which keeps
+        // it.
         #[tokio::test(start_paused = true)]
-        async fn a_peer_over_the_handshake_limit_is_closed_at_once() {
+        async fn a_peer_over_the_handshake_limit_is_closed_at_once_and_a_session_is_aged_from_its_handshake(
+        ) {
             watchdog(async {
-                let mut server = spawn(in_memory().max_handshakes(TWO).tls(raw_tls()));
-                let _first = server.stall_after_hello().await;
-                let _second = server.stall_after_hello().await;
+                let mut server = spawn(
+                    in_memory()
+                        .max_sessions(TWO)
+                        .max_handshakes(TWO)
+                        .tls(raw_tls()),
+                );
+                // two peers that hold their handshakes back
+                let (first, start) = server.connect().await;
+                let (second, _) = server.connect().await;
 
-                let (mut refused, accepted_at) = server.connect().await;
+                let (mut refused, _) = server.connect().await;
                 assert_eq!(read_to_close(&mut refused).await, []);
-                assert_eq!(accepted_at.elapsed(), Duration::ZERO);
-            })
-            .await;
-        }
+                assert_eq!(start.elapsed(), Duration::ZERO);
 
-        /// A pipe that stands in for a connection from `127.0.0.1:port`: the server's end, its
-        /// address, and the client's end
-        fn connection(port: u16) -> (DuplexStream, SocketAddr, DuplexStream) {
-            let (socket, client) = tokio::io::duplex(crate::tcp::accept::test_util::PIPE);
-            (
-                socket,
-                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
-                client,
-            )
-        }
+                // the second completes first, so its session is the older one
+                let mut second = handshake_as_client(second, both_versions()).await.unwrap();
+                assert_eq!(read_coils(&mut second).await, ILLEGAL_FUNCTION);
+                let mut first = handshake_as_client(first, both_versions()).await.unwrap();
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
 
-        // catches a full pool that refuses a connection without first joining a handshake that
-        // has finished, and one that drops the session of the handshake it joined. The accept
-        // loop would join it first unless it finished during the loop's last look, which a test
-        // can't time, so this drives the task's connections directly.
-        #[tokio::test(start_paused = true)]
-        async fn a_full_pool_joins_a_finished_handshake_for_its_session_and_starts_the_next() {
-            watchdog(async {
-                let server = in_memory().tls(raw_tls()).max_handshakes(ONE);
-                let (listener, _peers) = FaultyListener::new(&[]);
-                let (_handle, mut task) = server.options.build(listener, handlers());
-                let (socket, finished, client) = connection(1);
-                assert!(task.connections.accept(socket, finished).is_none());
-                let _client = handshake_as_client(client, both_versions()).await.unwrap();
-                // the paused clock only moves once nothing else can run, so the handshake's task
-                // has finished
-                tokio::time::sleep(Duration::from_millis(1)).await;
-
-                let (socket, next, client) = connection(2);
-                let joined = task.connections.accept(socket, next);
-                assert_eq!(joined.map(|(_, _, addr)| addr), Some(finished));
-                // the next connection's handshake took the place
-                let _client = handshake_as_client(client, both_versions()).await.unwrap();
-                let completed = task.connections.completed().await;
-                assert_eq!(completed.map(|(_, _, addr)| addr), Some(next));
+                // a session too many displaces the oldest
+                let mut newest = server.connect_tls().await;
+                assert_eq!(read_coils(&mut newest).await, ILLEGAL_FUNCTION);
+                // the second session ended without a close_notify
+                let mut buffer = [0u8; 1];
+                assert_eq!(
+                    second.read(&mut buffer).await.map_err(|err| err.kind()),
+                    Err(std::io::ErrorKind::UnexpectedEof)
+                );
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+                assert_eq!(start.elapsed(), Duration::ZERO);
             })
             .await;
         }

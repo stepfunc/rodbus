@@ -8,7 +8,7 @@
 //! each certificate mode, the server's subject name and the minimum TLS version
 
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
@@ -31,7 +31,8 @@ use crate::tcp::tls::test_util::{
     ca_chain, cert, client_config, peer_client_config, server_config,
 };
 use crate::tcp::tls::{
-    CertificateMode, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
+    handshake_timeout, CertificateMode, HandshakeError, MinTlsVersion, Refused, TlsClientConfig,
+    TlsServerConfig,
 };
 
 /// The subject name of the server certificate the authority issued
@@ -171,8 +172,9 @@ async fn accept(
     server: &TlsServerConfig,
     io: DuplexStream,
 ) -> Result<(PhysLayer, AuthorizationType), Refused> {
-    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
-    server.handle_connection(io, peer, None).await
+    server
+        .handle_connection(handshake_timeout(), io, None)
+        .await
 }
 
 /// Connect a peer client to `io`
