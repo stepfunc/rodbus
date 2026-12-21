@@ -172,7 +172,8 @@ pub(crate) enum Refused {
     Handshake(HandshakeError),
     /// The client presented no certificate to take its role from
     NoPeerCertificate,
-    /// The client's certificate, or its role, couldn't be parsed
+    /// The Modbus role couldn't be read from the client's certificate: its value isn't one
+    /// string, or the certificate is malformed
     Certificate(der::Error),
     /// The client's certificate doesn't give one usable role
     Role(RoleError),
@@ -183,7 +184,10 @@ impl std::fmt::Display for Refused {
         match self {
             Self::Handshake(err) => write!(f, "{err}"),
             Self::NoPeerCertificate => f.write_str("no peer certificate"),
-            Self::Certificate(err) => write!(f, "unable to parse the peer certificate: {err}"),
+            Self::Certificate(err) => write!(
+                f,
+                "unable to read the Modbus role from the peer certificate: {err}"
+            ),
             Self::Role(err) => write!(f, "{err}"),
         }
     }
@@ -486,31 +490,22 @@ mod tests {
     }
 
     // catches a role taken from any extension holding a string, from an OID that only starts
-    // like the role's, or from a search for the role's bytes anywhere in the certificate
+    // like the role's or that the role's starts with, or from a search for the role's bytes
+    // anywhere in the certificate
     #[test]
     fn only_a_role_extension_in_the_extensions_list_gives_a_role() {
         let (last, prefix) = ROLE_OID.split_last().unwrap();
         let sibling = [prefix, &[last.wrapping_add(1)]].concat();
+        let child = [ROLE_OID.as_slice(), &[0x01]].concat();
         let nested = role_extension(&utf8("admin"));
         assert_eq!(
             roles_with(&[
                 extension(&sibling, &[], &utf8("admin")),
                 extension(prefix, &[], &utf8("admin")),
+                extension(&child, &[], &utf8("admin")),
                 extension(&sibling, &[], &nested),
             ]),
             Ok(vec![])
-        );
-    }
-
-    // catches a walk that stops at the first role or reports equal roles once, either of which
-    // would accept a certificate with two role extensions
-    #[test]
-    fn every_role_extension_is_reported() {
-        let role = role_extension(&utf8("operator"));
-        let dns_name = tlv(0x82, b"client.example.com");
-        assert_eq!(
-            roles_with(&[role.clone(), subject_alt_name(&dns_name), role]),
-            Ok(vec!["operator".to_string(), "operator".to_string()])
         );
     }
 
@@ -542,11 +537,14 @@ mod tests {
         assert_eq!(roles_with(&[role_extension(&utf8(""))]), one_role(""));
     }
 
-    // catches roles from the walk that skip the rules of `single_role`
+    // catches a walk that stops at the first role or reports equal roles once, and roles from
+    // the walk that skip the rules of `single_role`
     #[test]
     fn a_certificate_with_two_role_extensions_is_refused() {
         let role = role_extension(&utf8("operator"));
-        let certificate = Certificate::with_extensions(&[role.clone(), role]);
+        let dns_name = tlv(0x82, b"client.example.com");
+        let certificate =
+            Certificate::with_extensions(&[role.clone(), subject_alt_name(&dns_name), role]);
         match extract_modbus_role(&certificate.der()) {
             Err(Refused::Role(err)) => assert_eq!(err, RoleError::Multiple),
             other => panic!("{other:?}"),
