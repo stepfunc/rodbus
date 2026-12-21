@@ -234,9 +234,11 @@ mod tests {
     }
 
     // catches a task that doesn't wait after a disconnect, or waits the failed connect's delay,
-    // that doesn't reset its strategy once the port opens, and that ends instead of reopening
+    // that doesn't reset its strategy once the port opens, that ends instead of returning to
+    // reopen the port, and that writes to the port after the session ends
     #[tokio::test(start_paused = true)]
-    async fn when_the_peer_closes_the_port_is_reopened_after_the_disconnect_delay() {
+    async fn when_the_peer_closes_the_port_is_closed_without_more_bytes_after_the_disconnect_delay()
+    {
         watchdog(async {
             let PipePort {
                 task,
@@ -258,6 +260,7 @@ mod tests {
             assert_eq!(result, Ok(()));
             assert_eq!(returned_at - started, DELAY);
             assert_eq!(retry.try_recv(), Err(TryRecvError::Disconnected));
+            read_until_closed(&mut peer).await;
         })
         .await;
     }

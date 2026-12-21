@@ -445,7 +445,8 @@ mod tests {
                 let (listener, mut peers) = FaultyListener::new(FAULTS);
                 let (mut client, addr) = peers.connect();
                 let (mut handle, task) = spawn_server_on(listener);
-                // wakes the server during the first delay, and returns the handle
+                // sets a new level during the first delay, which keeps its deadline, and returns the
+                // handle
                 let level_set = tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     handle.set_decode_level(decode_every_layer()).await.unwrap();
@@ -1083,7 +1084,7 @@ mod tests {
         // constructors promise, one that a new level ends or whose timer it restarts, a session
         // that isn't served during a handshake, and a completed handshake that doesn't take a slot
         #[tokio::test(start_paused = true)]
-        async fn a_stalled_handshake_ends_after_five_seconds_and_the_next_one_displaces_the_session(
+        async fn a_session_is_served_through_a_handshake_that_stalls_for_five_seconds_and_the_next_displaces_it(
         ) {
             watchdog(async {
                 let mut server = spawn_tls_server();
