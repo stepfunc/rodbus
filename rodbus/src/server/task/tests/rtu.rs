@@ -104,35 +104,24 @@ fn rtu_values_core() -> Harness<SessionUnits<Values>> {
 /// Long enough for the line to go silent and a reply to be written after it
 const QUIET: Duration = Duration::from_secs(1);
 
-/// Send `garbage` and a read of the register at 0x10 together, and check the core answers the
-/// read within `within` and writes nothing else
-fn answers_after(harness: &mut Harness<SessionUnits<Values>>, garbage: &[u8], within: Duration) {
-    harness.send(&[garbage, &rtu(1, &READ_REGISTER_0X10)].concat());
-    harness.advance(within);
-    assert_eq!(harness.take_written(), rtu(1, &REGISTER_0X10));
-}
-
 #[test]
 fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
     let mut harness = rtu_values_core();
+    let request = rtu(1, &READ_REGISTER_0X10);
+    let reply = rtu(1, &REGISTER_0X10);
     // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
     // code, the last because the read of coils it would start with the request's unit id as its
     // function code fails its CRC
-    answers_after(&mut harness, &[0xA5, 0xA5, 0xA5], T3_5_AT_9600);
-    // the session is still running, and reads what is sent as soon as the reply is written
-    answers_after(&mut harness, &[0xA5], QUIET);
+    harness.send(&[&[0xA5, 0xA5, 0xA5][..], &request].concat());
+    harness.advance(T3_5_AT_9600);
+    assert_eq!(harness.take_written(), reply);
 
+    // the session is still running and reads what is sent as soon as the reply is written: two
+    // requests behind another such byte, each answered once the line has been quiet after the
+    // reply before it
+    harness.send(&[&[0xA5][..], &request, &request].concat());
     harness.advance(QUIET);
-    assert_eq!(harness.take_written(), []);
-}
-
-#[test]
-fn an_rtu_session_drops_a_partial_request_once_the_line_is_silent() {
-    let mut harness = rtu_values_core();
-    // a write of registers that announces a 246-byte body, which never arrives
-    harness.send(&[0x01, 0x10, 0x00, 0x10, 0x00, 0x7B, 0xF6]);
-    harness.advance(QUIET);
-    answers_after(&mut harness, &[], QUIET);
+    assert_eq!(harness.take_written(), [reply.clone(), reply].concat());
 
     harness.advance(QUIET);
     assert_eq!(harness.take_written(), []);

@@ -21,10 +21,8 @@ use crate::server::session::{Server, Units};
 /// whose deadline is already due
 ///
 /// The most a case takes is 31 requests sent together over TCP, which never offers a deadline:
-/// one poll to handle each request and one to write each reply, 62, and the reads. The read
-/// buffer holds one frame of the largest size, so a read either takes the rest of what was sent
-/// or fills the buffer, and a second read after a full buffer holds a whole frame: at most two
-/// reads per request and one more, 63. That is 125, and the budget is about twice it.
+/// for each a read (a full buffer holds at least the rest of one request), a handled request and
+/// a written reply, 93 polls. The budget leaves ample room over that.
 const BUDGET: usize = 256;
 
 /// A server core, the units it hands its requests, the time, and the bytes it wrote
@@ -34,6 +32,10 @@ pub(crate) struct Harness<U> {
     now: MonotonicTime,
     /// what is left of [`BUDGET`] at `now`
     budget: usize,
+    /// the deadline of the core's last wait: the next time an I/O loop would poll it, unless bytes
+    /// arrive first
+    #[cfg(feature = "serial")]
+    waits_until: Option<MonotonicTime>,
     written: Vec<u8>,
     /// aborts the process if the harness outlives the test's wall-clock bound, since nothing can
     /// make a call into the core that never returns fail
@@ -43,31 +45,40 @@ pub(crate) struct Harness<U> {
 impl<U: Units> Harness<U> {
     /// `server`, serving `units`, at the epoch
     pub(crate) fn new(server: Server, units: U) -> Self {
-        Self {
+        let mut harness = Self {
             server,
             units,
             now: MonotonicTime::default(),
             budget: BUDGET,
+            #[cfg(feature = "serial")]
+            waits_until: None,
             written: Vec::new(),
             _bound: arm(|| {}),
-        }
+        };
+        // an I/O loop polls a new core once before it waits
+        harness.drain(&[]);
+        harness
     }
 
     /// `bytes` arrive at the current instant; returns once the core has read them all and waits
     /// for more or for a later time
     pub(crate) fn send(&mut self, bytes: &[u8]) {
-        self.run(bytes, self.now);
+        self.drain(bytes);
     }
 
     /// The clock moves `by`, stopping at every deadline the core returns on the way, so what it
     /// does at a deadline happens at that time
     ///
-    /// The core isn't polled at the end unless a deadline falls there, since an I/O loop would
-    /// still be asleep.
+    /// The core is polled only at those deadlines, since an I/O loop would be asleep between
+    /// them: not when the advance starts, nor at its end unless a deadline falls there.
     #[cfg(feature = "serial")]
     pub(crate) fn advance(&mut self, by: Duration) {
         let until = self.now.checked_add(by).unwrap();
-        self.run(&[], until);
+        while let Some(deadline) = self.waits_until.filter(|deadline| *deadline <= until) {
+            self.move_to(deadline);
+            self.drain(&[]);
+        }
+        self.move_to(until);
     }
 
     /// The bytes the core wrote since the last call
@@ -75,19 +86,21 @@ impl<U: Units> Harness<U> {
         std::mem::take(&mut self.written)
     }
 
-    /// Poll the core and do what it asks, reading `bytes` into the space it lends and moving the
-    /// clock to each deadline it returns up to `until`; once it waits past `until`, the clock
-    /// moves there and this returns
-    fn run(&mut self, mut bytes: &[u8], until: MonotonicTime) {
+    /// Poll the core at the current instant and do what it asks, reading `bytes` into the space
+    /// it lends, until it waits for more or for a later time, and keep when that is
+    fn drain(&mut self, mut bytes: &[u8]) {
         loop {
             match self.poll(&mut bytes) {
                 Outcome::Progressed => self.spend(),
                 Outcome::Waits(Some(deadline)) if deadline <= self.now => self.spend(),
-                Outcome::Waits(Some(deadline)) if deadline <= until => self.move_to(deadline),
-                Outcome::Waits(_) => {
-                    self.move_to(until);
+                #[cfg(feature = "serial")]
+                Outcome::Waits(deadline) => {
+                    self.waits_until = deadline;
                     return;
                 }
+                // only an RTU core waits for a time
+                #[cfg(not(feature = "serial"))]
+                Outcome::Waits(_) => return,
             }
         }
     }
@@ -143,6 +156,7 @@ impl<U: Units> Harness<U> {
     }
 
     /// Move the clock to `time`, with the whole budget if it moved
+    #[cfg(feature = "serial")]
     fn move_to(&mut self, time: MonotonicTime) {
         if time != self.now {
             self.now = time;
