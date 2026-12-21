@@ -120,9 +120,8 @@ impl TcpServer {
     ///
     /// Replaces the TLS configuration and any authorization handler set before.
     #[must_use]
-    pub fn tls(mut self, config: TlsServerConfig) -> Self {
-        self.options.connection = TcpServerConnectionHandler::Tls(config, None);
-        self
+    pub fn tls(self, config: TlsServerConfig) -> Self {
+        self.connect_with(TcpServerConnectionHandler::Tls(config, None))
     }
 
     /// Serve "Secure Modbus" TLS: the client certificate must contain the Role extension, and
@@ -131,11 +130,15 @@ impl TcpServer {
     /// Replaces the TLS configuration and any authorization handler set before.
     #[must_use]
     pub fn tls_with_authorization(
-        mut self,
+        self,
         config: TlsServerConfig,
         handler: Arc<dyn AuthorizationHandler>,
     ) -> Self {
-        self.options.connection = TcpServerConnectionHandler::Tls(config, Some(handler));
+        self.connect_with(TcpServerConnectionHandler::Tls(config, Some(handler)))
+    }
+
+    fn connect_with(mut self, connection: TcpServerConnectionHandler) -> Self {
+        self.options.connection = connection;
         self
     }
 }

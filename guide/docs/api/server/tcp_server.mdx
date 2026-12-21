@@ -37,7 +37,7 @@ You also choose the local address to listen on, such as:
 * The IP address of a particular adapter
 
 The bindings also take the `AddressFilter`, the maximum number of sessions and the decode level; in Rust these are optional
-`TcpServer` settings, which default to any address, 16 sessions and no decoding. The API docs describe each one.
+`TcpServer` settings. The API docs describe each one.
 The `AddressFilter` limits which client IP addresses may connect; `AddressFilter.any()` allows all of them, and the filter also
 accepts IPv4 wildcards such as `192.168.0.*`.
 

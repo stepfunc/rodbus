@@ -50,8 +50,8 @@ async fn wait_for_connected(rx: &mut tokio::sync::watch::Receiver<ClientState>) 
 #[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Cli {
-    #[clap(short, long, value_parser, default_value_t = 1)]
-    sessions: usize,
+    #[clap(short, long, value_parser, default_value_t = NonZeroUsize::MIN)]
+    sessions: NonZeroUsize,
     #[clap(short = 'c', long, value_parser, default_value_t = 5)]
     seconds: usize,
     #[clap(short, long, value_parser, default_value_t = false)]
@@ -92,16 +92,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let handler = Handler {}.wrap();
 
-    let max_sessions = NonZeroUsize::new(args.sessions).ok_or("sessions must be at least 1")?;
     let (_handle, task) = TcpServer::new(addr)
-        .max_sessions(max_sessions)
+        .max_sessions(args.sessions)
         .bind(ServerHandlerMap::single(UnitId::new(1), handler))
         .await?;
     tokio::spawn(task.run());
 
     // now spawn a bunch of clients, waiting for each to connect
     let mut channels: Vec<(Channel, RequestParam)> = Vec::new();
-    for _ in 0..args.sessions {
+    for _ in 0..args.sessions.get() {
         let (tx, mut rx) = tokio::sync::watch::channel(ClientState::Disabled);
         let listener = ConnectListener { tx };
         let channel = spawn_tcp_client_task(

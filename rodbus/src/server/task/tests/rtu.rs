@@ -144,7 +144,7 @@ async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
             handle.set_decode_level(decode_every_layer()).await.unwrap();
             handle
         });
-        assert_eq!(session.sleep_for(RETRY_DELAY).await, Ok(()));
+        assert_eq!(session.control.sleep_for(RETRY_DELAY).await, Ok(()));
         // the paused clock may round the timer up to the next millisecond
         assert_eq!(start.elapsed().as_secs(), RETRY_DELAY.as_secs());
         drop(handle.await.unwrap());

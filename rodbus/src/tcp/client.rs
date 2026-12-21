@@ -1117,8 +1117,8 @@ mod tests {
     mod tls {
         use super::super::test_util::{memory_channel, MemoryConnector};
         use super::*;
-        use crate::common::test_support::watchdog;
-        use crate::server::{RequestHandler, ServerHandlerMap, TcpServer};
+        use crate::common::test_support::{handlers, localhost_listener, watchdog};
+        use crate::server::TcpServer;
         use crate::tcp::tls::test_util::{both_versions, cert, client_config, server_config};
         use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
         use tokio::time::Instant;
@@ -1164,18 +1164,11 @@ mod tests {
         /// The production client and server over a real socket
         #[tokio::test]
         async fn tls_client_and_server_exchange_a_request() {
-            struct DefaultHandler;
-            impl RequestHandler for DefaultHandler {}
-
             watchdog(async {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = listener.local_addr().unwrap();
+                let (listener, addr) = localhost_listener().await;
                 let (_server, server_task) = TcpServer::from_listener(listener)
                     .tls(server_config(MinTlsVersion::V1_2))
-                    .bind(ServerHandlerMap::single(
-                        UnitId::new(1),
-                        DefaultHandler.wrap(),
-                    ))
+                    .bind(handlers())
                     .await
                     .unwrap();
                 tokio::spawn(server_task.run());

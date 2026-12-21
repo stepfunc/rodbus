@@ -13,8 +13,7 @@ use crate::decode::DecodeLevel;
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
 use crate::tcp::server::TcpOptions;
 
-/// A Modbus TCP server, or a TLS one once [`tls`](Self::tls) or
-/// [`tls_with_authorization`](Self::tls_with_authorization) selects it
+/// A Modbus TCP server, or a TLS one once `tls` or `tls_with_authorization` selects it
 ///
 /// Set the options, then [`bind`](Self::bind) the server and run the task it returns:
 ///
@@ -121,6 +120,7 @@ impl std::fmt::Debug for TcpServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TcpServer")
             .field("bind", &self.bind)
+            .field("mode", &format_args!("{}", self.options.connection.mode()))
             .field("filter", &self.options.filter)
             .field("max_sessions", &self.options.max_sessions)
             .field("decode", &self.options.decode)

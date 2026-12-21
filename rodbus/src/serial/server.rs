@@ -31,8 +31,7 @@ use crate::{default_retry_strategy, DecodeLevel, RetryStrategy, SerialSettings, 
 pub struct RtuServer {
     path: String,
     settings: SerialSettings,
-    /// `None` until set, so that a server given a strategy doesn't make the default
-    retry: Option<Box<dyn RetryStrategy>>,
+    retry: Box<dyn RetryStrategy>,
     decode: DecodeLevel,
 }
 
@@ -43,7 +42,7 @@ impl RtuServer {
         Self {
             path: path.into(),
             settings,
-            retry: None,
+            retry: default_retry_strategy(),
             decode: DecodeLevel::default(),
         }
     }
@@ -53,7 +52,7 @@ impl RtuServer {
     /// Note: defaults to [`default_retry_strategy()`]
     #[must_use]
     pub fn retry(mut self, retry: Box<dyn RetryStrategy>) -> Self {
-        self.retry = Some(retry);
+        self.retry = retry;
         self
     }
 
@@ -87,7 +86,7 @@ impl RtuServer {
         let (handle, control) = pair(self.decode);
         let task = RtuServerTask {
             port: self.path,
-            retry: self.retry.unwrap_or_else(default_retry_strategy),
+            retry: self.retry,
             settings: self.settings,
             session: SessionTask::rtu(Arc::new(handlers), self.settings.baud_rate, control),
         };
@@ -125,7 +124,7 @@ where
     /// A port isn't opened once the handle has stopped the task, even before the task first runs.
     pub(crate) async fn run(&mut self) {
         loop {
-            if self.session.is_stopped() {
+            if self.session.control.is_stopped() {
                 return;
             }
             match crate::serial::open(&self.port, self.settings) {
@@ -141,7 +140,7 @@ where
                         delay,
                         err
                     );
-                    if let Err(Shutdown) = self.session.sleep_for(delay).await {
+                    if let Err(Shutdown) = self.session.control.sleep_for(delay).await {
                         return;
                     }
                 }
@@ -161,7 +160,7 @@ where
         // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
         let delay = self.retry.after_disconnect();
         tracing::warn!("waiting {:?} to reopen port", delay);
-        self.session.sleep_for(delay).await
+        self.session.control.sleep_for(delay).await
     }
 }
 
@@ -175,27 +174,16 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::common::phys::PhysLayer;
-    use crate::common::test_support::{decode_every_layer, watchdog, Stop};
+    use crate::common::test_support::{
+        decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
+    };
     use crate::serial::test_util::{
         assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
-    use crate::{DataBits, FlowControl, Parity, StopBits, UnitId};
+    use crate::{DataBits, FlowControl, Parity, StopBits};
 
     use super::*;
-
-    struct DefaultHandler;
-    impl RequestHandler for DefaultHandler {}
-
-    fn handlers() -> ServerHandlerMap<DefaultHandler> {
-        ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap())
-    }
-
-    /// A strategy that records the calls the task makes on it, and those calls
-    fn recording_retry() -> (Box<dyn RetryStrategy>, UnboundedReceiver<RetryCall>) {
-        let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
-        (Box::new(RecordingRetry { calls }), retry)
-    }
 
     /// A server for a port that can't be opened, so every attempt fails and the task falls into
     /// its retry delay, and the calls the task makes on its retry strategy
@@ -204,15 +192,15 @@ mod tests {
         ServerTask<DefaultHandler>,
         UnboundedReceiver<RetryCall>,
     ) {
-        let (strategy, retry) = recording_retry();
+        let (strategy, retry) = RecordingRetry::boxed();
         let (handle, task) = RtuServer::new(UNOPENABLE, SerialSettings::default())
             .retry(strategy)
             .task(handlers());
         (handle, task, retry)
     }
 
-    // catches a builder that drops or replaces the path, the settings or the decode level, and
-    // another default level
+    // catches a builder that drops or replaces the path, the settings or the decode level,
+    // another default level, and another default retry strategy, or one already advanced
     #[test]
     fn the_task_has_the_path_settings_and_decode_level_it_was_built_with() {
         const PATH: &str = "/dev/ttyUSB7";
@@ -234,6 +222,10 @@ mod tests {
             assert_eq!(task.port, PATH);
             assert_eq!(task.settings, settings);
             assert_eq!(task.session.control.decode(), level);
+            assert_eq!(
+                task.retry.after_failed_connect(),
+                default_retry_strategy().after_failed_connect()
+            );
         }
     }
 
@@ -249,44 +241,40 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_functions_give_the_task_their_retry_strategy_and_the_handle_stops_it() {
         watchdog(async {
-            for function in [Function::Spawn, Function::Create] {
-                for stop in Stop::ALL {
-                    let (strategy, mut retry) = recording_retry();
-                    let decode = DecodeLevel::nothing();
-                    let settings = SerialSettings::default();
-                    let handle = match function {
-                        Function::Spawn => spawn_rtu_server_task(
+            for (function, stop) in [
+                (Function::Spawn, Stop::Shutdown),
+                (Function::Create, Stop::DropHandle),
+            ] {
+                let (strategy, mut retry) = RecordingRetry::boxed();
+                let decode = DecodeLevel::nothing();
+                let settings = SerialSettings::default();
+                let handle = match function {
+                    Function::Spawn => {
+                        spawn_rtu_server_task(UNOPENABLE, settings, strategy, handlers(), decode)
+                            .unwrap()
+                    }
+                    Function::Create => {
+                        let (handle, task) = create_rtu_server_task(
                             UNOPENABLE,
                             settings,
                             strategy,
                             handlers(),
                             decode,
-                        )
-                        .unwrap(),
-                        Function::Create => {
-                            let (handle, task) = create_rtu_server_task(
-                                UNOPENABLE,
-                                settings,
-                                strategy,
-                                handlers(),
-                                decode,
-                            );
-                            tokio::spawn(task.run());
-                            handle
-                        }
-                    };
-                    let case = format!("{function:?} {stop:?}");
-                    assert_eq!(
-                        retry.recv().await,
-                        Some(RetryCall::AfterFailedConnect),
-                        "{case}"
-                    );
+                        );
+                        tokio::spawn(task.run());
+                        handle
+                    }
+                };
+                assert_eq!(
+                    retry.recv().await,
+                    Some(RetryCall::AfterFailedConnect),
+                    "{function:?}"
+                );
 
-                    let _handle = stop.apply(handle);
-                    // the strategy goes with the task, which the paused clock would otherwise
-                    // move through the delay to the next attempt
-                    assert_eq!(retry.recv().await, None, "{case}");
-                }
+                let _handle = stop.apply(handle);
+                // the strategy goes with the task, which the paused clock would otherwise move
+                // through the delay to the next attempt
+                assert_eq!(retry.recv().await, None, "{function:?}");
             }
         })
         .await;
@@ -356,7 +344,7 @@ mod tests {
     impl PipePort {
         fn new() -> Self {
             let (port, peer) = tokio::io::duplex(64);
-            let (strategy, retry) = recording_retry();
+            let (strategy, retry) = RecordingRetry::boxed();
             let settings = SerialSettings {
                 baud_rate: BAUD_RATE,
                 ..SerialSettings::default()

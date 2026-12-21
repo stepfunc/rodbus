@@ -119,6 +119,17 @@ impl ServerObserver {
         }
     }
 
+    /// Sleep for `duration`, unless the stop is requested first
+    #[cfg(feature = "serial")]
+    pub(crate) async fn sleep_for(
+        &mut self,
+        duration: std::time::Duration,
+    ) -> Result<(), Shutdown> {
+        self.until_stopped(tokio::time::sleep(duration))
+            .await
+            .ok_or(Shutdown)
+    }
+
     /// Wait until the handle sets a level after the one [`Self::decode`] returned, or the stop is
     /// requested, and fail for the stop
     pub(crate) async fn changed(&mut self) -> Result<(), Shutdown> {

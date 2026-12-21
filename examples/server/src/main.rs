@@ -12,6 +12,7 @@
 
 use std::error::Error;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::exit;
 
@@ -26,6 +27,7 @@ const UNIT_ID: u8 = 1;
 const TCP_ENDPOINT: &str = "127.0.0.1:502";
 const TLS_ENDPOINT: &str = "127.0.0.1:802";
 const SERIAL_PORT: &str = "/dev/ttySIM1";
+const MAX_SESSIONS: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 const POINT_COUNT: usize = 10;
 
 #[tokio::main(flavor = "multi_thread")]
@@ -46,7 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut server = match transport {
         "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map).await?,
-        "rtu" => create_rtu_server(endpoint.unwrap_or(SERIAL_PORT), map)?,
+        "rtu" => create_rtu_server(endpoint.unwrap_or(SERIAL_PORT), map),
         "tls-ca" => {
             create_tls_server(
                 endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
@@ -100,6 +102,7 @@ async fn create_tcp_server(
 ) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: tcp_server_create
     let (server, task) = TcpServer::new(endpoint)
+        .max_sessions(MAX_SESSIONS)
         .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
@@ -113,10 +116,7 @@ async fn create_tcp_server(
     Ok(server)
 }
 
-fn create_rtu_server(
-    path: &str,
-    map: ServerHandlerMap<SimpleHandler>,
-) -> Result<ServerHandle, Box<dyn Error>> {
+fn create_rtu_server(path: &str, map: ServerHandlerMap<SimpleHandler>) -> ServerHandle {
     // ANCHOR: rtu_server_create
     let (server, task) = RtuServer::new(path, SerialSettings::default())
         .decode_level(DecodeLevel::new(
@@ -128,7 +128,7 @@ fn create_rtu_server(
     tokio::spawn(task.run());
     // ANCHOR_END: rtu_server_create
 
-    Ok(server)
+    server
 }
 
 async fn create_tls_server(
@@ -139,6 +139,7 @@ async fn create_tls_server(
     // ANCHOR: tls_server_create
     let (server, task) = TcpServer::new(endpoint)
         .tls_with_authorization(tls_config, ExampleAuthorizationHandler.wrap())
+        .max_sessions(MAX_SESSIONS)
         .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
