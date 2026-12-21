@@ -11,21 +11,33 @@
 #[cfg(feature = "serial")]
 use std::time::Duration;
 
+use crate::common::test_support::{arm, Finished};
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Action, Wait};
+use crate::common::token::{Action, Read, Wait};
 use crate::server::session::{Server, Units};
 
-/// How many requests handled and polls at a deadline already due one instant may take before the
-/// harness fails the test as a core that makes no progress. The most a case takes is 31 requests
-/// sent together over TCP, one each, and a TCP core never offers a deadline
-const BUDGET: usize = 64;
+/// How many polls one instant may take before the harness fails the test as a core that makes no
+/// progress: every poll that reads, handles a request or writes a reply counts, and so does one
+/// whose deadline is already due
+///
+/// The most a case takes is 31 requests sent together over TCP, which never offers a deadline:
+/// one poll to handle each request and one to write each reply, 62, and the reads. The read
+/// buffer holds one frame of the largest size, so a read either takes the rest of what was sent
+/// or fills the buffer, and a second read after a full buffer holds a whole frame: at most two
+/// reads per request and one more, 63. That is 125, and the budget is about twice it.
+const BUDGET: usize = 256;
 
 /// A server core, the units it hands its requests, the time, and the bytes it wrote
 pub(crate) struct Harness<U> {
     server: Server,
     units: U,
     now: MonotonicTime,
+    /// what is left of [`BUDGET`] at `now`
+    budget: usize,
     written: Vec<u8>,
+    /// aborts the process if the harness outlives the test's wall-clock bound, since nothing can
+    /// make a call into the core that never returns fail
+    _bound: Finished,
 }
 
 impl<U: Units> Harness<U> {
@@ -35,7 +47,9 @@ impl<U: Units> Harness<U> {
             server,
             units,
             now: MonotonicTime::default(),
+            budget: BUDGET,
             written: Vec::new(),
+            _bound: arm(|| {}),
         }
     }
 
@@ -47,6 +61,9 @@ impl<U: Units> Harness<U> {
 
     /// The clock moves `by`, stopping at every deadline the core returns on the way, so what it
     /// does at a deadline happens at that time
+    ///
+    /// The core isn't polled at the end unless a deadline falls there, since an I/O loop would
+    /// still be asleep.
     #[cfg(feature = "serial")]
     pub(crate) fn advance(&mut self, by: Duration) {
         let until = self.now.checked_add(by).unwrap();
@@ -59,84 +76,98 @@ impl<U: Units> Harness<U> {
     }
 
     /// Poll the core and do what it asks, reading `bytes` into the space it lends and moving the
-    /// clock to each deadline it returns up to `until`; returns once it waits past `until`
-    ///
-    /// A core that spends [`BUDGET`] at one instant fails the test.
+    /// clock to each deadline it returns up to `until`; once it waits past `until`, the clock
+    /// moves there and this returns
     fn run(&mut self, mut bytes: &[u8], until: MonotonicTime) {
-        let mut budget = BUDGET;
         loop {
             match self.poll(&mut bytes) {
-                Polled::Moved => {}
-                Polled::Handled => spend(&mut budget),
-                Polled::Waits(Some(deadline)) if deadline <= self.now => spend(&mut budget),
-                Polled::Waits(Some(deadline)) if deadline <= until => {
-                    self.now = deadline;
-                    budget = BUDGET;
+                Outcome::Progressed => self.spend(),
+                Outcome::Waits(Some(deadline)) if deadline <= self.now => self.spend(),
+                Outcome::Waits(Some(deadline)) if deadline <= until => self.move_to(deadline),
+                Outcome::Waits(_) => {
+                    self.move_to(until);
+                    return;
                 }
-                Polled::Waits(_) if self.now < until => {
-                    self.now = until;
-                    budget = BUDGET;
-                }
-                Polled::Waits(_) => return,
             }
         }
     }
 
     /// Poll the core once and do what it asks, reading what it has room for of `bytes`
     ///
-    /// A core that closes the session, stops reading before `bytes` are in or fails to format a
-    /// reply fails the test.
-    fn poll(&mut self, bytes: &mut &[u8]) -> Polled {
+    /// A core that closes the session, lends no space to read into, stops reading before `bytes`
+    /// are in or fails to format a reply fails the test.
+    fn poll(&mut self, bytes: &mut &[u8]) -> Outcome {
         match self.server.poll(self.now) {
             Action::Transmit { tx } => {
                 self.written.extend_from_slice(tx.chunk());
                 tx.written(self.now);
-                Polled::Moved
+                Outcome::Progressed
             }
             Action::Input { input } => {
                 input.handle(&mut self.units).unwrap();
-                Polled::Handled
+                Outcome::Progressed
             }
             Action::Wait {
-                wait: Wait::Read { mut read, .. },
-            } if !bytes.is_empty() => {
-                let space = read.space();
-                let count = space.len().min(bytes.len());
-                assert_ne!(count, 0, "the core lent no space to read into");
-                for (dest, src) in space.iter_mut().zip(*bytes) {
-                    *dest = *src;
+                wait: Wait::Read { mut read, deadline },
+            } => {
+                assert_ne!(read.space().len(), 0, "the core lent no space to read into");
+                if bytes.is_empty() {
+                    return Outcome::Waits(deadline);
                 }
-                read.received(count, self.now);
+                let count = fill(read, bytes, self.now);
                 *bytes = &bytes[count..];
-                Polled::Moved
+                Outcome::Progressed
             }
-            Action::Wait {
-                wait: Wait::Read { deadline, .. },
-            } => Polled::Waits(deadline),
             Action::Wait {
                 wait: Wait::Until(deadline),
             } => {
-                assert_eq!(*bytes, [], "the core stopped reading what was sent");
-                Polled::Waits(Some(deadline))
+                // a correct RTU core does this when a test sends bytes behind a reply waiting for
+                // its gap
+                assert_eq!(
+                    *bytes,
+                    [],
+                    "bytes were sent while the core waits to write a reply without reading"
+                );
+                Outcome::Waits(Some(deadline))
             }
             Action::Close { fault } => panic!("the core closed the session: {fault:?}"),
+        }
+    }
+
+    /// Spend one of the budget at the current instant, failing the test once it's spent
+    fn spend(&mut self) {
+        self.budget = self
+            .budget
+            .checked_sub(1)
+            .expect("the core made no progress at one instant");
+    }
+
+    /// Move the clock to `time`, with the whole budget if it moved
+    fn move_to(&mut self, time: MonotonicTime) {
+        if time != self.now {
+            self.now = time;
+            self.budget = BUDGET;
         }
     }
 }
 
 /// What one poll of the core did
-enum Polled {
-    /// wrote a reply, or read bytes sent
-    Moved,
-    /// handled a request
-    Handled,
+enum Outcome {
+    /// read bytes sent, handled a request or wrote a reply
+    Progressed,
     /// waits until the deadline, if there is one
     Waits(Option<MonotonicTime>),
 }
 
-/// Spend one of `budget`, failing the test once it's spent
-fn spend(budget: &mut usize) {
-    *budget = budget
-        .checked_sub(1)
-        .expect("the core made no progress at one instant");
+/// Copy into the space `read` lends as many of `bytes` as fit, and complete the read at `now`.
+/// Returns how many were read
+pub(crate) fn fill(mut read: Read<'_, Server>, bytes: &[u8], now: MonotonicTime) -> usize {
+    let count = read
+        .space()
+        .iter_mut()
+        .zip(bytes)
+        .map(|(dest, src)| *dest = *src)
+        .count();
+    read.received(count, now);
+    count
 }

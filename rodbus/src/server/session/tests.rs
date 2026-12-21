@@ -109,11 +109,7 @@ fn read(server: &mut Server, now: MonotonicTime) -> Read<'_, Server> {
 
 /// Poll `server` at `polled` for a read, which completes with `bytes` at `completed`
 fn feed(server: &mut Server, bytes: &[u8], polled: MonotonicTime, completed: MonotonicTime) {
-    let mut read = read(server, polled);
-    for (dest, src) in read.space().iter_mut().zip(bytes) {
-        *dest = *src;
-    }
-    read.received(bytes.len(), completed);
+    assert_eq!(fill(read(server, polled), bytes, completed), bytes.len());
 }
 
 /// Handle the input `server` offers at `now` with `handler` as unit 1

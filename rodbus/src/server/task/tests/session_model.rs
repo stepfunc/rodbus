@@ -50,7 +50,7 @@ use proptest::test_runner::TestRunner;
 use crate::common::bits::div_ceil;
 #[cfg(feature = "enable-tls")]
 use crate::common::function::FunctionCode;
-use crate::common::test_support::{frame, watchdog_sync, Link};
+use crate::common::test_support::{frame, Link};
 use crate::exception::ExceptionCode;
 #[cfg(feature = "enable-tls")]
 use crate::server::handler::test_util::{Check, Recorder, Target};
@@ -852,7 +852,7 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     }
 }
 
-/// Runs a session of `case` under a watchdog, checks it against the model, and returns what it did
+/// Runs a session of `case`, checks it against the model, and returns what it did
 /// and the kinds of its requests
 fn check(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
     let (expected, kinds) = predict(link, auth, case);
@@ -860,7 +860,7 @@ fn check(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
         kinds.last().is_some_and(|probe| probe.is_answered()),
         "the probe is answered"
     );
-    assert_eq!(watchdog_sync(|| execute_case(link, auth, case)), expected);
+    assert_eq!(execute_case(link, auth, case), expected);
     (expected, kinds)
 }
 

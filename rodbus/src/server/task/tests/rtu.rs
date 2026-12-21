@@ -15,10 +15,10 @@ use tokio::time::Instant;
 use super::harness::*;
 use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, watchdog_sync, Stop};
+use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
 use crate::error::Shutdown;
-use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
+use crate::serial::test_util::{rtu, with_crc, T3_5_AT_9600, TIMER_RESOLUTION};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
@@ -105,45 +105,37 @@ fn rtu_values_core() -> Harness<SessionUnits<Values>> {
 const QUIET: Duration = Duration::from_secs(1);
 
 /// Send `garbage` and a read of the register at 0x10 together, and check the core answers the
-/// read and writes nothing else
-fn answers_after(harness: &mut Harness<SessionUnits<Values>>, garbage: &[u8]) {
-    let request = with_crc(&[0x01, 0x03, 0x00, 0x10, 0x00, 0x01]);
-    harness.send(&[garbage, &request].concat());
-    harness.advance(QUIET);
-    assert_eq!(
-        harness.take_written(),
-        with_crc(&[0x01, 0x03, 0x02, 0x00, 0x10])
-    );
+/// read within `within` and writes nothing else
+fn answers_after(harness: &mut Harness<SessionUnits<Values>>, garbage: &[u8], within: Duration) {
+    harness.send(&[garbage, &rtu(1, &READ_REGISTER_0X10)].concat());
+    harness.advance(within);
+    assert_eq!(harness.take_written(), rtu(1, &REGISTER_0X10));
 }
 
 #[test]
 fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
-    watchdog_sync(|| {
-        let mut harness = rtu_values_core();
-        // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
-        // code, the last because the read of coils it would start with the request's unit id as
-        // its function code fails its CRC
-        answers_after(&mut harness, &[0xA5, 0xA5, 0xA5]);
-        // the session is still running
-        answers_after(&mut harness, &[0xA5]);
+    let mut harness = rtu_values_core();
+    // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
+    // code, the last because the read of coils it would start with the request's unit id as its
+    // function code fails its CRC
+    answers_after(&mut harness, &[0xA5, 0xA5, 0xA5], T3_5_AT_9600);
+    // the session is still running, and reads what is sent as soon as the reply is written
+    answers_after(&mut harness, &[0xA5], QUIET);
 
-        harness.advance(QUIET);
-        assert_eq!(harness.take_written(), []);
-    });
+    harness.advance(QUIET);
+    assert_eq!(harness.take_written(), []);
 }
 
 #[test]
 fn an_rtu_session_drops_a_partial_request_once_the_line_is_silent() {
-    watchdog_sync(|| {
-        let mut harness = rtu_values_core();
-        // a write of registers that announces a 246-byte body, which never arrives
-        harness.send(&[0x01, 0x10, 0x00, 0x10, 0x00, 0x7B, 0xF6]);
-        harness.advance(QUIET);
-        answers_after(&mut harness, &[]);
+    let mut harness = rtu_values_core();
+    // a write of registers that announces a 246-byte body, which never arrives
+    harness.send(&[0x01, 0x10, 0x00, 0x10, 0x00, 0x7B, 0xF6]);
+    harness.advance(QUIET);
+    answers_after(&mut harness, &[], QUIET);
 
-        harness.advance(QUIET);
-        assert_eq!(harness.take_written(), []);
-    });
+    harness.advance(QUIET);
+    assert_eq!(harness.take_written(), []);
 }
 
 // catches a wait for a request that doesn't watch the stop, which only a dropped handle, by

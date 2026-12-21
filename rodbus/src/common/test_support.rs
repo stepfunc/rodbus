@@ -80,17 +80,10 @@ pub(crate) async fn watchdog<T, F: Future<Output = T>>(test: F) -> T {
     }
 }
 
-/// Run a synchronous test body, aborting the process if it hasn't finished [`ABORT_GRACE`] after
-/// [`WATCHDOG`] of wall-clock time expired: nothing can make a body that never returns fail
-pub(crate) fn watchdog_sync<T, F: FnOnce() -> T>(test: F) -> T {
-    let _finished = arm(|| {});
-    test()
-}
-
 /// Start the thread of a watchdog for the test running on this thread: once [`WATCHDOG`]
 /// expires it calls `expired`, and it aborts the process if the test still hasn't finished
 /// [`ABORT_GRACE`] later. The test finishes when the guard returned drops
-fn arm<E: FnOnce() + Send + 'static>(expired: E) -> Finished {
+pub(crate) fn arm<E: FnOnce() + Send + 'static>(expired: E) -> Finished {
     let name = std::thread::current()
         .name()
         .unwrap_or("<unnamed>")
@@ -137,7 +130,7 @@ pub(crate) fn run_paused<T>(test: impl Future<Output = T>) -> T {
 
 /// Settles a watchdog when the test finishes, panics or is dropped, so the watchdog thread
 /// can't abort the process afterwards, then wakes the thread by dropping the sender
-struct Finished {
+pub(crate) struct Finished {
     settled: Arc<AtomicBool>,
     _wake: std::sync::mpsc::Sender<()>,
 }
