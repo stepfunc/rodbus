@@ -101,7 +101,8 @@ impl<T: RequestHandler> ServerTaskInner<T> {
 /// The maximum number of sessions the functions below take, where zero is treated as one
 fn max_sessions_from(max_sessions: usize) -> NonZeroUsize {
     NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
-        tracing::warn!("Max sessions to 0, defaulting to 1");
+        // the target the warning had before these functions moved here
+        tracing::warn!(target: "rodbus::tcp::server", "Max sessions to 0, defaulting to 1");
         NonZeroUsize::MIN
     })
 }
@@ -170,7 +171,6 @@ pub fn spawn_rtu_server_task<T: RequestHandler>(
     decode: DecodeLevel,
 ) -> Result<ServerHandle, std::io::Error> {
     let (handle, task) = create_rtu_server_task(path, settings, retry, handlers, decode);
-    let path = path.to_string();
     tokio::spawn(
         task.run()
             .instrument(tracing::info_span!("Modbus-Server-RTU", "port" = ?path)),
