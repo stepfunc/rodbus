@@ -17,6 +17,7 @@ mod address_filter;
 pub(crate) mod handler;
 pub(crate) mod request;
 pub(crate) mod response;
+pub(crate) mod session;
 pub(crate) mod task;
 pub(crate) mod types;
 
@@ -112,7 +113,7 @@ impl ServerHandle {
     /// Change the decoding level for future sessions and the active ones
     ///
     /// Active TCP sessions get the change on a best-effort basis: one whose queue of commands is
-    /// full, e.g. because it is blocked writing to a client, keeps its current level.
+    /// full keeps its current level.
     pub async fn set_decode_level(&mut self, level: DecodeLevel) -> Result<(), Shutdown> {
         self.tx.send(ServerCommand::ChangeDecoding(level)).await?;
         Ok(())

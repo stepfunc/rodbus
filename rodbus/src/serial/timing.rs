@@ -8,7 +8,7 @@
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::serial::time::{MonotonicTime, TokioClock};
+use crate::common::time::{MonotonicTime, TokioClock};
 
 /// A serial port whose writes keep the frames on the line apart by at least t3.5 of silence
 /// A serial port's stream, timed by its inter-frame gap; tests run the timing over a pipe
@@ -45,10 +45,38 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> SerialPort<S> {
     }
 
     /// Write `data` once the line has been quiet for t3.5
+    ///
+    /// A cancelled wait changes nothing. The write is recorded when it stops, whether it
+    /// completed, failed or was cancelled: a cancelled write may already have handed some or all
+    /// of its bytes to the driver, so every case is treated as if all of them were, which can only
+    /// lengthen the silence.
     pub(crate) async fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        self.gap.before_write(self.clock).await;
-        let _transmission = self.gap.transmission(self.clock, data.len());
+        self.clock.sleep_until(self.gap.ready_at()).await;
+        let Self { stream, clock, gap } = self;
+        let _transmission = Transmission {
+            gap,
+            clock: *clock,
+            length: data.len(),
+        };
+        stream.write_all(data).await
+    }
+
+    /// Write `data` now, for a server session whose core keeps the gap itself
+    pub(crate) async fn write_now(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.stream.write_all(data).await
+    }
+}
+
+/// Records a write in an [`InterFrameGap`] when dropped, at the time its clock reads then
+struct Transmission<'a> {
+    gap: &'a mut InterFrameGap,
+    clock: TokioClock,
+    length: usize,
+}
+
+impl Drop for Transmission<'_> {
+    fn drop(&mut self) {
+        self.gap.after_write(self.length, self.clock.now());
     }
 }
 
@@ -61,7 +89,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> SerialPort<S> {
 /// character time per byte after its write stopped. What was on the line before the port opened
 /// is unknown, so the first frame also waits until the line has been quiet for t3.5 since then,
 /// as the initial state of Figure 14 in the same clause does.
-struct InterFrameGap {
+pub(crate) struct InterFrameGap {
     /// t3.5, the minimum silence between two frames
     t3_5: tokio::time::Duration,
     /// how long one character takes to send
@@ -72,7 +100,7 @@ struct InterFrameGap {
 
 impl InterFrameGap {
     /// Timing for a port that `opened`
-    fn new(baud_rate: u32, opened: MonotonicTime) -> Self {
+    pub(crate) fn new(baud_rate: u32, opened: MonotonicTime) -> Self {
         Self {
             t3_5: inter_frame_delay(baud_rate),
             char_time: character_time(baud_rate),
@@ -81,14 +109,14 @@ impl InterFrameGap {
     }
 
     /// Record that `length` bytes were received at `now`
-    fn after_read(&mut self, length: usize, now: MonotonicTime) {
+    pub(crate) fn after_read(&mut self, length: usize, now: MonotonicTime) {
         if length > 0 {
             self.line_busy_until(now);
         }
     }
 
     /// Record that a write of `length` bytes stopped at `now`, whether it completed or not
-    fn after_write(&mut self, length: usize, now: MonotonicTime) {
+    pub(crate) fn after_write(&mut self, length: usize, now: MonotonicTime) {
         let length = u32::try_from(length).unwrap_or(u32::MAX);
         // a frame takes at most seconds to send, so the sum is always representable
         let end = now
@@ -97,28 +125,8 @@ impl InterFrameGap {
         self.line_busy_until(end);
     }
 
-    /// Account for a write of `length` bytes when the returned guard drops
-    ///
-    /// The guard drops when the write completes, fails or is cancelled. A cancelled write may
-    /// already have handed some or all of its bytes to the driver, so every case is treated as if
-    /// all of them were, which can only lengthen the silence.
-    fn transmission(&mut self, clock: TokioClock, length: usize) -> Transmission<'_> {
-        Transmission {
-            gap: self,
-            clock,
-            length,
-        }
-    }
-
-    /// Wait on `clock` until the line has been quiet for t3.5
-    ///
-    /// It doesn't change the state, so a cancelled wait leaves it as it was.
-    async fn before_write(&self, clock: TokioClock) {
-        clock.sleep_until(self.ready_at()).await;
-    }
-
     /// When the next frame may start
-    fn ready_at(&self) -> MonotonicTime {
+    pub(crate) fn ready_at(&self) -> MonotonicTime {
         // t3.5 is at most a few character times, so the sum is always representable
         self.quiet_from
             .checked_add(self.t3_5)
@@ -129,19 +137,6 @@ impl InterFrameGap {
     /// the echo of a two-wire bus, never shorten it
     fn line_busy_until(&mut self, time: MonotonicTime) {
         self.quiet_from = self.quiet_from.max(time);
-    }
-}
-
-/// Records a write in its [`InterFrameGap`] when dropped, at the time its clock reads then
-struct Transmission<'a> {
-    gap: &'a mut InterFrameGap,
-    clock: TokioClock,
-    length: usize,
-}
-
-impl Drop for Transmission<'_> {
-    fn drop(&mut self) {
-        self.gap.after_write(self.length, self.clock.now());
     }
 }
 
@@ -198,7 +193,7 @@ mod tests {
 
     use super::*;
     use crate::common::test_support::{run_paused, watchdog};
-    use crate::serial::test_util::TIMER_RESOLUTION;
+    use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600, TIMER_RESOLUTION};
 
     #[test]
     fn the_inter_frame_delay_is_3_5_character_times_up_to_19200_baud() {
@@ -221,15 +216,10 @@ mod tests {
         assert_eq!(character_time(0), Duration::from_micros(500));
     }
 
-    /// t3.5 at 9600 baud, in whole nanoseconds
-    const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
-
-    /// One character time at 9600 baud, in whole nanoseconds
-    const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
-
-    /// Assert that a write starting now waits `expected`, to the timer's resolution
+    /// Assert that a write starting now waits `expected`, to the timer's resolution, as a port
+    /// waits for `gap` on `clock`
     async fn assert_write_waits(gap: &InterFrameGap, clock: TokioClock, expected: Duration) {
-        let mut write = tokio_test::task::spawn(gap.before_write(clock));
+        let mut write = tokio_test::task::spawn(clock.sleep_until(gap.ready_at()));
         if let Some(early) = expected.checked_sub(Duration::from_nanos(1)) {
             tokio::time::advance(early).await;
             assert!(write.poll().is_pending(), "the write started early");
@@ -264,17 +254,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_wait_leaves_the_gap_unchanged() {
         watchdog(async {
-            let clock = TokioClock::new();
-            let mut gap = InterFrameGap::new(9600, clock.now());
-            gap.after_read(1, clock.now());
-            let ready_at = gap.ready_at();
-            let mut write = tokio_test::task::spawn(gap.before_write(clock));
+            let (stream, _peer) = tokio::io::duplex(1024);
+            let mut port = SerialPort::new(stream, 9600);
+            port.gap.after_read(1, port.clock.now());
+            let ready_at = port.gap.ready_at();
+            let mut write = tokio_test::task::spawn(port.write(&[0]));
             assert!(write.poll().is_pending());
             tokio::time::advance(Duration::from_millis(1)).await;
             assert!(write.poll().is_pending());
             drop(write);
-            assert_eq!(gap.ready_at(), ready_at);
-            assert_write_waits(&gap, clock, T3_5_AT_9600 - Duration::from_millis(1)).await;
+            assert_eq!(port.gap.ready_at(), ready_at);
+            let expected = T3_5_AT_9600 - Duration::from_millis(1);
+            assert_write_waits(&port.gap, port.clock, expected).await;
         })
         .await
     }
@@ -282,12 +273,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_write_that_stops_early_is_assumed_to_have_queued_all_of_its_bytes_when_it_stopped() {
         watchdog(async {
-            let clock = TokioClock::new();
-            let mut gap = InterFrameGap::new(9600, clock.now());
-            let transmission = gap.transmission(clock, 8);
+            // half of the write fits, and the peer never reads it
+            let (stream, _peer) = tokio::io::duplex(4);
+            let mut port = SerialPort::new(stream, 9600);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let mut write = tokio_test::task::spawn(port.write(&[0; 8]));
+            assert!(write.poll().is_pending());
             tokio::time::advance(Duration::from_millis(5)).await;
-            drop(transmission);
-            assert_write_waits(&gap, clock, CHAR_TIME_AT_9600 * 8 + T3_5_AT_9600).await;
+            drop(write);
+            let expected = CHAR_TIME_AT_9600 * 8 + T3_5_AT_9600;
+            assert_write_waits(&port.gap, port.clock, expected).await;
         })
         .await
     }
@@ -356,13 +351,14 @@ mod tests {
                             let now = Instant::now();
                             let wait = ready_at.saturating_duration_since(now);
                             if ready_at.checked_add(TIMER_RESOLUTION).unwrap() <= now {
-                                let mut write = tokio_test::task::spawn(gap.before_write(clock));
+                                let mut write =
+                                    tokio_test::task::spawn(clock.sleep_until(gap.ready_at()));
                                 assert!(write.poll().is_ready(), "the write waited");
                             }
                             assert_write_waits(&gap, clock, wait).await;
                             waits.push(wait);
                             let start = Instant::now();
-                            drop(gap.transmission(clock, length));
+                            gap.after_write(length, clock.now());
                             let sent = char_time.checked_mul(length.try_into().unwrap()).unwrap();
                             last_byte_end = last_byte_end.max(start.checked_add(sent).unwrap());
                         }
