@@ -24,7 +24,7 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 
 # TLS dependencies
-rx509 = { version = "0.2", optional = true }
+der = { version = "0.8", default-features = false, optional = true }
 sfio-rustls-config = { version = "0.4", default-features = false, optional = true }
 tokio-rustls = { version = "0.26", features = ["tls12"], default-features = false, optional = true }
 
@@ -49,7 +49,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 default = ["tls", "serial"]
 ffi = []
-enable-tls = ["rx509", "tokio-rustls"]
+enable-tls = ["dep:der", "tokio-rustls"]
 tls = ["enable-tls", "sfio-rustls-config/crypto-ring"]
 tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc"]
 serial = ["crc", "tokio-serial"]
