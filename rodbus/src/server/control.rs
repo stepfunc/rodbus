@@ -107,6 +107,11 @@ impl ServerObserver {
         self.stop.is_cancelled()
     }
 
+    /// Wait until the stop is requested
+    pub(crate) async fn stopped(&self) {
+        self.stop.cancelled().await;
+    }
+
     /// Run `operation` to completion, unless the stop is requested first, in which case it's
     /// dropped
     pub(crate) async fn until_stopped<F: Future>(&mut self, operation: F) -> Option<F::Output> {

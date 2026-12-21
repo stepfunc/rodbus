@@ -4,20 +4,27 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
 use der::asn1::{AnyRef, OctetStringRef, Utf8StringRef};
 use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use sfio_rustls_config::ClientNameVerification;
+use tokio::task::{JoinError, JoinSet};
 use tokio_rustls::rustls;
+use tracing::Instrument;
 
 use crate::common::phys::{PhysLayer, Socket};
 use crate::server::session::RequestKind;
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler, TcpServer};
-use crate::tcp::server::TcpServerConnectionHandler;
-use crate::tcp::tls::{handshake, CertificateMode, HandshakeError, MinTlsVersion, TlsError};
+use crate::tcp::server::{Admission, TcpServerConnectionHandler};
+use crate::tcp::tls::{
+    handshake, handshake_timeout, CertificateMode, HandshakeError, MinTlsVersion, TlsError,
+};
 use crate::UnitId;
 
 /// TLS configuration
@@ -77,48 +84,62 @@ impl TlsServerConfig {
         })
     }
 
-    pub(crate) async fn handle_connection<S: Socket>(
+    /// Run the server's side of a TLS handshake on the connection from `peer`, then, for an
+    /// authorizing server, take the client's role, in a future that owns what it needs so that it
+    /// can run in a task of its own
+    ///
+    /// The handshake's timeout runs from this call, not from when the future first runs.
+    pub(crate) fn handle_connection<S: Socket>(
         &self,
         socket: S,
+        peer: SocketAddr,
         auth_handler: Option<Arc<dyn AuthorizationHandler>>,
-    ) -> Result<(PhysLayer, AuthorizationType), Refused> {
-        let connector = tokio_rustls::TlsAcceptor::from(self.inner.clone());
-        // the server runs one handshake at a time, so one that stalls would stop it
-        let stream = handshake(connector.accept(socket))
-            .await
-            .map_err(Refused::Handshake)?;
-
-        let auth_type = match auth_handler {
-            // bare TLS mode without authz
-            None => AuthorizationType::None,
-            // full secure modbus requires the client certificate contain a role
-            Some(handler) => {
-                // get the peer cert data
-                let peer_cert = stream
-                    .get_ref()
-                    .1
-                    .peer_certificates()
-                    .and_then(|x| x.first())
-                    .ok_or(Refused::NoPeerCertificate)?;
-
-                let role = extract_modbus_role(peer_cert)?;
-
-                tracing::info!("client role: {}", role);
-                AuthorizationType::Handler(RoleAuthorizer::new(handler, role))
-            }
-        };
-
-        let layer = S::into_tls_phys(tokio_rustls::TlsStream::from(stream));
-
-        Ok((layer, auth_type))
+    ) -> impl Future<Output = Result<(PhysLayer, AuthorizationType), Refused>> + Send + 'static
+    {
+        let acceptor = tokio_rustls::TlsAcceptor::from(self.inner.clone());
+        let timeout = handshake_timeout();
+        async move {
+            let stream = handshake(timeout, || acceptor.accept(socket))
+                .await
+                .map_err(Refused::Handshake)?;
+            let auth_type = authorization(stream.get_ref().1, peer, auth_handler)?;
+            let layer = S::into_tls_phys(tokio_rustls::TlsStream::from(stream));
+            Ok((layer, auth_type))
+        }
     }
+}
+
+/// How the requests of the session from `peer` over `connection` are authorized: not at all
+/// without an `auth_handler`, and otherwise for the role in the client's certificate, which it
+/// must contain
+fn authorization(
+    connection: &rustls::ServerConnection,
+    peer: SocketAddr,
+    auth_handler: Option<Arc<dyn AuthorizationHandler>>,
+) -> Result<AuthorizationType, Refused> {
+    let Some(handler) = auth_handler else {
+        return Ok(AuthorizationType::None);
+    };
+
+    let peer_cert = connection
+        .peer_certificates()
+        .and_then(|x| x.first())
+        .ok_or(Refused::NoPeerCertificate)?;
+    let role = extract_modbus_role(peer_cert)?;
+
+    tracing::info!("client role of {}: {}", peer, role);
+    Ok(AuthorizationType::Handler(RoleAuthorizer::new(
+        handler, role,
+    )))
 }
 
 impl TcpServer {
     /// Serve "raw" TLS: the client certificate need not contain the Role extension, and any
     /// authenticated client may perform every operation the handlers allow
     ///
-    /// Replaces the TLS configuration and any authorization handler set before.
+    /// The server closes a handshake that takes longer than 5 seconds, and runs at most
+    /// [`max_handshakes`](Self::max_handshakes) at once. Replaces the TLS configuration and any
+    /// authorization handler set before.
     #[must_use]
     pub fn tls(self, config: TlsServerConfig) -> Self {
         self.connect_with(TcpServerConnectionHandler::Tls(config, None))
@@ -127,7 +148,9 @@ impl TcpServer {
     /// Serve "Secure Modbus" TLS: the client certificate must contain the Role extension, and
     /// `handler` authorizes each request for that role
     ///
-    /// Replaces the TLS configuration and any authorization handler set before.
+    /// The server closes a handshake that takes longer than 5 seconds, and runs at most
+    /// [`max_handshakes`](Self::max_handshakes) at once. Replaces the TLS configuration and any
+    /// authorization handler set before.
     #[must_use]
     pub fn tls_with_authorization(
         self,
@@ -137,10 +160,155 @@ impl TcpServer {
         self.connect_with(TcpServerConnectionHandler::Tls(config, Some(handler)))
     }
 
+    /// Set how many TLS handshakes the server runs at once
+    ///
+    /// When the limit is reached, the server closes each new connection that needs a handshake
+    /// until one finishes, and the client retries. Peers that stall their handshakes can hold
+    /// every place, so on an untrusted network give the server a restrictive
+    /// [`filter`](Self::filter). Applies once [`tls`](Self::tls) or
+    /// [`tls_with_authorization`](Self::tls_with_authorization) selects TLS, whichever order
+    /// they're called in.
+    ///
+    /// Note: defaults to 16
+    #[must_use]
+    pub fn max_handshakes(mut self, max: NonZeroUsize) -> Self {
+        self.options.max_handshakes = max;
+        self
+    }
+
     fn connect_with(mut self, connection: TcpServerConnectionHandler) -> Self {
         self.options.connection = connection;
         self
     }
+}
+
+/// How many TLS handshakes a server built without [`TcpServer::max_handshakes`] runs at once
+pub(crate) const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = match NonZeroUsize::new(16) {
+    Some(max) => max,
+    None => NonZeroUsize::MIN,
+};
+
+/// The TLS handshakes a server runs for its new connections, at most a configured number at once
+///
+/// The server keeps accepting while the pool is full, and closes each new connection at once, so
+/// that its client sees the refusal and retries instead of waiting in the listener's backlog.
+/// Dropping the pool aborts its handshakes. Each runs in the span of the code that started it, so
+/// its log names the server.
+pub(crate) struct Handshakes {
+    config: TlsServerConfig,
+    /// what authorizes the requests of each session for its client's role, if the server
+    /// requires one
+    authorizer: Option<Arc<dyn AuthorizationHandler>>,
+    /// each connection's handshake, which returns the session to start, if any
+    tasks: JoinSet<Option<Admission>>,
+    max: NonZeroUsize,
+    /// whether the pool refused a connection since it was last empty, so that a time at capacity
+    /// logs one warning
+    refusing: bool,
+}
+
+impl Handshakes {
+    /// An empty pool of at most `max` handshakes with `config`, whose sessions `authorizer`
+    /// authorizes, if there is one
+    pub(crate) fn new(
+        config: TlsServerConfig,
+        authorizer: Option<Arc<dyn AuthorizationHandler>>,
+        max: NonZeroUsize,
+    ) -> Self {
+        Self {
+            config,
+            authorizer,
+            tasks: JoinSet::new(),
+            max,
+            refusing: false,
+        }
+    }
+
+    /// Start the handshake of the connection from `peer`, or close the connection if the pool is
+    /// full
+    ///
+    /// A handshake that has finished but wasn't joined yet still counts. If the pool is full, one
+    /// such handshake is joined to make room, and the session it produced, if any, is returned to
+    /// be started, as [`Self::completed`]'s.
+    #[must_use = "a handshake joined to make room may have produced a session"]
+    pub(crate) fn accept<S: Socket>(&mut self, socket: S, peer: SocketAddr) -> Option<Admission> {
+        let finished = if self.is_full() {
+            self.tasks.try_join_next()
+        } else {
+            None
+        };
+        if self.is_full() {
+            self.refuse(peer);
+        } else {
+            let handshake = self.handshake(socket, peer);
+            self.tasks.spawn(handshake.in_current_span());
+        }
+        finished.and_then(admitted)
+    }
+
+    /// The session of the next handshake to finish, if it produced one, freeing its place. Never
+    /// completes while no handshake runs. Cancel safe.
+    pub(crate) async fn completed(&mut self) -> Option<Admission> {
+        let Some(result) = self.tasks.join_next().await else {
+            return std::future::pending().await;
+        };
+        if self.tasks.is_empty() {
+            self.refusing = false;
+        }
+        admitted(result)
+    }
+
+    fn is_full(&self) -> bool {
+        self.tasks.len() >= self.max.get()
+    }
+
+    /// The handshake of the connection from `peer`, as a future that owns what it needs and
+    /// returns the session to start, if any
+    fn handshake<S: Socket>(
+        &self,
+        socket: S,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Option<Admission>> + Send + 'static {
+        let handshake = self
+            .config
+            .handle_connection(socket, peer, self.authorizer.clone());
+        async move {
+            match handshake.await {
+                Ok((phys, auth)) => {
+                    tracing::info!("completed TLS handshake with {}", peer);
+                    Some((phys, auth, peer))
+                }
+                Err(err) => {
+                    tracing::warn!("error from {}: {}", peer, err);
+                    None
+                }
+            }
+        }
+    }
+
+    /// Log the connection from `peer`, refused: the first refusal since the pool was last empty
+    /// warns
+    fn refuse(&mut self, peer: SocketAddr) {
+        let max = self.max;
+        if self.refusing {
+            tracing::debug!(
+                "{max} TLS handshakes running (max_handshakes), closing connection from {peer}"
+            );
+        } else {
+            tracing::warn!(
+                "{max} TLS handshakes running (max_handshakes), closing connection from {peer}; \
+                 further connections refused before every handshake finishes are logged at \
+                 debug level"
+            );
+            self.refusing = true;
+        }
+    }
+}
+
+/// The session a finished handshake produced, if any: a refused connection was logged, and a
+/// panic was reported by its task
+fn admitted(result: Result<Option<Admission>, JoinError>) -> Option<Admission> {
+    result.ok().flatten()
 }
 
 /// Authorizes a session's requests for the role in its client's certificate
@@ -581,6 +749,10 @@ mod tests {
         }
     }
 
+    /// The address of the peer in [`admit`]
+    const PEER: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
+
     /// What the server made of a connection
     #[derive(Debug, PartialEq)]
     enum Admitted {
@@ -602,7 +774,7 @@ mod tests {
         let (client_io, server_io) = tokio::io::duplex(crate::tcp::accept::test_util::PIPE);
         let (connected, admitted) = tokio::join!(
             handshake_with(client, client_io),
-            server.handle_connection(server_io, authorizer)
+            server.handle_connection(server_io, PEER, authorizer)
         );
         connected.unwrap();
         match admitted {

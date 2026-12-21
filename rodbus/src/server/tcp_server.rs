@@ -77,8 +77,7 @@ impl TcpServer {
     /// Set the maximum number of concurrent sessions
     ///
     /// When a new connection would exceed it, the oldest session is closed. With TLS, a
-    /// connection becomes a session once its handshake completes; handshakes run one at a time,
-    /// each limited to 5 seconds.
+    /// connection becomes a session once its handshake completes, and its age counts from then.
     ///
     /// Note: defaults to 16
     #[must_use]

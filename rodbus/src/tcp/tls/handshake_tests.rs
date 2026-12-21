@@ -8,7 +8,7 @@
 //! each certificate mode, the server's subject name and the minimum TLS version
 
 use std::future::Future;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
@@ -171,7 +171,8 @@ async fn accept(
     server: &TlsServerConfig,
     io: DuplexStream,
 ) -> Result<(PhysLayer, AuthorizationType), Refused> {
-    server.handle_connection(io, None).await
+    let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+    server.handle_connection(io, peer, None).await
 }
 
 /// Connect a peer client to `io`
