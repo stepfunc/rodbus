@@ -47,7 +47,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{serve, unauthorized};
+use super::harness::{serve, unauthorized};
 use crate::common::bits::div_ceil;
 #[cfg(feature = "enable-tls")]
 use crate::common::function::FunctionCode;
@@ -808,7 +808,7 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     #[cfg(feature = "enable-tls")]
     let mut recorded = None;
     let peer = match auth {
-        Auth::None => serve(|commands| unauthorized(link, handlers, commands)),
+        Auth::None => serve(|control| unauthorized(link, handlers, control)),
         #[cfg(feature = "enable-tls")]
         Auth::Denying(denied) => {
             // only TCP sessions authorize their requests
@@ -817,9 +817,7 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
             recorded = Some(checks);
             let authorizer = crate::tcp::tls::RoleAuthorizer::new(authorizer, ROLE.to_string());
             let auth = AuthorizationType::Handler(authorizer);
-            serve(|commands| {
-                SessionTask::tcp(handlers, auth, commands, crate::DecodeLevel::nothing())
-            })
+            serve(|control| SessionTask::tcp(Arc::new(handlers), auth, control))
         }
     };
 

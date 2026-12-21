@@ -5,91 +5,22 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::collections::BTreeMap;
-
-use tracing::Instrument;
-
-use crate::common::cancellation::ShutdownSignal;
-use crate::common::phys::{PhysLayer, Socket};
-use crate::decode::DecodeLevel;
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
-use crate::server::task::{AuthorizationType, ServerCommand};
-use crate::tcp::accept::{Acceptor, Listen};
-
-use crate::server::{AddressFilter, ServerHandle, SERVER_COMMAND_CHANNEL_CAPACITY};
-use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio_util::sync::DropGuard;
+use tracing::Instrument;
 
-/// event sent back to the server task when a session ends
-struct SessionClose(u128);
-
-/// A running session, which ends when its record is dropped
-struct SessionRecord {
-    commands: tokio::sync::mpsc::Sender<ServerCommand>,
-    task: tokio::task::AbortHandle,
-}
-
-impl Drop for SessionRecord {
-    fn drop(&mut self) {
-        // closing the command channel isn't enough: a session only reads it between requests, and
-        // a session writing to a peer that doesn't read would never get there
-        self.task.abort();
-    }
-}
-
-/// The id of a session that hasn't been added to a [`SessionTracker`] yet, which adding it consumes
-struct SessionId(u128);
-
-impl SessionId {
-    fn get(&self) -> u128 {
-        self.0
-    }
-}
-
-struct SessionTracker {
-    max_sessions: NonZeroUsize,
-    id: u128,
-    sessions: BTreeMap<u128, SessionRecord>,
-}
-
-impl SessionTracker {
-    fn new(max_sessions: usize) -> SessionTracker {
-        let max_sessions = NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
-            tracing::warn!("Max sessions to 0, defaulting to 1");
-            NonZeroUsize::MIN
-        });
-        Self {
-            max_sessions,
-            id: 0,
-            sessions: BTreeMap::new(),
-        }
-    }
-
-    fn next_id(&mut self) -> SessionId {
-        let ret = SessionId(self.id);
-        self.id = self.id.wrapping_add(1);
-        ret
-    }
-
-    fn add(&mut self, id: SessionId, session: SessionRecord) {
-        if self.sessions.len() >= self.max_sessions.get() {
-            // dropping the record ends the session
-            if let Some((oldest, _record)) = self.sessions.pop_first() {
-                tracing::warn!(
-                    "exceeded max connections, closing oldest session: {}",
-                    oldest
-                );
-            }
-        }
-
-        self.sessions.insert(id.0, session);
-    }
-
-    fn remove(&mut self, id: u128) {
-        self.sessions.remove(&id);
-    }
-}
+use crate::common::phys::{PhysLayer, Socket};
+use crate::decode::DecodeLevel;
+use crate::server::control::{pair, ServerObserver};
+use crate::server::handler::{RequestHandler, ServerHandlerMap};
+use crate::server::task::{AuthorizationType, SessionTask};
+use crate::server::{AddressFilter, ServerHandle};
+use crate::tcp::accept::{Acceptor, Listen};
 
 pub(crate) enum TcpServerConnectionHandler {
     Tcp,
@@ -126,8 +57,7 @@ impl TcpServerConnectionHandler {
     }
 }
 
-/// Create a server handle and the task that serves `listener`, which receives the handle's
-/// commands and shutdown request
+/// Create a server handle and the task that serves `listener`, which observes the handle
 pub(crate) fn new_server<T: RequestHandler, L: Listen>(
     max_sessions: usize,
     listener: L,
@@ -136,24 +66,20 @@ pub(crate) fn new_server<T: RequestHandler, L: Listen>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> (ServerHandle, ServerTask<T, L>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(SERVER_COMMAND_CHANNEL_CAPACITY);
-    let (shutdown, signal) = crate::common::cancellation::pair();
+    let (handle, control) = pair(decode);
     let task = ServerTask {
         acceptor: Acceptor::new(listener),
         connection_handler,
         filter,
-        commands: rx,
-        sessions: Sessions::new(max_sessions, handlers, decode, signal),
+        sessions: Sessions::new(max_sessions, handlers, control),
     };
-    (ServerHandle::new(tx, shutdown), task)
+    (handle, task)
 }
 
 pub(crate) struct ServerTask<T: RequestHandler, L = TcpListener> {
     acceptor: Acceptor<L>,
     connection_handler: TcpServerConnectionHandler,
     filter: AddressFilter,
-    /// commands from the handle, which closes when the handle is dropped
-    commands: tokio::sync::mpsc::Receiver<ServerCommand>,
     sessions: Sessions<T>,
 }
 
@@ -162,18 +88,13 @@ where
     T: RequestHandler,
     L: Listen,
 {
-    /// Run until the handle is dropped or shutdown is requested
-    pub(crate) async fn run_until_shutdown(&mut self) {
-        // the sessions' signal, cloned because `run` borrows the whole task
-        let shutdown = self.sessions.shutdown.clone();
-        shutdown.run_until_cancelled(self.run()).await;
-    }
-
-    async fn run(&mut self) {
+    /// Run until the handle is dropped or shutdown is requested. The sessions end with the task.
+    pub(crate) async fn run(&mut self) {
         loop {
             let Some((socket, addr)) = self
                 .sessions
-                .serve(&mut self.commands, self.acceptor.accept())
+                .control
+                .until_stopped(self.acceptor.accept())
                 .await
             else {
                 return;
@@ -208,10 +129,8 @@ where
             // then, it stays one.
             let Some(admitted) = self
                 .sessions
-                .serve(
-                    &mut self.commands,
-                    self.connection_handler.handle(socket, addr),
-                )
+                .control
+                .until_stopped(self.connection_handler.handle(socket, addr))
                 .await
             else {
                 return;
@@ -226,116 +145,96 @@ where
 
 /// The server's sessions, and what a new session starts with
 struct Sessions<T: RequestHandler> {
-    handlers: ServerHandlerMap<T>,
-    tracker: SessionTracker,
-    decode: DecodeLevel,
-    tx: tokio::sync::mpsc::Sender<SessionClose>,
-    rx: tokio::sync::mpsc::Receiver<SessionClose>,
-    /// sessions are spawned, so each gets a clone to observe cancellation directly
-    shutdown: ShutdownSignal,
+    /// shared by every session
+    handlers: Arc<ServerHandlerMap<T>>,
+    /// the handle's stop, and the level a session steps with; each session observes the level
+    /// and a stop of its own under this one
+    control: ServerObserver,
+    max_sessions: NonZeroUsize,
+    next_id: u128,
+    /// the sessions admitted and not yet seen to end, oldest first, which the maximum counts;
+    /// dropping an entry's guard stops its session
+    ///
+    /// Declared before `tasks`, so dropping the sessions stops every session before their tasks
+    /// are aborted.
+    admitted: BTreeMap<u128, DropGuard>,
+    /// every session's task, which returns the session's id; dropping it aborts them
+    tasks: JoinSet<u128>,
 }
 
 impl<T> Sessions<T>
 where
     T: RequestHandler,
 {
-    fn new(
-        max_sessions: usize,
-        handlers: ServerHandlerMap<T>,
-        decode: DecodeLevel,
-        shutdown: ShutdownSignal,
-    ) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
+    fn new(max_sessions: usize, handlers: ServerHandlerMap<T>, control: ServerObserver) -> Self {
+        let max_sessions = NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
+            tracing::warn!("Max sessions to 0, defaulting to 1");
+            NonZeroUsize::MIN
+        });
         Self {
-            handlers,
-            tracker: SessionTracker::new(max_sessions),
-            decode,
-            tx,
-            rx,
-            shutdown,
+            handlers: Arc::new(handlers),
+            control,
+            max_sessions,
+            next_id: 0,
+            admitted: BTreeMap::new(),
+            tasks: JoinSet::new(),
         }
     }
 
-    /// Run `operation` to completion, meanwhile applying commands and forgetting closed sessions
+    /// Start a session over `phys`, ending the oldest if the server is full
     ///
-    /// Returns `None`, dropping the operation, once the handle is dropped
-    async fn serve<F: Future>(
-        &mut self,
-        commands: &mut tokio::sync::mpsc::Receiver<ServerCommand>,
-        operation: F,
-    ) -> Option<F::Output> {
-        let mut operation = std::pin::pin!(operation);
-        loop {
-            tokio::select! {
-                output = &mut operation => return Some(output),
-                command = commands.recv() => match command {
-                    Some(command) => self.apply_command(command),
-                    None => return None, // the handle was dropped
-                },
-                // never None: we keep a sender
-                Some(SessionClose(id)) = self.rx.recv() => self.tracker.remove(id),
-            }
-        }
-    }
-
-    fn apply_command(&mut self, command: ServerCommand) {
-        // first, change it locally so that it is applied to new sessions
-        match command {
-            ServerCommand::ChangeDecoding(level) => {
-                tracing::info!("changed decoding level to {:?}", level);
-                self.decode = level;
-            }
-        }
-
-        for (id, session) in self.tracker.sessions.iter() {
-            // best effort: a session that is blocked, e.g. writing to a peer that doesn't read,
-            // misses the command rather than stopping the server
-            if let Err(err) = session.commands.try_send(command) {
-                tracing::warn!("unable to send a command to session {}: {}", id, err);
-            }
-        }
-    }
-
+    /// The sessions whose end has been seen are forgotten before anyone is evicted, so they don't
+    /// count.
     fn start(&mut self, mut phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr) {
-        let session_id = self.tracker.next_id();
-        let id = session_id.get();
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1);
         tracing::info!(
             "accepted connection from: {} - assigned session id: {}",
             addr,
             id
         );
 
-        let (tx, rx) = tokio::sync::mpsc::channel(SERVER_COMMAND_CHANNEL_CAPACITY);
-        let notify_close = self.tx.clone();
-        let handler_map = self.handlers.clone();
-        let decode_level = self.decode;
-        let shutdown = self.shutdown.clone();
+        self.forget_ended();
+        if self.admitted.len() >= self.max_sessions.get() {
+            // dropping its guard stops the session at its next write or wait
+            if let Some((oldest, _stop)) = self.admitted.pop_first() {
+                tracing::warn!(
+                    "exceeded max connections, closing oldest session: {}",
+                    oldest
+                );
+            }
+        }
 
+        let (stop, control) = self.control.session();
+        let mut task = SessionTask::tcp(self.handlers.clone(), auth, control);
         let session = async move {
-            let mut task =
-                crate::server::task::SessionTask::tcp(handler_map, auth, rx, decode_level);
-            shutdown.run_until_cancelled(task.run(&mut phys)).await;
-
-            // unless the server ended the session, tell it the session is over
-            notify_close.send(SessionClose(id)).await.ok();
-
+            task.run(&mut phys).await;
             tracing::info!("session shutdown");
+            id
         };
-
         let session =
             session.instrument(tracing::info_span!("Session", "id" = ?id, "remote" = ?addr));
+        self.tasks.spawn(session);
+        self.admitted.insert(id, stop);
+    }
 
-        // spawn the session off onto another task
-        let task = tokio::spawn(session).abort_handle();
-        self.tracker
-            .add(session_id, SessionRecord { commands: tx, task });
+    /// Forget every session whose task has ended
+    ///
+    /// An evicted session's id was removed when it was evicted, so its result, when it comes, is
+    /// a no-op.
+    fn forget_ended(&mut self) {
+        while let Some(ended) = self.tasks.try_join_next() {
+            if let Ok(id) = ended {
+                self.admitted.remove(&id);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
     use crate::server::create_tcp_server_task;
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, Peers, RESET, UNKNOWN,
@@ -343,6 +242,7 @@ mod tests {
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
     use crate::UnitId;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -412,29 +312,6 @@ mod tests {
         received
     }
 
-    /// How a test stops a server
-    #[derive(Clone, Copy, Debug)]
-    enum Stop {
-        Shutdown,
-        DropHandle,
-    }
-
-    impl Stop {
-        const ALL: [Self; 2] = [Self::Shutdown, Self::DropHandle];
-
-        /// Stop the server through `handle`; a shutdown returns the handle, so that keeping it
-        /// shows the shutdown alone stopped the server
-        fn apply(self, handle: ServerHandle) -> Option<ServerHandle> {
-            match self {
-                Self::Shutdown => {
-                    handle.shutdown();
-                    Some(handle)
-                }
-                Self::DropHandle => None,
-            }
-        }
-    }
-
     /// A descriptor-limit error, retried after the delay
     #[cfg(unix)]
     const EMFILE: Fault = Fault::Os(24);
@@ -502,17 +379,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn shutdown_or_dropping_the_handle_ends_an_established_session() {
+    async fn shutdown_or_dropping_the_handle_ends_every_session() {
         watchdog(async {
             for stop in Stop::ALL {
                 let (listener, mut peers) = FaultyListener::new(&[]);
-                let (handle, task) = spawn_server_on(listener);
-                let (mut client, _) = peers.connect();
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                let (handle, task) = spawn_server_for(
+                    2,
+                    listener,
+                    TcpServerConnectionHandler::Tcp,
+                    AddressFilter::Any,
+                    handlers(),
+                );
+                let (mut first, _) = peers.connect();
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+                let (mut second, _) = peers.connect();
+                assert_eq!(read_coils(&mut second).await, ILLEGAL_FUNCTION);
 
                 let _handle = stop.apply(handle);
                 task.await.unwrap();
-                assert_eq!(read_to_close(&mut client).await, [], "{stop:?}");
+                assert_eq!(read_to_close(&mut first).await, [], "{stop:?}");
+                assert_eq!(read_to_close(&mut second).await, [], "{stop:?}");
             }
         })
         .await;
@@ -535,9 +421,6 @@ mod tests {
             let (mut bad, _) = peers.connect();
             bad.write_all(&UNKNOWN_PROTOCOL).await.unwrap();
             assert_eq!(read_to_close(&mut bad).await, []);
-            // the close event is queued once the peer sees the close, and a paused clock only
-            // advances once the server has nothing left to do, so the server has applied it
-            tokio::time::sleep(Duration::from_millis(1)).await;
 
             // fills the freed slot rather than displacing the first session
             let (mut next, _) = peers.connect();
@@ -569,29 +452,18 @@ mod tests {
         .await;
     }
 
+    // catches a wait for the stop that a new level ends, which would stop the server, and an
+    // accept whose delay a wakeup restarts
     #[tokio::test(start_paused = true)]
-    async fn commands_and_closed_sessions_during_the_accept_error_delay_keep_its_deadline() {
+    async fn a_new_level_during_the_accept_error_delay_keeps_its_deadline() {
         watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[Fault::None, UNKNOWN]);
-            let (mut client, _) = peers.connect();
+            let (listener, mut peers) = FaultyListener::new(&[UNKNOWN]);
             let (mut handle, _task) = spawn_server_on(listener);
 
-            // the first attempt accepts the client and starts its session; the second fails
-            peers.attempts.recv().await.unwrap();
             let failed_at = peers.attempts.recv().await.unwrap();
-
-            // each wakes the server's select during the delay, dropping the pending accept
+            // wakes the server during the delay
             tokio::time::advance(Duration::from_millis(300)).await;
-            handle
-                .set_decode_level(DecodeLevel::nothing())
-                .await
-                .unwrap();
-            tokio::time::advance(Duration::from_millis(300)).await;
-            // a session sends its close event in the same poll that drops its socket, so once the
-            // client sees the close, that event is queued
-            client.shutdown().await.unwrap();
-            assert_eq!(read_to_close(&mut client).await, []);
-            assert_eq!(failed_at.elapsed(), Duration::from_millis(600));
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
 
             let retried_at = peers.attempts.recv().await.unwrap();
             assert_eq!(retried_at.duration_since(failed_at), ACCEPT_ERROR_DELAY);
@@ -710,13 +582,32 @@ mod tests {
     /// The size of the pipe under a session started by [`start_a_blocked_session`]
     const PIPE: usize = 4;
 
-    fn sessions(max_sessions: usize) -> Sessions<DefaultHandler> {
-        let (_shutdown, signal) = crate::common::cancellation::pair();
-        Sessions::new(max_sessions, handlers(), DecodeLevel::nothing(), signal)
+    /// Up to `max_sessions` sessions, and the handle, which keeps them from stopping
+    fn sessions(max_sessions: usize) -> (ServerHandle, Sessions<DefaultHandler>) {
+        sessions_of(max_sessions, handlers())
     }
 
-    fn duplex_session(sessions: &mut Sessions<DefaultHandler>) -> tokio::io::DuplexStream {
-        let (local, peer) = tokio::io::duplex(PIPE);
+    /// Up to `max_sessions` sessions serving `handlers`, and the handle, which keeps them from
+    /// stopping
+    fn sessions_of<T: RequestHandler>(
+        max_sessions: usize,
+        handlers: ServerHandlerMap<T>,
+    ) -> (ServerHandle, Sessions<T>) {
+        let (handle, control) = pair(DecodeLevel::nothing());
+        (handle, Sessions::new(max_sessions, handlers, control))
+    }
+
+    /// Start a session over a pipe of [`PIPE`] bytes, and return its peer
+    fn duplex_session<T: RequestHandler>(sessions: &mut Sessions<T>) -> tokio::io::DuplexStream {
+        duplex_session_of(sessions, PIPE)
+    }
+
+    /// Start a session over a pipe of `size` bytes, and return its peer
+    fn duplex_session_of<T: RequestHandler>(
+        sessions: &mut Sessions<T>,
+        size: usize,
+    ) -> tokio::io::DuplexStream {
+        let (local, peer) = tokio::io::duplex(size);
         let addr = SocketAddr::from(([127, 0, 0, 1], 502));
         sessions.start(PhysLayer::new_duplex(local), AuthorizationType::None, addr);
         peer
@@ -750,7 +641,7 @@ mod tests {
     #[tokio::test]
     async fn an_evicted_session_ends_while_its_write_is_pending() {
         watchdog(async {
-            let mut sessions = sessions(1);
+            let (_handle, mut sessions) = sessions(1);
             let (mut evicted, first) = start_a_blocked_session(&mut sessions).await;
 
             let mut newer = duplex_session(&mut sessions);
@@ -767,7 +658,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_sessions_ends_a_session_whose_write_is_pending() {
         watchdog(async {
-            let mut sessions = sessions(1);
+            let (_handle, mut sessions) = sessions(1);
             let (mut peer, first) = start_a_blocked_session(&mut sessions).await;
 
             drop(sessions);
@@ -780,31 +671,183 @@ mod tests {
         .await;
     }
 
+    // catches a session whose stop isn't under the server's, which a shutdown then reaches only
+    // once the accept loop ends and drops the sessions
     #[tokio::test(start_paused = true)]
-    async fn commands_dont_wait_for_a_session_whose_write_is_pending() {
+    async fn a_session_started_after_a_shutdown_ends_at_once() {
         watchdog(async {
-            let mut sessions = sessions(1);
-            let (_peer, _) = start_a_blocked_session(&mut sessions).await;
+            let (handle, mut sessions) = sessions(1);
+            handle.shutdown();
 
-            // more commands than a session's queue holds
-            let (tx, mut commands) = tokio::sync::mpsc::channel(32);
-            for _ in 0..20 {
-                tx.try_send(ServerCommand::ChangeDecoding(DecodeLevel::nothing()))
-                    .unwrap();
+            let mut peer = duplex_session(&mut sessions);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut peer)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+        })
+        .await;
+    }
+
+    /// A read of the coil at 7 from `unit`
+    fn read_one_coil(unit: u8) -> Vec<u8> {
+        mbap(1, unit, &[0x01, 0x00, 0x07, 0x00, 0x01])
+    }
+
+    /// The answer to [`read_one_coil`] from a [`HeldReads`]: the coil is on
+    fn coil_on(unit: u8) -> Vec<u8> {
+        mbap(1, unit, &[0x01, 0x01, 0x01])
+    }
+
+    /// Send [`read_one_coil`] to `unit` and check the answer from a [`HeldReads`]
+    async fn expect_coil_on(peer: &mut tokio::io::DuplexStream, unit: u8) {
+        peer.write_all(&read_one_coil(unit)).await.unwrap();
+        let mut answer = vec![0u8; coil_on(unit).len()];
+        peer.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer, coil_on(unit));
+    }
+
+    /// Answers every coil read with the coil on, and holds the first: it tells the [`Hold`] that
+    /// the read started, then waits until the [`Hold`] releases it or is dropped
+    ///
+    /// The wait blocks its worker, so a test that holds a read needs a second one.
+    struct HeldReads {
+        reads: Arc<AtomicUsize>,
+        started: tokio::sync::mpsc::UnboundedSender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    /// The test's end of a [`HeldReads`]
+    struct Hold {
+        reads: Arc<AtomicUsize>,
+        started: tokio::sync::mpsc::UnboundedReceiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+    }
+
+    impl HeldReads {
+        fn new() -> (Self, Hold) {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (started, started_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (release_tx, release) = std::sync::mpsc::channel();
+            let handler = Self {
+                reads: reads.clone(),
+                started,
+                release,
+            };
+            let hold = Hold {
+                reads,
+                started: started_rx,
+                release: release_tx,
+            };
+            (handler, hold)
+        }
+    }
+
+    impl RequestHandler for HeldReads {
+        fn read_coil(&self, _address: u16) -> Result<bool, crate::ExceptionCode> {
+            let first = self.reads.fetch_add(1, Ordering::SeqCst) == 0;
+            // a read nothing holds, because the hold is gone, answers at once
+            if first && self.started.send(()).is_ok() {
+                // an error means the hold is gone
+                let _released = self.release.recv();
             }
+            Ok(true)
+        }
+    }
 
-            let served = tokio::time::timeout(
-                Duration::from_secs(1),
-                sessions.serve(&mut commands, std::future::pending::<()>()),
-            )
-            .await;
+    /// How a test stops a session that is inside a handler
+    #[derive(Clone, Copy, Debug)]
+    enum StopInAHandler {
+        /// a new session evicts it
+        Evict,
+        /// the sessions are dropped, as when the accept loop ends
+        DropTheSessions,
+    }
 
-            // the wait timed out
-            served.unwrap_err();
-            assert_eq!(
-                commands.try_recv().err(),
-                Some(tokio::sync::mpsc::error::TryRecvError::Empty)
-            );
+    /// Stop a session that has several requests buffered while it handles the first, and return
+    /// how many its handler saw and the bytes it answered
+    ///
+    /// The peer closes its side once the requests are written, so a session that isn't stopped
+    /// answers them all and ends at once.
+    async fn stop_in_a_handler(how: StopInAHandler) -> (usize, Vec<u8>) {
+        let (handler, mut hold) = HeldReads::new();
+        let (_handle, mut sessions) =
+            sessions_of(1, ServerHandlerMap::single(UnitId::new(1), handler.wrap()));
+        // the pipe holds every request and every answer
+        let mut peer = duplex_session_of(&mut sessions, 1024);
+        peer.write_all(&read_one_coil(1).repeat(8)).await.unwrap();
+        peer.shutdown().await.unwrap();
+        hold.started.recv().await.unwrap();
+
+        // the newer session's peer stays open and quiet
+        let _newer = match how {
+            StopInAHandler::Evict => Some(duplex_session(&mut sessions)),
+            StopInAHandler::DropTheSessions => {
+                drop(sessions);
+                None
+            }
+        };
+        hold.release.send(()).unwrap();
+
+        let answered = read_to_close(&mut peer).await;
+        (hold.reads.load(Ordering::SeqCst), answered)
+    }
+
+    // catches an eviction that doesn't reach the session's stop, as an abort alone, which a
+    // session mid-poll on another worker sees only once it waits, and a session that observes
+    // the server's stop instead of its own
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_evicted_in_a_handler_handles_and_answers_nothing_more() {
+        let stopped = watchdog(stop_in_a_handler(StopInAHandler::Evict)).await;
+        assert_eq!(stopped, (1, Vec::new()));
+    }
+
+    // catches sessions that only the abort of the dropped tasks ends, as when the map holds a
+    // bare token, which dropping doesn't cancel
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_whose_sessions_are_dropped_in_a_handler_handles_and_answers_nothing_more() {
+        let stopped = watchdog(stop_in_a_handler(StopInAHandler::DropTheSessions)).await;
+        assert_eq!(stopped, (1, Vec::new()));
+    }
+
+    /// Forget the sessions whose end has been seen, until no more than `live` are left
+    ///
+    /// A session's peer sees it end before its task does, so this waits for the tasks.
+    async fn forget_all_but(sessions: &mut Sessions<HeldReads>, live: usize) {
+        sessions.forget_ended();
+        while sessions.admitted.len() > live {
+            tokio::task::yield_now().await;
+            sessions.forget_ended();
+        }
+    }
+
+    // catches admission that counts the sessions' tasks instead of the sessions admitted: an
+    // evicted session that is still in a handler keeps its task, which would then count against
+    // the newest sessions and evict one of them
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_evicted_session_still_in_a_handler_doesnt_count_against_the_maximum() {
+        watchdog(async {
+            let (held, mut hold) = HeldReads::new();
+            // nothing holds unit 2's reads
+            let (free, _) = HeldReads::new();
+            let mut handlers = ServerHandlerMap::single(UnitId::new(1), held.wrap());
+            handlers.add(UnitId::new(2), free.wrap());
+            let (_handle, mut sessions) = sessions_of(2, handlers);
+
+            let mut evicted = duplex_session(&mut sessions);
+            evicted.write_all(&read_one_coil(1)).await.unwrap();
+            hold.started.recv().await.unwrap();
+            let mut closed = duplex_session(&mut sessions);
+            expect_coil_on(&mut closed, 2).await;
+            let mut older = duplex_session(&mut sessions);
+            expect_coil_on(&mut older, 2).await;
+
+            closed.shutdown().await.unwrap();
+            assert_eq!(read_to_close(&mut closed).await, []);
+            forget_all_but(&mut sessions, 1).await;
+
+            let mut newer = duplex_session(&mut sessions);
+            expect_coil_on(&mut older, 2).await;
+            expect_coil_on(&mut newer, 2).await;
+            hold.release.send(()).unwrap();
         })
         .await;
     }
@@ -829,55 +872,38 @@ mod tests {
         use proptest::prelude::*;
         use proptest::sample::Index;
         use tokio::io::DuplexStream;
-        use tokio::sync::mpsc::error::TryRecvError;
 
         use super::*;
         use crate::common::test_support::run_paused;
 
-        /// Something that happens to a server's sessions, where `E` is what only one property
-        /// does
+        /// Something that happens to a server's sessions
         #[derive(Clone, Debug)]
-        pub(super) enum Op<E> {
+        pub(super) enum Op {
             /// A new session starts
             Open,
             /// The live session at this position, oldest first, closes
             Close(Index),
-            /// What only this property does
-            Also(E),
         }
 
-        /// In [`check_tracker`]: a close arrives for the ended session at this position
-        #[derive(Clone, Debug)]
-        struct StaleClose(Index);
-
-        /// In [`check_sessions`]: the oldest session closes and a new one starts before the
-        /// server takes the close, so a full server evicts the closed session and its close
-        /// arrives afterwards
-        #[derive(Clone, Copy, Debug)]
-        pub(super) struct OpenBeforeClose;
-
-        fn ops<E: Clone + std::fmt::Debug>(
-            also: impl Strategy<Value = E>,
-        ) -> impl Strategy<Value = Vec<Op<E>>> {
+        fn ops() -> impl Strategy<Value = Vec<Op>> {
             let op = prop_oneof![
                 2 => Just(Op::Open),
                 1 => any::<Index>().prop_map(Op::Close),
-                1 => also.prop_map(Op::Also),
             ];
             prop::collection::vec(op, 0..=32)
         }
 
-        /// The sessions a server should have, each represented by what observes it
-        struct Model<S> {
+        /// The sessions a server should have, each represented by its peer
+        struct Model {
             /// zero is treated as one
             max: usize,
             /// oldest first
-            live: VecDeque<S>,
+            live: VecDeque<DuplexStream>,
             /// evicted or closed
-            ended: Vec<S>,
+            ended: Vec<DuplexStream>,
         }
 
-        impl<S> Model<S> {
+        impl Model {
             fn new(max_sessions: usize) -> Self {
                 Self {
                     max: max_sessions.max(1),
@@ -887,7 +913,7 @@ mod tests {
             }
 
             /// Admit a session, evicting the oldest if the server is full
-            fn open(&mut self, session: S) {
+            fn open(&mut self, session: DuplexStream) {
                 if self.live.len() >= self.max {
                     self.ended.extend(self.live.pop_front());
                 }
@@ -895,152 +921,18 @@ mod tests {
             }
 
             /// End the live session at `index`, if there is one, and return it
-            fn close(&mut self, index: &Index) -> Option<&mut S> {
+            fn close(&mut self, index: &Index) -> Option<&mut DuplexStream> {
                 if self.live.is_empty() {
                     return None;
                 }
-                self.end(index.index(self.live.len()))
-            }
-
-            /// End the live session at `position`, if there is one, and return it
-            fn end(&mut self, position: usize) -> Option<&mut S> {
-                let session = self.live.remove(position)?;
+                let session = self.live.remove(index.index(self.live.len()))?;
                 self.ended.push(session);
                 self.ended.last_mut()
             }
-
-            /// A session that already ended, if there is one
-            fn ended(&self, index: &Index) -> Option<&S> {
-                if self.ended.is_empty() {
-                    return None;
-                }
-                Some(index.get(&self.ended))
-            }
-        }
-
-        /// The other ends of a record in a [`SessionTracker`]
-        struct Tracked {
-            id: u128,
-            /// disconnected once the tracker drops the record, which holds the only sender
-            commands: tokio::sync::mpsc::Receiver<ServerCommand>,
-            /// a task that only ends when it is aborted; taken once it has ended
-            task: Option<tokio::task::JoinHandle<()>>,
-        }
-
-        impl Tracked {
-            fn start(tracker: &mut SessionTracker) -> Self {
-                let session_id = tracker.next_id();
-                let id = session_id.get();
-                let (tx, commands) = tokio::sync::mpsc::channel(1);
-                let task = tokio::spawn(std::future::pending());
-                tracker.add(
-                    session_id,
-                    SessionRecord {
-                        commands: tx,
-                        task: task.abort_handle(),
-                    },
-                );
-                Self {
-                    id,
-                    commands,
-                    task: Some(task),
-                }
-            }
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_decoding_change_reaches_new_sessions_and_each_session_with_room_for_it() {
-            use crate::decode::{AppDecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
-
-            fn level(command: ServerCommand) -> DecodeLevel {
-                match command {
-                    ServerCommand::ChangeDecoding(level) => level,
-                }
-            }
-
-            watchdog(async {
-                let first = DecodeLevel::new(
-                    AppDecodeLevel::DataValues,
-                    FrameDecodeLevel::Nothing,
-                    PhysDecodeLevel::Nothing,
-                );
-                let second = DecodeLevel::new(
-                    AppDecodeLevel::Nothing,
-                    FrameDecodeLevel::Payload,
-                    PhysDecodeLevel::Data,
-                );
-                let mut sessions = sessions(2);
-                let mut full = Tracked::start(&mut sessions.tracker);
-                sessions.apply_command(ServerCommand::ChangeDecoding(first));
-                let mut ready = Tracked::start(&mut sessions.tracker);
-                // `full` hasn't read `first`, so its queue has no room for `second`
-                sessions.apply_command(ServerCommand::ChangeDecoding(second));
-
-                assert_eq!(sessions.decode, second);
-                assert_eq!(ready.commands.try_recv().map(level), Ok(second));
-                assert_eq!(full.commands.try_recv().map(level), Ok(first));
-                assert_eq!(
-                    full.commands.try_recv().map(level),
-                    Err(TryRecvError::Empty)
-                );
-            })
-            .await;
-        }
-
-        /// The tracker holds the records of the live sessions, and has aborted the others
-        async fn expect_tracked(model: &mut Model<Tracked>) {
-            for session in &mut model.live {
-                assert_eq!(
-                    session.commands.try_recv().err(),
-                    Some(TryRecvError::Empty),
-                    "session {}",
-                    session.id
-                );
-            }
-            for session in &mut model.ended {
-                assert_eq!(
-                    session.commands.try_recv().err(),
-                    Some(TryRecvError::Disconnected),
-                    "session {}",
-                    session.id
-                );
-                if let Some(task) = session.task.take() {
-                    // the paused clock only moves to the timeout once nothing else can run
-                    let ended = tokio::time::timeout(TEST_TIMEOUT, task).await;
-                    assert!(ended.unwrap().unwrap_err().is_cancelled());
-                }
-            }
-        }
-
-        /// Apply `ops` to a [`SessionTracker`] and to the model, and compare them after each
-        async fn check_tracker(max_sessions: usize, ops: &[Op<StaleClose>]) {
-            let mut tracker = SessionTracker::new(max_sessions);
-            let mut model = Model::new(max_sessions);
-            for op in ops {
-                match op {
-                    Op::Open => model.open(Tracked::start(&mut tracker)),
-                    Op::Close(index) => {
-                        if let Some(session) = model.close(index) {
-                            tracker.remove(session.id);
-                        }
-                    }
-                    Op::Also(StaleClose(index)) => {
-                        if let Some(session) = model.ended(index) {
-                            tracker.remove(session.id);
-                        }
-                    }
-                }
-                expect_tracked(&mut model).await;
-            }
-
-            // dropping the tracker ends every session
-            drop(tracker);
-            model.ended.extend(std::mem::take(&mut model.live));
-            expect_tracked(&mut model).await;
         }
 
         /// A live session's peer is answered, an ended session's peer reads the close
-        async fn expect_served(model: &mut Model<DuplexStream>) {
+        async fn expect_served(model: &mut Model) {
             for peer in &mut model.live {
                 assert_eq!(read_coils(peer).await, ILLEGAL_FUNCTION);
             }
@@ -1054,41 +946,21 @@ mod tests {
         /// Close a session from its peer, and return once the session has ended
         async fn close(peer: &mut DuplexStream) {
             peer.shutdown().await.unwrap();
-            // a session sends its close event before it drops its socket
+            // a session's task ends in the poll that drops its socket
             assert_eq!(read_to_close(peer).await, []);
         }
 
-        /// Let `sessions` take the close events that are queued
-        async fn drain(
-            sessions: &mut Sessions<DefaultHandler>,
-            commands: &mut tokio::sync::mpsc::Receiver<ServerCommand>,
-        ) {
-            sessions
-                .serve(commands, tokio::time::sleep(Duration::from_millis(1)))
-                .await
-                .unwrap();
-        }
-
         /// Apply `ops` to [`Sessions`] over pipes and to the model, and compare them after each
-        pub(super) async fn check_sessions(max_sessions: usize, ops: &[Op<OpenBeforeClose>]) {
-            let mut sessions = sessions(max_sessions);
+        pub(super) async fn check_sessions(max_sessions: usize, ops: &[Op]) {
+            let (_handle, mut sessions) = sessions(max_sessions);
             let mut model = Model::new(max_sessions);
-            let (_tx, mut commands) = tokio::sync::mpsc::channel(1);
             for op in ops {
                 match op {
                     Op::Open => model.open(duplex_session(&mut sessions)),
                     Op::Close(index) => {
                         if let Some(peer) = model.close(index) {
                             close(peer).await;
-                            drain(&mut sessions, &mut commands).await;
                         }
-                    }
-                    Op::Also(OpenBeforeClose) => {
-                        if let Some(oldest) = model.end(0) {
-                            close(oldest).await;
-                        }
-                        model.open(duplex_session(&mut sessions));
-                        drain(&mut sessions, &mut commands).await;
                     }
                 }
                 expect_served(&mut model).await;
@@ -1101,24 +973,12 @@ mod tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(256))]
-
-            #[test]
-            fn the_tracker_holds_the_newest_sessions_until_they_close(
-                max_sessions in 0usize..=4,
-                ops in ops(any::<Index>().prop_map(StaleClose)),
-            ) {
-                run_paused(check_tracker(max_sessions, &ops));
-            }
-        }
-
-        proptest! {
             #![proptest_config(ProptestConfig::with_cases(64))]
 
             #[test]
             fn the_newest_sessions_are_served_until_they_close(
                 max_sessions in 0usize..=4,
-                ops in ops(Just(OpenBeforeClose)),
+                ops in ops(),
             ) {
                 run_paused(check_sessions(max_sessions, &ops));
             }
@@ -1336,12 +1196,21 @@ mod tests {
             .await;
         }
 
+        // catches a handshake that a new level ends, or whose timer it restarts
         #[tokio::test(start_paused = true)]
         async fn a_stalled_handshake_ends_after_the_timeout_and_the_next_connection_is_served() {
             watchdog(async {
                 let mut server = spawn_tls_server();
                 // a peer that never sends its ClientHello
                 let (mut stalled, accepted_at) = server.connect().await;
+
+                // a new level halfway through
+                tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT / 2).await;
+                server
+                    .handle
+                    .set_decode_level(decode_every_layer())
+                    .await
+                    .unwrap();
 
                 // the handshake's timer is the only one, so the clock moves straight to it
                 assert_eq!(read_to_close(&mut stalled).await, []);
@@ -1433,12 +1302,13 @@ mod tests {
                     let mut server = spawn_tls_server();
                     let (mut stalled, accepted_at) = server.connect().await;
 
-                    // a command during the handshake is applied without ending it
+                    // a new level during the handshake doesn't end it
                     server
                         .handle
-                        .set_decode_level(DecodeLevel::nothing())
+                        .set_decode_level(decode_every_layer())
                         .await
                         .unwrap();
+                    tokio::task::yield_now().await;
                     assert!(!server.task.is_finished(), "{stop:?}");
 
                     let _handle = stop.apply(server.handle);

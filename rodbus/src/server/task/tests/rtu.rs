@@ -6,14 +6,24 @@
 
 //! Server sessions over RTU framing
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
 use tokio::time::Instant;
 
-use super::*;
+use super::harness::*;
+use crate::common::frame::ReadError;
+use crate::common::phys::PhysLayer;
+use crate::common::test_support::{decode_every_layer, Stop};
+use crate::decode::DecodeLevel;
+use crate::error::Shutdown;
 use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
+use crate::server::control::pair;
+use crate::server::handler::{RequestHandler, ServerHandlerMap};
+use crate::server::task::{SessionEnd, SessionTask};
+use crate::server::ServerHandle;
+use crate::UnitId;
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
 /// wrote nothing after the replies already read
@@ -24,26 +34,21 @@ async fn assert_nothing_more_was_sent(mut peer: tokio::io::DuplexStream) {
     assert_eq!(rest, []);
 }
 
-/// An RTU session serving [`Values`] as unit 1, and the sender of its commands, which the
-/// server's handle holds
-fn rtu_values_session() -> (
-    tokio::sync::mpsc::Sender<ServerCommand>,
-    SessionTask<Values>,
-) {
-    let (commands, rx) = tokio::sync::mpsc::channel(1);
+/// An RTU session serving [`Values`] as unit 1, and the server's handle
+fn rtu_values_session() -> (ServerHandle, SessionTask<Values>) {
+    let (handle, control) = pair(DecodeLevel::nothing());
     let session = SessionTask::rtu(
-        ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+        Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
         crate::serial::SerialSettings::default().baud_rate,
-        rx,
-        DecodeLevel::nothing(),
+        control,
     );
-    (commands, session)
+    (handle, session)
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
     crate::common::test_support::watchdog(async {
-        let (_commands, mut session) = rtu_values_session();
+        let (_handle, mut session) = rtu_values_session();
         let (first, mut first_peer) = tokio::io::duplex(64);
         let (second_tx, second_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
@@ -98,7 +103,7 @@ async fn answers_after(peer: &mut tokio::io::DuplexStream, garbage: &[u8]) {
 #[tokio::test(start_paused = true)]
 async fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
     crate::common::test_support::watchdog(async {
-        let (_commands, mut session) = rtu_values_session();
+        let (_handle, mut session) = rtu_values_session();
         let (local, mut peer) = tokio::io::duplex(64);
         let task =
             tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
@@ -122,7 +127,7 @@ async fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
 #[tokio::test(start_paused = true)]
 async fn an_rtu_session_drops_a_partial_request_once_the_line_is_silent() {
     crate::common::test_support::watchdog(async {
-        let (_commands, mut session) = rtu_values_session();
+        let (_handle, mut session) = rtu_values_session();
         let (local, mut peer) = tokio::io::duplex(64);
         let task =
             tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
@@ -142,18 +147,22 @@ async fn an_rtu_session_drops_a_partial_request_once_the_line_is_silent() {
     .await;
 }
 
+// catches a wait for a request that doesn't watch the stop, which only a dropped handle, by
+// closing the watch, would end
 #[tokio::test(start_paused = true)]
-async fn an_rtu_session_ends_when_the_handle_is_dropped() {
+async fn a_stop_ends_an_rtu_session_waiting_for_a_request() {
     crate::common::test_support::watchdog(async {
-        let (commands, mut session) = rtu_values_session();
-        // the port stays open and quiet
-        let (local, _peer) = tokio::io::duplex(64);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-        // let the session wait for a request first
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        drop(commands);
-        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
+        for stop in Stop::ALL {
+            let (handle, mut session) = rtu_values_session();
+            // the port stays open and quiet
+            let (local, _peer) = tokio::io::duplex(64);
+            let task =
+                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+            // let the session wait for a request first
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _handle = stop.apply(handle);
+            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+        }
     })
     .await;
 }
@@ -161,44 +170,54 @@ async fn an_rtu_session_ends_when_the_handle_is_dropped() {
 /// How long the retry sleeps below last unless something ends them
 const RETRY_DELAY: Duration = Duration::from_secs(3600);
 
-/// When the retry sleeps below get a command or lose the handle
+/// When the retry sleeps below get a new level or lose the handle
 const DURING_THE_SLEEP: Duration = Duration::from_secs(60);
 
+// catches a sleep that a new level ends, like a stop
 #[tokio::test(start_paused = true)]
-async fn a_retry_sleep_applies_commands_and_lasts_its_duration() {
+async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
     crate::common::test_support::watchdog(async {
-        let (commands, mut session) = rtu_values_session();
-        let level = DecodeLevel::nothing().application(crate::AppDecodeLevel::DataValues);
+        let (mut handle, mut session) = rtu_values_session();
         let start = tokio::time::Instant::now();
-        // the task returns the sender, so the handle outlives the sleep
+        // the task returns the handle, so it outlives the sleep
         let handle = tokio::spawn(async move {
             tokio::time::sleep(DURING_THE_SLEEP).await;
-            commands
-                .send(ServerCommand::ChangeDecoding(level))
-                .await
-                .unwrap();
-            commands
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
+            handle
         });
         assert_eq!(session.sleep_for(RETRY_DELAY).await, Ok(()));
         // the paused clock may round the timer up to the next millisecond
         assert_eq!(start.elapsed().as_secs(), RETRY_DELAY.as_secs());
-        assert_eq!(session.decode, level);
         drop(handle.await.unwrap());
     })
     .await;
 }
 
+// catches a sleep that doesn't watch the stop, which only a dropped handle would end
 #[tokio::test(start_paused = true)]
-async fn a_retry_sleep_ends_when_the_handle_is_dropped() {
+async fn a_stop_ends_a_retry_sleep() {
     crate::common::test_support::watchdog(async {
-        let (commands, mut session) = rtu_values_session();
-        let start = tokio::time::Instant::now();
-        tokio::spawn(async move {
-            tokio::time::sleep(DURING_THE_SLEEP).await;
-            drop(commands);
-        });
-        assert_eq!(session.sleep_for(RETRY_DELAY).await, Err(Shutdown));
-        assert_eq!(start.elapsed().as_secs(), DURING_THE_SLEEP.as_secs());
+        for stop in Stop::ALL {
+            let (handle, mut session) = rtu_values_session();
+            let start = tokio::time::Instant::now();
+            // the task returns what the stop leaves of the handle, so a shutdown's handle
+            // outlives the sleep
+            let kept = tokio::spawn(async move {
+                tokio::time::sleep(DURING_THE_SLEEP).await;
+                stop.apply(handle)
+            });
+            assert_eq!(
+                session.sleep_for(RETRY_DELAY).await,
+                Err(Shutdown),
+                "{stop:?}"
+            );
+            assert_eq!(
+                start.elapsed().as_secs(),
+                DURING_THE_SLEEP.as_secs(),
+                "{stop:?}"
+            );
+            drop(kept.await.unwrap());
+        }
     })
     .await;
 }
@@ -216,16 +235,15 @@ const CHAR_TIME: Duration = Duration::from_nanos(9_166_666);
 /// An RTU session serving [`Values`] as unit 1 over a pipe of 64 bytes each way, timed as a
 /// serial line at [`BAUD_RATE`], running in the background; returns the peer
 fn timed_rtu_session() -> tokio::io::DuplexStream {
-    let (commands, rx) = tokio::sync::mpsc::channel(1);
+    let (handle, control) = pair(DecodeLevel::nothing());
     let mut session = SessionTask::rtu(
-        ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
+        Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
         BAUD_RATE,
-        rx,
-        DecodeLevel::nothing(),
+        control,
     );
     let (local, peer) = tokio::io::duplex(64);
     tokio::spawn(async move {
-        let _commands = commands;
+        let _handle = handle;
         session
             .run(&mut PhysLayer::new_serial_duplex(local, BAUD_RATE))
             .await
@@ -297,67 +315,74 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
     .await;
 }
 
-// catches a wait that reads before it looks at the handle's queue, where a command still queued
-// hid the dropped handle while the core ran everything the read brought
+// catches a wait that reads before it looks at the stop, where a new level the handle set
+// before the stop hid it while the core ran everything the read brought, and a wait that
+// doesn't watch the stop
 #[tokio::test(start_paused = true)]
-async fn a_dropped_handle_ends_an_rtu_session_before_input_read_after_it() {
+async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
     crate::common::test_support::watchdog(async {
-        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (commands, rx) = tokio::sync::mpsc::channel(1);
-        let mut session = SessionTask::rtu(
-            ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap()),
-            crate::serial::SerialSettings::default().baud_rate,
-            rx,
-            DecodeLevel::nothing(),
-        );
-        let (local, mut peer) = tokio::io::duplex(1024);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-        // let the session wait for a request first
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        for stop in Stop::ALL {
+            let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (mut handle, control) = pair(DecodeLevel::nothing());
+            let mut session = SessionTask::rtu(
+                Arc::new(ServerHandlerMap::single(
+                    UnitId::new(1),
+                    CountsWrites(writes.clone()).wrap(),
+                )),
+                crate::serial::SerialSettings::default().baud_rate,
+                control,
+            );
+            let (local, mut peer) = tokio::io::duplex(1024);
+            let task =
+                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+            // let the session wait for a request first
+            tokio::time::sleep(Duration::from_secs(1)).await;
 
-        // before the session runs again: a command queued, the handle dropped, and eight
-        // broadcast writes to read
-        commands
-            .send(ServerCommand::ChangeDecoding(DecodeLevel::nothing()))
-            .await
-            .unwrap();
-        drop(commands);
-        let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
-        peer.write_all(&broadcast.repeat(8)).await.unwrap();
+            // before the session runs again: a new level set, the stop, and eight broadcast
+            // writes to read
+            handle.set_decode_level(decode_every_layer()).await.unwrap();
+            let _handle = stop.apply(handle);
+            let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
+            peer.write_all(&broadcast.repeat(8)).await.unwrap();
 
-        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
-        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_eq!(
+                writes.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{stop:?}"
+            );
+        }
     })
     .await;
 }
 
-// catches a wait for a reply's gap that doesn't watch the handle, which would end the session
+// catches a wait for a reply's gap that doesn't watch the stop, which would end the session
 // only once the gap ends
 #[tokio::test(start_paused = true)]
-async fn a_dropped_handle_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() {
+async fn a_stop_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() {
     crate::common::test_support::watchdog(async {
-        // t3.5 at 300 baud is about 128 ms
-        let (commands, rx) = tokio::sync::mpsc::channel(1);
-        let mut session = SessionTask::rtu(
-            ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
-            300,
-            rx,
-            DecodeLevel::nothing(),
-        );
-        let (local, mut peer) = tokio::io::duplex(64);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-        peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        let dropped = Instant::now();
+        for stop in Stop::ALL {
+            // t3.5 at 300 baud is about 128 ms
+            let (handle, control) = pair(DecodeLevel::nothing());
+            let mut session = SessionTask::rtu(
+                Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
+                300,
+                control,
+            );
+            let (local, mut peer) = tokio::io::duplex(64);
+            let task =
+                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+            peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let stopped = Instant::now();
 
-        drop(commands);
-        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
-        assert_eq!(dropped.elapsed(), Duration::ZERO);
-        let mut written = Vec::new();
-        peer.read_to_end(&mut written).await.unwrap();
-        assert_eq!(written, []);
+            let _handle = stop.apply(handle);
+            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_eq!(stopped.elapsed(), Duration::ZERO, "{stop:?}");
+            let mut written = Vec::new();
+            peer.read_to_end(&mut written).await.unwrap();
+            assert_eq!(written, [], "{stop:?}");
+        }
     })
     .await;
 }
