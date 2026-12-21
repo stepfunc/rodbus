@@ -125,6 +125,18 @@ pub(crate) mod test_util {
     /// One character time at 9600 baud, in whole nanoseconds
     pub(crate) const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
 
+    /// t3.5 at 1200 baud, in whole nanoseconds
+    pub(crate) const T3_5_AT_1200: Duration = Duration::from_nanos(32_083_331);
+
+    /// Check that `elapsed` is `expected`, to the timer's resolution
+    pub(crate) fn assert_waited(elapsed: Duration, expected: Duration) {
+        assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
+        assert!(
+            elapsed <= expected.checked_add(TIMER_RESOLUTION).unwrap(),
+            "{elapsed:?} > {expected:?} + {TIMER_RESOLUTION:?}"
+        );
+    }
+
     /// A path that can't be opened, so every attempt to open the port fails
     pub(crate) const UNOPENABLE: &str = "/dev/rodbus-does-not-exist";
 

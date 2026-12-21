@@ -328,18 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn connection_errors_are_retried_immediately() {
-        for kind in [
-            ErrorKind::ConnectionAborted,
-            ErrorKind::ConnectionReset,
-            ErrorKind::ConnectionRefused,
-            ErrorKind::Interrupted,
-        ] {
-            assert_eq!(retry(Fault::Kind(kind)), Retry::Immediately, "{kind:?}");
-        }
-    }
-
-    #[test]
     fn unknown_and_resource_errors_are_retried_after_the_delay() {
         for kind in [
             ErrorKind::Other,

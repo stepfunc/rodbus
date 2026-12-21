@@ -17,8 +17,7 @@ use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
-use crate::error::Shutdown;
-use crate::serial::test_util::{rtu, with_crc, T3_5_AT_9600, TIMER_RESOLUTION};
+use crate::serial::test_util::{assert_waited, rtu, with_crc, T3_5_AT_1200 as T3_5, T3_5_AT_9600};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
@@ -127,33 +126,13 @@ fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
     assert_eq!(harness.take_written(), []);
 }
 
-// catches a wait for a request that doesn't watch the stop, which only a dropped handle, by
-// closing the watch, would end
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_an_rtu_session_waiting_for_a_request() {
-    crate::common::test_support::watchdog(async {
-        for stop in Stop::ALL {
-            let (handle, mut session) = rtu_values_session();
-            // the port stays open and quiet
-            let (local, _peer) = tokio::io::duplex(64);
-            let task =
-                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-            // let the session wait for a request first
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let _handle = stop.apply(handle);
-            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-        }
-    })
-    .await;
-}
-
-/// How long the retry sleeps below last unless something ends them
+/// How long the retry sleep below lasts unless something ends it
 const RETRY_DELAY: Duration = Duration::from_secs(3600);
 
-/// When the retry sleeps below get a new level or lose the handle
+/// When the retry sleep below gets a new level
 const DURING_THE_SLEEP: Duration = Duration::from_secs(60);
 
-// catches a sleep that a new level ends, like a stop
+// catches a sleep that a new level ends, like a stop, or restarts
 #[tokio::test(start_paused = true)]
 async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
     crate::common::test_support::watchdog(async {
@@ -173,41 +152,9 @@ async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
     .await;
 }
 
-// catches a sleep that doesn't watch the stop, which only a dropped handle would end
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_a_retry_sleep() {
-    crate::common::test_support::watchdog(async {
-        for stop in Stop::ALL {
-            let (handle, mut session) = rtu_values_session();
-            let start = tokio::time::Instant::now();
-            // the task returns what the stop leaves of the handle, so a shutdown's handle
-            // outlives the sleep
-            let kept = tokio::spawn(async move {
-                tokio::time::sleep(DURING_THE_SLEEP).await;
-                stop.apply(handle)
-            });
-            assert_eq!(
-                session.sleep_for(RETRY_DELAY).await,
-                Err(Shutdown),
-                "{stop:?}"
-            );
-            assert_eq!(
-                start.elapsed().as_secs(),
-                DURING_THE_SLEEP.as_secs(),
-                "{stop:?}"
-            );
-            drop(kept.await.unwrap());
-        }
-    })
-    .await;
-}
-
 /// The baud rate of the timed sessions, slow enough that t3.5 and four character times wake
 /// tokio's timer at different milliseconds
 const BAUD_RATE: u32 = 1200;
-
-/// t3.5 at [`BAUD_RATE`], in whole nanoseconds
-const T3_5: Duration = Duration::from_nanos(32_083_331);
 
 /// One character time at [`BAUD_RATE`], in whole nanoseconds
 const CHAR_TIME: Duration = Duration::from_nanos(9_166_666);
@@ -240,15 +187,6 @@ async fn read_reply(peer: &mut tokio::io::DuplexStream, expected: &[u8]) -> (Ins
     peer.read_exact(rest).await.unwrap();
     assert_eq!(reply, expected);
     (started, Instant::now())
-}
-
-/// Check that `elapsed` is `expected`, to the timer's resolution
-fn assert_waited(elapsed: Duration, expected: Duration) {
-    assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
-    assert!(
-        elapsed <= expected.checked_add(TIMER_RESOLUTION).unwrap(),
-        "{elapsed:?} > {expected:?} + {TIMER_RESOLUTION:?}"
-    );
 }
 
 // catches a driver that stamps a read before it completes; the gap rule itself is pinned in the

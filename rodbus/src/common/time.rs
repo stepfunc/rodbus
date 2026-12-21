@@ -71,3 +71,21 @@ impl TokioClock {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // catches a wait that sleeps until a deadline already reached, which tokio rounds up to its
+    // next millisecond
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_until_now_returns_at_once() {
+        let clock = TokioClock::new();
+        // off the timer's millisecond grid, where a sleep would end at the next tick
+        tokio::time::advance(Duration::from_micros(500)).await;
+        let now = tokio::time::Instant::now();
+
+        clock.wait(Some(clock.now())).await;
+        assert_eq!(tokio::time::Instant::now(), now);
+    }
+}

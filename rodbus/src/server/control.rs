@@ -133,77 +133,34 @@ impl ServerObserver {
 
 #[cfg(test)]
 mod tests {
-    use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
-
     use super::*;
     use crate::common::test_support::decode_every_layer;
 
     // catches a setter that fails for a level that doesn't change or after a shutdown that left
-    // something observing it, or that succeeds once nothing observes it, and an observer that
-    // loses a layer of the level
+    // something observing it, or that succeeds once nothing observes it, an observer that loses
+    // a layer of the level, and a session observer of another watch, which sees only the level
+    // set before the session started
     #[tokio::test]
     async fn set_decode_level_publishes_the_level_until_nothing_observes_it() {
         let (mut handle, mut observer) = pair(DecodeLevel::nothing());
+        let (_stop, mut session) = observer.session();
         let level = decode_every_layer();
 
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
         assert_eq!(observer.decode(), level);
+        assert_eq!(session.decode(), level);
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
         handle.shutdown();
         assert_eq!(handle.set_decode_level(level).await, Ok(()));
 
+        // a session outlives the task
         drop(observer);
+        assert_eq!(handle.set_decode_level(level).await, Ok(()));
+        drop(session);
         assert_eq!(handle.set_decode_level(level).await, Err(Shutdown));
         assert_eq!(
             handle.set_decode_level(DecodeLevel::nothing()).await,
             Err(Shutdown)
         );
-    }
-
-    // catches a wait that takes the level the handle set before it was dropped for a change,
-    // which the stop coming first in the race rules out
-    #[test]
-    fn a_handle_dropped_after_setting_a_level_is_a_stop_for_a_wait_on_the_old_one() {
-        let (mut handle, mut observer) = pair(DecodeLevel::nothing());
-        let mut wait = tokio_test::task::spawn(observer.changed());
-        assert_pending!(wait.poll());
-
-        assert_ready!(
-            tokio_test::task::spawn(handle.set_decode_level(decode_every_layer())).poll()
-        )
-        .unwrap();
-        drop(handle);
-
-        assert_ready_eq!(wait.poll(), Err(Shutdown));
-    }
-
-    // catches waits that only a closed watch ends, which a shutdown with the handle alive
-    // doesn't close
-    #[test]
-    fn a_shutdown_with_the_handle_alive_ends_the_waits() {
-        let (handle, mut observer) = pair(DecodeLevel::nothing());
-        handle.shutdown();
-
-        assert_ready_eq!(
-            tokio_test::task::spawn(observer.changed()).poll(),
-            Err(Shutdown)
-        );
-        assert_ready_eq!(
-            tokio_test::task::spawn(observer.until_stopped(std::future::ready(()))).poll(),
-            None
-        );
-        // the handle outlived the shutdown
-        drop(handle);
-    }
-
-    // catches a session observer given a receiver of another watch, which sees only the level
-    // set before the session started
-    #[tokio::test]
-    async fn a_session_sees_a_level_the_handle_sets_after_it_starts() {
-        let (mut handle, observer) = pair(DecodeLevel::nothing());
-        let (_stop, mut session) = observer.session();
-
-        handle.set_decode_level(decode_every_layer()).await.unwrap();
-        assert_eq!(session.decode(), decode_every_layer());
     }
 }

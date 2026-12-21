@@ -252,9 +252,13 @@ mod tests {
         authority_server, handshake_with, operator, without_a_role, ROLE,
     };
 
+    // catches a role that is trimmed or cut at a comma
     #[test]
     fn a_single_role_is_used_whole() {
-        assert_eq!(single_role(["operator"].into_iter()), Ok("operator"));
+        assert_eq!(
+            single_role([" operator, admin "].into_iter()),
+            Ok(" operator, admin ")
+        );
     }
 
     #[test]
