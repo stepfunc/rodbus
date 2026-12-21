@@ -785,6 +785,26 @@ mod tests {
         }
     }
 
+    // catches a timeout made when the handshake first runs: a server that runs it in a task can
+    // poll it late, and the time until then would extend the peer's hold on its place
+    #[tokio::test(start_paused = true)]
+    async fn the_handshake_timeout_runs_from_when_the_handshake_is_made() {
+        watchdog(async {
+            // a peer that never sends its ClientHello
+            let (_client_io, server_io) = tokio::io::duplex(crate::tcp::accept::test_util::PIPE);
+            let start = tokio::time::Instant::now();
+            let handshake = authority_server().handle_connection(server_io, PEER, None);
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let result = handshake.await;
+            assert!(matches!(
+                result,
+                Err(Refused::Handshake(HandshakeError::Timeout))
+            ));
+            assert_eq!(start.elapsed(), crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT);
+        })
+        .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn only_an_authorizing_server_takes_the_client_role_and_requires_one() {
         watchdog(async {

@@ -331,6 +331,16 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
+    // catches a race that looks at the timeout first, which would throw away a handshake that is
+    // complete when it expires
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_complete_when_its_timeout_expires_succeeds() {
+        let timeout = handshake_timeout();
+        tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT).await;
+        let result = handshake(timeout, || async { std::io::Result::Ok(()) }).await;
+        assert_eq!(result.ok(), Some(()));
+    }
+
     #[test]
     fn minimum_v1_2_allows_both_versions() {
         assert_eq!(
