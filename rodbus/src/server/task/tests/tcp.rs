@@ -14,7 +14,7 @@ use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 use super::harness::*;
 use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, mbap, watchdog, Link, Stop};
+use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
 use crate::common::time::TokioClock;
 use crate::decode::DecodeLevel;
 use crate::error::FrameParseError;
@@ -45,7 +45,7 @@ impl QuietSession {
     fn new(control: ServerObserver) -> Self {
         let (local, peer) = tokio::io::duplex(64);
         Self {
-            session: unauthorized(Link::Tcp, ServerHandlerMap::new(), control),
+            session: unauthorized(ServerHandlerMap::new(), control),
             io: PhysLayer::new_duplex(local),
             core: Server::tcp(),
             _peer: peer,
@@ -100,7 +100,7 @@ async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_r
         let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let handlers =
             ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap());
-        let (mut peer, task) = run_session(|control| unauthorized(Link::Tcp, handlers, control));
+        let (mut peer, task) = run_session(|control| unauthorized(handlers, control));
         // two writes of the register at 0x10, then the peer is gone before any reply
         let write = [0x06, 0x00, 0x10, 0x00, 0x01];
         peer.write_all(&[mbap(1, 1, &write), mbap(2, 1, &write)].concat())
@@ -124,7 +124,7 @@ async fn session_writing_a_reply(
     control: ServerObserver,
 ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>) {
     let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
-    let mut session = unauthorized(Link::Tcp, handlers, control);
+    let mut session = unauthorized(handlers, control);
     // the reply's 11 bytes don't fit
     let (local, mut peer) = tokio::io::duplex(8);
     let task = tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
@@ -197,7 +197,7 @@ async fn a_new_level_leaves_a_reply_being_written_whole() {
 async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_session_ends() {
     watchdog(async {
         let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
-        let (mut peer, task) = run_session(|control| unauthorized(Link::Tcp, handlers, control));
+        let (mut peer, task) = run_session(|control| unauthorized(handlers, control));
 
         // protocol id 1 isn't Modbus
         let bad_header = [0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x01];
@@ -251,8 +251,8 @@ async fn a_request_is_authorized_before_its_handler_is_locked() {
             "operator".to_string(),
         ));
         let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
-        let mut peer =
-            serve(|control| SessionTask::tcp(std::sync::Arc::new(handlers), auth, control));
+        let (mut peer, _) =
+            run_session(|control| SessionTask::tcp(std::sync::Arc::new(handlers), auth, control));
 
         peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
             .await

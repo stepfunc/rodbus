@@ -23,11 +23,12 @@
 //! - the handler's exception once it fails, a read stopping at the first address it fails at;
 //! - otherwise the values read or the write's echo.
 //!
-//! The session handles the requests in order, so everything it writes until the requests end is
-//! compared with the model's replies in one piece. Over TCP the requests are written back to back.
-//! Over RTU each is written once the session has gone quiet, as a master on a half-duplex line
-//! does: a request read behind others would wait out their replies' time on the line and the
-//! silence would drop it while still partial. The core's own tests cover requests read together.
+//! Each case runs the session's core on a synchronous harness, with the units a session serves,
+//! and the core handles the requests in order, so everything it writes is compared with the
+//! model's replies in one piece. Over TCP the requests arrive together. Over RTU each arrives once
+//! the line has gone quiet after the reply before it, as on a half-duplex line: a request read
+//! behind others would wait out their replies' time on the line and the silence would drop it
+//! while still partial. The core's own tests cover requests read together.
 //!
 //! Fixed cases send chosen requests through the same check, and also state literally the bytes
 //! the session writes, the calls its handlers get and the kinds of the requests, so the
@@ -45,19 +46,17 @@ use std::sync::{Arc, Mutex};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::harness::{serve, unauthorized};
 use crate::common::bits::div_ceil;
 #[cfg(feature = "enable-tls")]
 use crate::common::function::FunctionCode;
-use crate::common::test_support::{frame, run_paused, Link};
+use crate::common::test_support::{frame, Link};
 use crate::exception::ExceptionCode;
 #[cfg(feature = "enable-tls")]
 use crate::server::handler::test_util::{Check, Recorder, Target};
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
-#[cfg(feature = "enable-tls")]
-use crate::server::task::{AuthorizationType, SessionTask};
+use crate::server::session::{Harness, Server};
+use crate::server::task::{AuthorizationType, SessionUnits};
 use crate::server::{WriteCoils, WriteRegisters};
 use crate::types::strategies::{packed_bits, packed_registers};
 #[cfg(feature = "enable-tls")]
@@ -788,13 +787,13 @@ fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
     (model.seen, kinds)
 }
 
-/// How long an RTU case waits after each request, on the paused clock: longer than any reply and
-/// its gap take on the line at any baud rate (the largest is under 10 s at 300 baud)
+/// How long an RTU case waits after each request: longer than any reply and its gap take on the
+/// line at any baud rate (the largest is under 10 s at 300 baud)
 #[cfg(feature = "serial")]
 const RTU_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs a session of `case`, and returns what it did
-async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
+fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     let mut handlers = ServerHandlerMap::new();
     let calls = Calls::default();
     for unit in &case.served {
@@ -807,8 +806,8 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     }
     #[cfg(feature = "enable-tls")]
     let mut recorded = None;
-    let peer = match auth {
-        Auth::None => serve(|control| unauthorized(link, handlers, control)),
+    let units = match auth {
+        Auth::None => SessionUnits::new(Arc::new(handlers), AuthorizationType::None),
         #[cfg(feature = "enable-tls")]
         Auth::Denying(denied) => {
             // only TCP sessions authorize their requests
@@ -816,42 +815,35 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
             let (authorizer, checks) = Recorder::denying(denied);
             recorded = Some(checks);
             let authorizer = crate::tcp::tls::RoleAuthorizer::new(authorizer, ROLE.to_string());
-            let auth = AuthorizationType::Handler(authorizer);
-            serve(|control| SessionTask::tcp(Arc::new(handlers), auth, control))
+            SessionUnits::new(Arc::new(handlers), AuthorizationType::Handler(authorizer))
         }
     };
+    let server = match link {
+        Link::Tcp => Server::tcp(),
+        #[cfg(feature = "serial")]
+        Link::Rtu => Server::rtu(crate::serial::SerialSettings::default().baud_rate),
+    };
+    let mut harness = Harness::new(server, units);
 
-    // write every request, then end the session, while reading all it writes until it ends
     let requests: Vec<Vec<u8>> = case
         .requests
         .iter()
         .map(|request| frame(link, request.tx_id, request.unit, &request.pdu))
         .collect();
-    let (mut from_session, mut to_session) = tokio::io::split(peer);
-    let mut replies = vec![];
-    let (written, read) = tokio::join!(
-        async {
-            match link {
-                Link::Tcp => to_session.write_all(&requests.concat()).await?,
-                #[cfg(feature = "serial")]
-                Link::Rtu => {
-                    for request in &requests {
-                        to_session.write_all(request).await?;
-                        tokio::time::sleep(RTU_PAUSE).await;
-                    }
-                }
+    match link {
+        Link::Tcp => harness.send(&requests.concat()),
+        #[cfg(feature = "serial")]
+        Link::Rtu => {
+            for request in &requests {
+                harness.send(request);
+                harness.advance(RTU_PAUSE);
             }
-            to_session.shutdown().await
-        },
-        from_session.read_to_end(&mut replies)
-    );
-    written.unwrap();
-    read.unwrap();
+        }
+    }
 
-    // the session ended, so its handlers are done
     let calls = std::mem::take(&mut *calls.lock().unwrap());
     Seen {
-        replies,
+        replies: harness.take_written(),
         calls,
         #[cfg(feature = "enable-tls")]
         checks: recorded
@@ -860,16 +852,15 @@ async fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     }
 }
 
-/// Runs a session of `case` on its own runtime, checks it against the model, and returns what it
-/// did and the kinds of its requests
+/// Runs a session of `case`, checks it against the model, and returns what it did
+/// and the kinds of its requests
 fn check(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
     let (expected, kinds) = predict(link, auth, case);
     assert!(
         kinds.last().is_some_and(|probe| probe.is_answered()),
         "the probe is answered"
     );
-    // on the paused clock an RTU request's bytes arrive together, so its silence can't end it
-    assert_eq!(run_paused(execute_case(link, auth, case)), expected);
+    assert_eq!(execute_case(link, auth, case), expected);
     (expected, kinds)
 }
 

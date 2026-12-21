@@ -18,10 +18,12 @@ use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
 use crate::error::Shutdown;
-use crate::serial::test_util::{rtu, with_crc, TIMER_RESOLUTION};
+use crate::serial::test_util::{rtu, with_crc, T3_5_AT_9600, TIMER_RESOLUTION};
+use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
-use crate::server::task::{SessionEnd, SessionTask};
+use crate::server::session::{Harness, Server};
+use crate::server::task::{AuthorizationType, SessionEnd, SessionTask, SessionUnits};
 use crate::server::ServerHandle;
 use crate::UnitId;
 
@@ -39,7 +41,7 @@ fn rtu_values_session() -> (ServerHandle, SessionTask<Values>) {
     let (handle, control) = pair(DecodeLevel::nothing());
     let session = SessionTask::rtu(
         Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
-        crate::serial::SerialSettings::default().baud_rate,
+        SerialSettings::default().baud_rate,
         control,
     );
     (handle, session)
@@ -90,61 +92,39 @@ async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
     .await;
 }
 
-/// Write `garbage`, then a read of the register at 0x10, and check the session answers it
-async fn answers_after(peer: &mut tokio::io::DuplexStream, garbage: &[u8]) {
-    let request = with_crc(&[0x01, 0x03, 0x00, 0x10, 0x00, 0x01]);
-    peer.write_all(garbage).await.unwrap();
-    peer.write_all(&request).await.unwrap();
-    let mut response = [0u8; 7];
-    peer.read_exact(&mut response).await.unwrap();
-    assert_eq!(response.to_vec(), with_crc(&[0x01, 0x03, 0x02, 0x00, 0x10]));
+/// The core of an RTU session serving [`Values`] as unit 1, on the harness
+fn rtu_values_core() -> Harness<SessionUnits<Values>> {
+    let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
+    Harness::new(
+        Server::rtu(SerialSettings::default().baud_rate),
+        SessionUnits::new(Arc::new(handlers), AuthorizationType::None),
+    )
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
-    crate::common::test_support::watchdog(async {
-        let (_handle, mut session) = rtu_values_session();
-        let (local, mut peer) = tokio::io::duplex(64);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
+/// Long enough for the line to go silent and a reply to be written after it
+const QUIET: Duration = Duration::from_secs(1);
 
-        // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
-        // code, the last because the read of coils it would start with the request's unit id as
-        // its function code fails its CRC
-        answers_after(&mut peer, &[0xA5, 0xA5, 0xA5]).await;
-        // the session is still running
-        answers_after(&mut peer, &[0xA5]).await;
+#[test]
+fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
+    let mut harness = rtu_values_core();
+    let request = rtu(1, &READ_REGISTER_0X10);
+    let reply = rtu(1, &REGISTER_0X10);
+    // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
+    // code, the last because the read of coils it would start with the request's unit id as its
+    // function code fails its CRC
+    harness.send(&[&[0xA5, 0xA5, 0xA5][..], &request].concat());
+    harness.advance(T3_5_AT_9600);
+    assert_eq!(harness.take_written(), reply);
 
-        assert_nothing_more_was_sent(peer).await;
-        assert_eq!(
-            task.await.unwrap(),
-            SessionEnd::Read(ReadError::Io(std::io::ErrorKind::UnexpectedEof))
-        );
-    })
-    .await;
-}
+    // the session is still running and reads what is sent as soon as the reply is written: two
+    // requests behind another such byte, each answered once the line has been quiet after the
+    // reply before it
+    harness.send(&[&[0xA5][..], &request, &request].concat());
+    harness.advance(QUIET);
+    assert_eq!(harness.take_written(), [reply.clone(), reply].concat());
 
-#[tokio::test(start_paused = true)]
-async fn an_rtu_session_drops_a_partial_request_once_the_line_is_silent() {
-    crate::common::test_support::watchdog(async {
-        let (_handle, mut session) = rtu_values_session();
-        let (local, mut peer) = tokio::io::duplex(64);
-        let task =
-            tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-
-        // a write of registers that announces a 246-byte body, which never arrives
-        let partial = [0x01, 0x10, 0x00, 0x10, 0x00, 0x7B, 0xF6];
-        peer.write_all(&partial).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        answers_after(&mut peer, &[]).await;
-
-        assert_nothing_more_was_sent(peer).await;
-        assert_eq!(
-            task.await.unwrap(),
-            SessionEnd::Read(ReadError::Io(std::io::ErrorKind::UnexpectedEof))
-        );
-    })
-    .await;
+    harness.advance(QUIET);
+    assert_eq!(harness.take_written(), []);
 }
 
 // catches a wait for a request that doesn't watch the stop, which only a dropped handle, by
@@ -271,6 +251,8 @@ fn assert_waited(elapsed: Duration, expected: Duration) {
     );
 }
 
+// catches a driver that stamps a read before it completes; the gap rule itself is pinned in the
+// core's tests
 #[tokio::test(start_paused = true)]
 async fn an_rtu_reply_starts_once_the_line_has_been_quiet_for_t3_5_after_the_request() {
     crate::common::test_support::watchdog(async {
@@ -286,6 +268,8 @@ async fn an_rtu_reply_starts_once_the_line_has_been_quiet_for_t3_5_after_the_req
     .await;
 }
 
+// catches a driver that stamps a reply before its write completes; the gap rule itself is pinned
+// in the core's tests
 #[tokio::test(start_paused = true)]
 async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
     crate::common::test_support::watchdog(async {
@@ -329,7 +313,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
                     UnitId::new(1),
                     CountsWrites(writes.clone()).wrap(),
                 )),
-                crate::serial::SerialSettings::default().baud_rate,
+                SerialSettings::default().baud_rate,
                 control,
             );
             let (local, mut peer) = tokio::io::duplex(1024);
