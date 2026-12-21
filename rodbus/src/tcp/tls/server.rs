@@ -4,10 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use sfio_rustls_config::ClientNameVerification;
 use std::path::Path;
 use std::sync::Arc;
 
+use der::asn1::{AnyRef, OctetStringRef, Utf8StringRef};
+use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
+use sfio_rustls_config::ClientNameVerification;
 use tokio_rustls::rustls;
 
 use crate::common::phys::{PhysLayer, Socket};
@@ -98,9 +100,7 @@ impl TlsServerConfig {
                     .and_then(|x| x.first())
                     .ok_or(Refused::NoPeerCertificate)?;
 
-                let parsed =
-                    rx509::x509::Certificate::parse(peer_cert).map_err(Refused::Certificate)?;
-                let role = extract_modbus_role(&parsed)?;
+                let role = extract_modbus_role(peer_cert)?;
 
                 tracing::info!("client role: {}", role);
                 AuthorizationType::Handler(RoleAuthorizer::new(handler, role))
@@ -172,8 +172,8 @@ pub(crate) enum Refused {
     Handshake(HandshakeError),
     /// The client presented no certificate to take its role from
     NoPeerCertificate,
-    /// The client's certificate, or its extensions, couldn't be parsed
-    Certificate(rx509::der::ASNError),
+    /// The client's certificate, or its role, couldn't be parsed
+    Certificate(der::Error),
     /// The client's certificate doesn't give one usable role
     Role(RoleError),
 }
@@ -189,22 +189,73 @@ impl std::fmt::Display for Refused {
     }
 }
 
-fn extract_modbus_role(cert: &rx509::x509::Certificate) -> Result<String, Refused> {
-    let Some(extensions) = cert.tbs_certificate.value.extensions.as_ref() else {
-        return Err(Refused::Role(RoleError::Missing));
-    };
-
-    let extensions = extensions.parse().map_err(Refused::Certificate)?;
-
-    // Extract the ModbusRole extensions
-    let roles = extensions.into_iter().filter_map(|ext| match ext.content {
-        rx509::x509::ext::SpecificExtension::ModbusRole(role) => Some(role.role),
-        _ => None,
-    });
-
-    single_role(roles)
+/// The one Modbus role in the certificate `cert`, given as DER
+fn extract_modbus_role(cert: &[u8]) -> Result<String, Refused> {
+    let roles = modbus_roles(cert).map_err(Refused::Certificate)?;
+    single_role(roles.into_iter())
         .map(str::to_string)
         .map_err(Refused::Role)
+}
+
+/// The content octets of the Modbus role extension's OID, 1.3.6.1.4.1.50316.802.1 (Modbus/TCP
+/// Security R-21)
+const ROLE_OID: [u8; 11] = [
+    0x2b, 0x06, 0x01, 0x04, 0x01, 0x83, 0x89, 0x0c, 0x86, 0x22, 0x01,
+];
+
+/// The tag of a TBSCertificate's extensions field, `[3] EXPLICIT`
+const EXTENSIONS: Tag = Tag::ContextSpecific {
+    constructed: true,
+    number: TagNumber(3),
+};
+
+/// The value of each Modbus role extension in the certificate `cert`
+///
+/// TLS verification has accepted the certificate, taking its serial number, names, key and
+/// algorithm parameters as opaque bytes and passing over the extensions it doesn't know. Decoding
+/// any of those here could refuse a certificate it accepted, so this reads only the tags and
+/// lengths that lead to the extensions, and decodes nothing but a role extension's value. It
+/// doesn't validate the certificate.
+fn modbus_roles(cert: &[u8]) -> der::Result<Vec<&str>> {
+    AnyRef::from_der(cert)?.sequence(|cert| {
+        let roles = cert.sequence(tbs_roles)?;
+        cert.tlv_bytes()?; // signatureAlgorithm
+        cert.tlv_bytes()?; // signatureValue
+        Ok(roles)
+    })
+}
+
+/// The Modbus roles in the fields of a TBSCertificate
+fn tbs_roles<'a>(tbs: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
+    let mut roles = Vec::new();
+    while !tbs.is_finished() {
+        let field = AnyRef::decode(tbs)?;
+        if field.tag() == EXTENSIONS {
+            AnyRef::from_der(field.value())?.sequence(|list| {
+                while !list.is_finished() {
+                    roles.extend(list.sequence(extension_role)?);
+                }
+                Ok::<_, der::Error>(())
+            })?;
+        }
+    }
+    Ok(roles)
+}
+
+/// The role in the fields of one Extension, if it is a Modbus role extension
+fn extension_role<'a>(extension: &mut SliceReader<'a>) -> der::Result<Option<&'a str>> {
+    let id = AnyRef::decode(extension)?;
+    // the critical flag, which TLS verification has acted on
+    if Tag::peek(extension)? == Tag::Boolean {
+        extension.tlv_bytes()?;
+    }
+    let value = extension.decode::<&OctetStringRef>()?;
+    if id.tag() != Tag::ObjectIdentifier || id.value() != ROLE_OID {
+        return Ok(None);
+    }
+    // the value is one UTF8String (Modbus/TCP Security R-22)
+    let role = value.decode_into::<Utf8StringRef<'a>>()?;
+    Ok(Some(role.as_str()))
 }
 
 /// Why a certificate's Modbus roles don't give one usable role
@@ -232,7 +283,7 @@ impl std::fmt::Display for RoleError {
 ///
 /// The whole string is the role (Modbus/TCP Security R-65). A NUL would cut it short wherever the
 /// role is handed on as a C string, so such a role is refused.
-fn single_role<'a>(mut roles: impl Iterator<Item = &'a str>) -> Result<&'a str, RoleError> {
+fn single_role<'a, I: Iterator<Item = &'a str>>(mut roles: I) -> Result<&'a str, RoleError> {
     let role = roles.next().ok_or(RoleError::Missing)?;
     if roles.next().is_some() {
         return Err(RoleError::Multiple);
@@ -277,6 +328,229 @@ mod tests {
             single_role(["operator", "admin"].into_iter()),
             Err(RoleError::Multiple)
         );
+    }
+
+    /// A DER value with the tag `tag`
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match u8::try_from(content.len()) {
+            Ok(len) if len < 0x80 => out.push(len),
+            Ok(len) => out.extend([0x81, len]),
+            Err(_) => {
+                out.push(0x82);
+                out.extend(u16::try_from(content.len()).unwrap().to_be_bytes());
+            }
+        }
+        out.extend(content);
+        out
+    }
+
+    fn sequence(parts: &[&[u8]]) -> Vec<u8> {
+        tlv(0x30, &parts.concat())
+    }
+
+    fn oid(content: &[u8]) -> Vec<u8> {
+        tlv(0x06, content)
+    }
+
+    fn utf8(text: &str) -> Vec<u8> {
+        tlv(0x0c, text.as_bytes())
+    }
+
+    /// A Name with the one attribute `value`, a common name
+    fn name(value: &[u8]) -> Vec<u8> {
+        let common_name = oid(&[0x55, 0x04, 0x03]);
+        sequence(&[&tlv(0x31, &sequence(&[&common_name, value]))])
+    }
+
+    /// The parts of a certificate that the tests vary, each already encoded
+    struct Certificate {
+        serial: Vec<u8>,
+        subject: Vec<u8>,
+        /// `None` leaves the extensions field out
+        extensions: Option<Vec<Vec<u8>>>,
+    }
+
+    impl Certificate {
+        fn with_extensions(extensions: &[Vec<u8>]) -> Self {
+            Self {
+                serial: tlv(0x02, &[0x01]),
+                subject: name(&utf8("client")),
+                extensions: Some(extensions.to_vec()),
+            }
+        }
+
+        /// The certificate in DER, with an Ed25519 key and a signature of the right length that
+        /// nothing checks
+        fn der(&self) -> Vec<u8> {
+            let version = tlv(0xa0, &tlv(0x02, &[0x02]));
+            let ed25519 = sequence(&[&oid(&[0x2b, 0x65, 0x70])]);
+            let time = tlv(0x17, b"250101000000Z");
+            let key = sequence(&[&ed25519, &tlv(0x03, &[0; 33])]);
+            let extensions = self.extensions.as_ref().map_or(Vec::new(), |extensions| {
+                tlv(0xa3, &tlv(0x30, &extensions.concat()))
+            });
+            let tbs = sequence(&[
+                &version,
+                &self.serial,
+                &ed25519,
+                &name(&utf8("authority")),
+                &sequence(&[&time, &time]),
+                &self.subject,
+                &key,
+                &extensions,
+            ]);
+            sequence(&[&tbs, &ed25519, &tlv(0x03, &[0; 65])])
+        }
+    }
+
+    /// An Extension with the OID content `id`, the encoded `critical` field, which may be
+    /// absent, and the contents `value`
+    fn extension(id: &[u8], critical: &[u8], value: &[u8]) -> Vec<u8> {
+        sequence(&[&oid(id), critical, &tlv(0x04, value)])
+    }
+
+    /// A Modbus role extension with the contents `value`
+    fn role_extension(value: &[u8]) -> Vec<u8> {
+        extension(&ROLE_OID, &[], value)
+    }
+
+    /// A subjectAltName extension with the one GeneralName `general_name`
+    fn subject_alt_name(general_name: &[u8]) -> Vec<u8> {
+        extension(&[0x55, 0x1d, 0x11], &[], &sequence(&[general_name]))
+    }
+
+    /// The roles the walk finds in a certificate with `extensions`
+    fn roles_with(extensions: &[Vec<u8>]) -> der::Result<Vec<String>> {
+        roles_of(&Certificate::with_extensions(extensions))
+    }
+
+    fn roles_of(certificate: &Certificate) -> der::Result<Vec<String>> {
+        let der = certificate.der();
+        let roles = modbus_roles(&der)?;
+        Ok(roles.into_iter().map(str::to_string).collect())
+    }
+
+    fn one_role(role: &str) -> der::Result<Vec<String>> {
+        Ok(vec![role.to_string()])
+    }
+
+    // catches decoding extensions the role doesn't need: these two forms of name made the
+    // lookup refuse the certificate
+    #[test]
+    fn the_role_is_read_beside_a_subject_alt_name_of_any_form() {
+        // otherName, a user principal name
+        let upn = oid(&[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x14, 0x02, 0x03]);
+        let other_name = tlv(0xa0, &[upn, tlv(0xa0, &utf8("user@example.com"))].concat());
+        let before_the_role = [
+            subject_alt_name(&other_name),
+            role_extension(&utf8("operator")),
+        ];
+        assert_eq!(roles_with(&before_the_role), one_role("operator"));
+
+        let directory_name = tlv(0xa4, &name(&utf8("directory")));
+        let after_the_role = [
+            role_extension(&utf8("engineer")),
+            subject_alt_name(&directory_name),
+        ];
+        assert_eq!(roles_with(&after_the_role), one_role("engineer"));
+    }
+
+    // catches decoding the serial number, a name or another extension's OID or contents as a
+    // typed value: no typed decoder takes any of these
+    #[test]
+    fn the_role_is_read_whatever_the_other_fields_hold() {
+        let role = role_extension(&utf8("operator"));
+
+        let mut empty_serial = Certificate::with_extensions(std::slice::from_ref(&role));
+        empty_serial.serial = tlv(0x02, &[]);
+        assert_eq!(roles_of(&empty_serial), one_role("operator"));
+
+        let mut universal_string = Certificate::with_extensions(std::slice::from_ref(&role));
+        universal_string.subject = name(&tlv(0x1c, &[0, 0, 0, 0x61]));
+        assert_eq!(roles_of(&universal_string), one_role("operator"));
+
+        // an OID of 40 octets whose first arc is beyond any integer type, with contents that
+        // aren't DER
+        let mut long_oid = [0x81; 40];
+        long_oid[39] = 0x01;
+        let unknown = extension(&long_oid, &[], &[0xff]);
+        assert_eq!(roles_with(&[unknown, role]), one_role("operator"));
+    }
+
+    // catches a walk that expects the value right after the OID
+    #[test]
+    fn the_role_is_read_past_an_encoded_critical_flag() {
+        let not_critical = extension(&ROLE_OID, &[0x01, 0x01, 0x00], &utf8("operator"));
+        assert_eq!(roles_with(&[not_critical]), one_role("operator"));
+    }
+
+    // catches a role taken from any extension holding a string, from an OID that only starts
+    // like the role's, or from a search for the role's bytes anywhere in the certificate
+    #[test]
+    fn only_a_role_extension_in_the_extensions_list_gives_a_role() {
+        let (last, prefix) = ROLE_OID.split_last().unwrap();
+        let sibling = [prefix, &[last.wrapping_add(1)]].concat();
+        let nested = role_extension(&utf8("admin"));
+        assert_eq!(
+            roles_with(&[
+                extension(&sibling, &[], &utf8("admin")),
+                extension(prefix, &[], &utf8("admin")),
+                extension(&sibling, &[], &nested),
+            ]),
+            Ok(vec![])
+        );
+    }
+
+    // catches a walk that stops at the first role or reports equal roles once, either of which
+    // would accept a certificate with two role extensions
+    #[test]
+    fn every_role_extension_is_reported() {
+        let role = role_extension(&utf8("operator"));
+        let dns_name = tlv(0x82, b"client.example.com");
+        assert_eq!(
+            roles_with(&[role.clone(), subject_alt_name(&dns_name), role]),
+            Ok(vec!["operator".to_string(), "operator".to_string()])
+        );
+    }
+
+    // catches a missing or empty extensions field taken as a malformed certificate, which
+    // would report the wrong reason for a certificate without a role
+    #[test]
+    fn a_certificate_without_extensions_has_no_roles() {
+        let mut certificate = Certificate::with_extensions(&[]);
+        assert_eq!(roles_of(&certificate), Ok(vec![]));
+        certificate.extensions = None;
+        assert_eq!(roles_of(&certificate), Ok(vec![]));
+    }
+
+    // catches a role taken from a value that isn't exactly one UTF8String
+    #[test]
+    fn a_role_value_that_isnt_one_utf8_string_is_refused() {
+        let printable_string = tlv(0x13, b"operator");
+        roles_with(&[role_extension(&printable_string)]).unwrap_err();
+        let invalid_utf8 = tlv(0x0c, &[0xff]);
+        roles_with(&[role_extension(&invalid_utf8)]).unwrap_err();
+        let two_strings = [utf8("operator"), utf8("admin")].concat();
+        roles_with(&[role_extension(&two_strings)]).unwrap_err();
+        roles_with(&[role_extension(&[])]).unwrap_err();
+    }
+
+    // catches an empty string taken for a value with no string in it
+    #[test]
+    fn an_empty_role_is_a_role() {
+        assert_eq!(roles_with(&[role_extension(&utf8(""))]), one_role(""));
+    }
+
+    // catches roles from the walk that skip the rules of `single_role`
+    #[test]
+    fn a_certificate_with_two_role_extensions_is_refused() {
+        let role = role_extension(&utf8("operator"));
+        let certificate = Certificate::with_extensions(&[role.clone(), role]);
+        match extract_modbus_role(&certificate.der()) {
+            Err(Refused::Role(err)) => assert_eq!(err, RoleError::Multiple),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// What the server made of a connection

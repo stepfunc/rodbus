@@ -1116,9 +1116,9 @@ name = "rodbus"
 version = "2.0.0-M1"
 dependencies = [
  "crc",
+ "der",
  "no-panic",
  "proptest",
- "rx509",
  "scursor",
  "serde",
  "sfio-rustls-config",
