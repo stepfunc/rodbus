@@ -26,7 +26,6 @@ const UNIT_ID: u8 = 1;
 const TCP_ENDPOINT: &str = "127.0.0.1:502";
 const TLS_ENDPOINT: &str = "127.0.0.1:802";
 const SERIAL_PORT: &str = "/dev/ttySIM1";
-const MAX_SESSIONS: usize = 10;
 const POINT_COUNT: usize = 10;
 
 #[tokio::main(flavor = "multi_thread")]
@@ -100,18 +99,15 @@ async fn create_tcp_server(
     map: ServerHandlerMap<SimpleHandler>,
 ) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: tcp_server_create
-    let server = rodbus::server::spawn_tcp_server_task(
-        MAX_SESSIONS,
-        endpoint,
-        map,
-        AddressFilter::Any,
-        DecodeLevel::new(
+    let (server, task) = TcpServer::new(endpoint)
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-    )
-    .await?;
+        ))
+        .bind(map)
+        .await?;
+    tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_create
 
     Ok(server)
@@ -122,17 +118,14 @@ fn create_rtu_server(
     map: ServerHandlerMap<SimpleHandler>,
 ) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: rtu_server_create
-    let server = rodbus::server::spawn_rtu_server_task(
-        path,
-        rodbus::SerialSettings::default(),
-        default_retry_strategy(),
-        map,
-        DecodeLevel::new(
+    let (server, task) = RtuServer::new(path, SerialSettings::default())
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-    )?;
+        ))
+        .task(map);
+    tokio::spawn(task.run());
     // ANCHOR_END: rtu_server_create
 
     Ok(server)
@@ -144,20 +137,16 @@ async fn create_tls_server(
     tls_config: TlsServerConfig,
 ) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: tls_server_create
-    let server = rodbus::server::spawn_tls_server_task_with_authz(
-        MAX_SESSIONS,
-        endpoint,
-        map,
-        ExampleAuthorizationHandler.wrap(),
-        tls_config,
-        AddressFilter::Any,
-        DecodeLevel::new(
+    let (server, task) = TcpServer::new(endpoint)
+        .tls_with_authorization(tls_config, ExampleAuthorizationHandler.wrap())
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-    )
-    .await?;
+        ))
+        .bind(map)
+        .await?;
+    tokio::spawn(task.run());
     // ANCHOR_END: tls_server_create
 
     Ok(server)

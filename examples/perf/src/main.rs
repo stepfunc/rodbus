@@ -7,6 +7,7 @@
 //! Coarse performance test for Rodbus
 
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -91,18 +92,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let handler = Handler {}.wrap();
 
-    let _handle = spawn_tcp_server_task(
-        args.sessions,
-        addr,
-        ServerHandlerMap::single(UnitId::new(1), handler),
-        AddressFilter::Any,
-        DecodeLevel::new(
-            AppDecodeLevel::Nothing,
-            FrameDecodeLevel::Nothing,
-            PhysDecodeLevel::Nothing,
-        ),
-    )
-    .await?;
+    let max_sessions = NonZeroUsize::new(args.sessions).ok_or("sessions must be at least 1")?;
+    let (_handle, task) = TcpServer::new(addr)
+        .max_sessions(max_sessions)
+        .bind(ServerHandlerMap::single(UnitId::new(1), handler))
+        .await?;
+    tokio::spawn(task.run());
 
     // now spawn a bunch of clients, waiting for each to connect
     let mut channels: Vec<(Channel, RequestParam)> = Vec::new();

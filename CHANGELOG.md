@@ -1,4 +1,5 @@
 ### 2.0.0 ###
+* :star: `TcpServer` and `RtuServer` build Rust servers with optional settings and return a `ServerTask` that runs in the server's tracing span. The `spawn_*_server_task` and `create_*_server_task` functions still work but are hidden from the docs. See [#417](https://github.com/stepfunc/rodbus/issues/417).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 
 ### 1.6.0 ###

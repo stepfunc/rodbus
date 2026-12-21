@@ -106,8 +106,6 @@
 //! use std::net::SocketAddr;
 //! use std::str::FromStr;
 //!
-//! use tokio::net::TcpListener;
-//!
 //! struct CoilsOnlyHandler {
 //!    pub coils: [bool; 10]
 //! }
@@ -134,15 +132,12 @@
 //!    // map unit ids to a handler for processing requests
 //!    let map = ServerHandlerMap::single(UnitId::new(1), handler.clone());
 //!
-//!    // spawn a server to handle connections onto its own task
+//!    // bind a server and spawn its task to handle connections
 //!    // if the handle _server is dropped, the server shuts down
-//!    let _server = rodbus::server::spawn_tcp_server_task(
-//!        1,
-//!        SocketAddr::from_str("127.0.0.1:502")?,
-//!        map,
-//!        AddressFilter::Any,
-//!        DecodeLevel::default(),
-//!    ).await?;
+//!    let (_server, task) = TcpServer::new(SocketAddr::from_str("127.0.0.1:502")?)
+//!        .bind(map)
+//!        .await?;
+//!    tokio::spawn(task.run());
 //!
 //!    let mut next = tokio::time::Instant::now();
 //!
