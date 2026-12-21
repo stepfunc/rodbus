@@ -242,11 +242,6 @@ pub(crate) mod test_util {
         ProtocolVersions::new().enable_v12().enable_v13()
     }
 
-    /// The address of a peer in tests that don't need it to differ from one connection to the
-    /// next
-    pub(crate) const PEER: std::net::SocketAddr =
-        std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
-
     /// The name in the certificate of [`authority_server`]
     const SERVER_NAME: &str = "test.com";
 

@@ -1439,16 +1439,16 @@ mod tests {
                 let mut first = handshake_as_client(first, both_versions()).await.unwrap();
                 assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
 
-                // a session too many displaces the oldest
+                // a session too many displaces the oldest, and the first is still served
                 let mut newest = server.connect_tls().await;
                 assert_eq!(read_coils(&mut newest).await, ILLEGAL_FUNCTION);
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
                 // the second session ended without a close_notify
                 let mut buffer = [0u8; 1];
                 assert_eq!(
                     second.read(&mut buffer).await.map_err(|err| err.kind()),
                     Err(std::io::ErrorKind::UnexpectedEof)
                 );
-                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
                 assert_eq!(start.elapsed(), Duration::ZERO);
             })
             .await;

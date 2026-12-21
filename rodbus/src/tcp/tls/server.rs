@@ -494,6 +494,7 @@ fn single_role<'a, I: Iterator<Item = &'a str>>(mut roles: I) -> Result<&'a str,
 
 #[cfg(test)]
 mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
     use tokio::io::DuplexStream;
@@ -505,9 +506,12 @@ mod tests {
     use crate::tcp::accept::test_util::PIPE;
     use crate::tcp::tls::test_util::{
         authority_server, both_versions, handshake_as_client, handshake_with, operator,
-        server_config, without_a_role, PEER, ROLE,
+        server_config, without_a_role, ROLE,
     };
     use crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT;
+
+    /// The address of the peer of every connection these tests make
+    const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
 
     // catches a role that is trimmed or cut at a comma
     #[test]
