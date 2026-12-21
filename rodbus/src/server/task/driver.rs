@@ -30,7 +30,7 @@ where
 {
     units: SessionUnits<T>,
     /// the decode level the handle set, and the session's stop
-    control: ServerObserver,
+    pub(crate) control: ServerObserver,
     framing: Framing,
 }
 

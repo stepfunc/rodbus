@@ -175,11 +175,12 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::common::phys::PhysLayer;
-    use crate::common::test_support::{watchdog, Stop};
+    use crate::common::test_support::{decode_every_layer, watchdog, Stop};
     use crate::serial::test_util::{
         assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
     };
-    use crate::UnitId;
+    use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
+    use crate::{DataBits, FlowControl, Parity, StopBits, UnitId};
 
     use super::*;
 
@@ -208,6 +209,87 @@ mod tests {
             .retry(strategy)
             .task(handlers());
         (handle, task, retry)
+    }
+
+    // catches a builder that drops or replaces the path, the settings or the decode level, and
+    // another default level
+    #[test]
+    fn the_task_has_the_path_settings_and_decode_level_it_was_built_with() {
+        const PATH: &str = "/dev/ttyUSB7";
+        let settings = SerialSettings {
+            baud_rate: 19200,
+            data_bits: DataBits::Seven,
+            flow_control: FlowControl::Hardware,
+            stop_bits: StopBits::Two,
+            parity: Parity::Even,
+        };
+        for (server, level) in [
+            (RtuServer::new(PATH, settings), DecodeLevel::default()),
+            (
+                RtuServer::new(PATH, settings).decode_level(decode_every_layer()),
+                decode_every_layer(),
+            ),
+        ] {
+            let (_handle, mut task) = server.build(handlers());
+            assert_eq!(task.port, PATH);
+            assert_eq!(task.settings, settings);
+            assert_eq!(task.session.control.decode(), level);
+        }
+    }
+
+    /// How a test makes a server with the functions the builders replace
+    #[derive(Clone, Copy, Debug)]
+    enum Function {
+        Spawn,
+        Create,
+    }
+
+    // catches a function that doesn't give the task its retry strategy, and a spawned task that
+    // the returned handle doesn't stop
+    #[tokio::test(start_paused = true)]
+    async fn the_functions_give_the_task_their_retry_strategy_and_the_handle_stops_it() {
+        watchdog(async {
+            for function in [Function::Spawn, Function::Create] {
+                for stop in Stop::ALL {
+                    let (strategy, mut retry) = recording_retry();
+                    let decode = DecodeLevel::nothing();
+                    let settings = SerialSettings::default();
+                    let handle = match function {
+                        Function::Spawn => spawn_rtu_server_task(
+                            UNOPENABLE,
+                            settings,
+                            strategy,
+                            handlers(),
+                            decode,
+                        )
+                        .unwrap(),
+                        Function::Create => {
+                            let (handle, task) = create_rtu_server_task(
+                                UNOPENABLE,
+                                settings,
+                                strategy,
+                                handlers(),
+                                decode,
+                            );
+                            tokio::spawn(task.run());
+                            handle
+                        }
+                    };
+                    let case = format!("{function:?} {stop:?}");
+                    assert_eq!(
+                        retry.recv().await,
+                        Some(RetryCall::AfterFailedConnect),
+                        "{case}"
+                    );
+
+                    let _handle = stop.apply(handle);
+                    // the strategy goes with the task, which the paused clock would otherwise
+                    // move through the delay to the next attempt
+                    assert_eq!(retry.recv().await, None, "{case}");
+                }
+            }
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

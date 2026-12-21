@@ -275,7 +275,7 @@ where
 mod tests {
     use super::*;
     use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
-    use crate::server::TcpServer;
+    use crate::server::{create_tcp_server_task, TcpServer};
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
     };
@@ -549,6 +549,87 @@ mod tests {
 
             let (mut native, _) = peers.connect_from(ADMITTED.into());
             assert_eq!(read_coils(&mut native).await, ILLEGAL_FUNCTION);
+        })
+        .await;
+    }
+
+    // catches a default maximum of fewer sessions, which evicts more than the oldest, and of
+    // more, or none, which evicts no one, and a default filter that refuses a peer
+    #[tokio::test(start_paused = true)]
+    async fn a_server_built_with_the_defaults_serves_sixteen_peers_from_any_address_and_the_next_evicts_the_oldest(
+    ) {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_handle, _task) = spawn_server_for(in_memory(), listener, handlers());
+            let (mut oldest, _) = peers.connect_from(Ipv4Addr::new(10, 0, 0, 1).into());
+            assert_eq!(read_coils(&mut oldest).await, ILLEGAL_FUNCTION);
+            let mut others = Vec::new();
+            for host in 2..=16 {
+                let (mut peer, _) = peers.connect_from(Ipv4Addr::new(10, 0, 0, host).into());
+                assert_eq!(read_coils(&mut peer).await, ILLEGAL_FUNCTION);
+                others.push(peer);
+            }
+
+            let (mut newest, _) = peers.connect_from(REFUSED.into());
+            assert_eq!(read_coils(&mut newest).await, ILLEGAL_FUNCTION);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut oldest)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+            for peer in &mut others {
+                assert_eq!(read_coils(peer).await, ILLEGAL_FUNCTION);
+            }
+        })
+        .await;
+    }
+
+    // catches a setter or an assembly that drops the level, and another default
+    #[test]
+    fn the_server_observes_the_decode_level_it_was_built_with() {
+        for (server, level) in [
+            (in_memory(), DecodeLevel::default()),
+            (
+                in_memory().decode_level(decode_every_layer()),
+                decode_every_layer(),
+            ),
+        ] {
+            let (listener, _peers) = FaultyListener::new(&[]);
+            let (_handle, mut task) = server.options.build(listener, handlers());
+            assert_eq!(task.sessions.control.decode(), level);
+        }
+    }
+
+    // catches a server that binds another address than its own, or fails only once it runs
+    #[tokio::test]
+    async fn binding_an_address_in_use_fails() {
+        let (_listener, addr) = localhost_listener().await;
+        let result = TcpServer::new(addr).bind(handlers()).await;
+        assert_eq!(
+            result.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::AddrInUse)
+        );
+    }
+
+    // catches a maximum of zero taken as the builder's default, under which the second client
+    // evicts no one
+    #[tokio::test]
+    async fn create_tcp_server_task_treats_a_maximum_of_zero_sessions_as_one() {
+        watchdog(async {
+            let (listener, addr) = localhost_listener().await;
+            let (_handle, task) = create_tcp_server_task(
+                0,
+                listener,
+                handlers(),
+                AddressFilter::Any,
+                DecodeLevel::nothing(),
+            );
+            tokio::spawn(task.run());
+
+            let mut first = tokio::net::TcpStream::connect(addr).await.unwrap();
+            assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+            let mut second = tokio::net::TcpStream::connect(addr).await.unwrap();
+            assert_eq!(read_coils(&mut second).await, ILLEGAL_FUNCTION);
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut first)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
         })
         .await;
     }
