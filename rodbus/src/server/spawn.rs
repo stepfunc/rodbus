@@ -4,29 +4,37 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The tasks that run servers, and the functions that create and spawn them
+//! The task that runs a server, and the functions that created and spawned it before the
+//! builders
 
+use std::future::Future;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 
-use tracing::Instrument;
+use tracing::{Instrument, Span};
 
 use crate::decode::DecodeLevel;
-use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
+#[cfg(feature = "serial")]
+use crate::server::RtuServer;
+use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap, TcpServer};
 #[cfg(feature = "enable-tls")]
 use crate::server::{AuthorizationHandler, TlsServerConfig};
-use crate::tcp::server::{new_server, ServerTask as TcpServerTask, TcpServerConnectionHandler};
+use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions, TcpServerConnectionHandler};
 
-/// A server task that has been created but not yet spawned.
+/// A server's task, which serves nothing until it runs
 ///
-/// This is returned, alongside its [`ServerHandle`], by the `create_*_server_task` functions.
-/// Drive it to completion by awaiting [`ServerTask::run`], typically from within
-/// [`tokio::spawn`]. The task completes when the associated [`ServerHandle`] is dropped or
-/// [`ServerHandle::shutdown`] is called.
+/// [`TcpServer::bind`] and [`RtuServer::task`](crate::server::RtuServer::task) return it with
+/// its [`ServerHandle`]. Drive it to completion by awaiting [`ServerTask::run`], typically from
+/// within [`tokio::spawn`]. The task completes when the associated [`ServerHandle`] is dropped
+/// or [`ServerHandle::shutdown`] is called.
 ///
-/// Unlike the `spawn_*_server_task` functions, no tracing span is attached to the task, so the
-/// caller is free to wrap [`run`](ServerTask::run) with their own instrumentation.
+/// The task runs in the server's tracing span: `Modbus-Server-TCP` or `Modbus-Server-TLS` with
+/// the address it listens on, or `Modbus-Server-RTU` with the serial port. A task from one of the
+/// `create_*_server_task` functions has no span, so the caller can instrument
+/// [`run`](ServerTask::run) with their own.
 pub struct ServerTask<T: RequestHandler> {
     inner: ServerTaskInner<T>,
+    span: Span,
 }
 
 impl<T: RequestHandler> std::fmt::Debug for ServerTask<T> {
@@ -45,9 +53,18 @@ enum ServerTaskInner<T: RequestHandler> {
 }
 
 impl<T: RequestHandler> ServerTask<T> {
-    fn tcp(task: TcpServerTask<T>) -> Self {
+    pub(crate) fn tcp(task: TcpServerTask<T>, span: Span) -> Self {
         Self {
             inner: ServerTaskInner::Tcp(Box::new(task)),
+            span,
+        }
+    }
+
+    #[cfg(feature = "serial")]
+    pub(crate) fn rtu(task: crate::serial::server::RtuServerTask<T>, span: Span) -> Self {
+        Self {
+            inner: ServerTaskInner::Rtu(Box::new(task)),
+            span,
         }
     }
 
@@ -57,21 +74,46 @@ impl<T: RequestHandler> ServerTask<T> {
     ) -> Self {
         Self {
             inner: ServerTaskInner::Memory(Box::new(task)),
+            span: Span::none(),
         }
     }
 
     /// Run the server task until the associated [`ServerHandle`] is dropped or
     /// [`ServerHandle::shutdown`] is called.
-    pub async fn run(self) {
-        match self.inner {
-            ServerTaskInner::Tcp(mut task) => task.run().await,
+    pub fn run(self) -> impl Future<Output = ()> + Send {
+        self.inner.run().instrument(self.span)
+    }
+}
+
+impl<T: RequestHandler> ServerTaskInner<T> {
+    async fn run(self) {
+        match self {
+            Self::Tcp(mut task) => task.run().await,
             #[cfg(test)]
-            ServerTaskInner::Memory(mut task) => task.run().await,
+            Self::Memory(mut task) => task.run().await,
             #[cfg(feature = "serial")]
-            ServerTaskInner::Rtu(mut task) => task.run().await,
+            Self::Rtu(mut task) => task.run().await,
         }
         tracing::info!("server shutdown");
     }
+}
+
+/// The maximum number of sessions the functions below take, where zero is treated as one
+fn max_sessions_from(max_sessions: usize) -> NonZeroUsize {
+    NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
+        tracing::warn!("Max sessions to 0, defaulting to 1");
+        NonZeroUsize::MIN
+    })
+}
+
+/// A task without a span, as the `create_*_server_task` functions return it
+fn create_tcp<T: RequestHandler>(
+    options: TcpOptions,
+    listener: tokio::net::TcpListener,
+    handlers: ServerHandlerMap<T>,
+) -> (ServerHandle, ServerTask<T>) {
+    let (handle, task) = options.build(listener, handlers);
+    (handle, ServerTask::tcp(task, Span::none()))
 }
 
 /// Spawns a TCP server task onto the runtime. This method can only
@@ -88,6 +130,7 @@ impl<T: RequestHandler> ServerTask<T> {
 /// * `decode` - Decode log level
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
+#[doc(hidden)]
 pub async fn spawn_tcp_server_task<T: RequestHandler>(
     max_sessions: usize,
     addr: SocketAddr,
@@ -95,14 +138,13 @@ pub async fn spawn_tcp_server_task<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> Result<ServerHandle, std::io::Error> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let (handle, task) = create_tcp_server_task(max_sessions, listener, handlers, filter, decode);
-
-    tokio::spawn(
-        task.run()
-            .instrument(tracing::info_span!("Modbus-Server-TCP", "listen" = ?addr)),
-    );
-
+    let (handle, task) = TcpServer::new(addr)
+        .max_sessions(max_sessions_from(max_sessions))
+        .filter(filter)
+        .decode_level(decode)
+        .bind(handlers)
+        .await?;
+    tokio::spawn(task.run());
     Ok(handle)
 }
 
@@ -117,6 +159,7 @@ pub async fn spawn_tcp_server_task<T: RequestHandler>(
 /// * `handlers` - A map of handlers keyed by a unit id
 /// * `filter` - Address filter which may be used to restrict the connecting IP address
 /// * `decode` - Decode log level
+#[doc(hidden)]
 pub fn create_tcp_server_task<T: RequestHandler>(
     max_sessions: usize,
     listener: tokio::net::TcpListener,
@@ -124,15 +167,13 @@ pub fn create_tcp_server_task<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> (ServerHandle, ServerTask<T>) {
-    let (handle, task) = new_server(
-        max_sessions,
-        listener,
-        handlers,
-        TcpServerConnectionHandler::Tcp,
+    let options = TcpOptions {
+        max_sessions: max_sessions_from(max_sessions),
         filter,
         decode,
-    );
-    (handle, ServerTask::tcp(task))
+        connection: TcpServerConnectionHandler::Tcp,
+    };
+    create_tcp(options, listener, handlers)
 }
 
 /// Spawns a RTU server task onto the runtime.
@@ -145,6 +186,7 @@ pub fn create_tcp_server_task<T: RequestHandler>(
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "serial")]
+#[doc(hidden)]
 pub fn spawn_rtu_server_task<T: RequestHandler>(
     path: &str,
     settings: crate::serial::SerialSettings,
@@ -152,14 +194,11 @@ pub fn spawn_rtu_server_task<T: RequestHandler>(
     handlers: ServerHandlerMap<T>,
     decode: DecodeLevel,
 ) -> Result<ServerHandle, std::io::Error> {
-    let (handle, task) = create_rtu_server_task(path, settings, retry, handlers, decode);
-    let path = path.to_string();
-
-    tokio::spawn(
-        task.run()
-            .instrument(tracing::info_span!("Modbus-Server-RTU", "port" = ?path)),
-    );
-
+    let (handle, task) = RtuServer::new(path, settings)
+        .retry(retry)
+        .decode_level(decode)
+        .task(handlers);
+    tokio::spawn(task.run());
     Ok(handle)
 }
 
@@ -174,6 +213,7 @@ pub fn spawn_rtu_server_task<T: RequestHandler>(
 /// * `handlers` - A map of handlers keyed by a unit id
 /// * `decode` - Decode log level
 #[cfg(feature = "serial")]
+#[doc(hidden)]
 pub fn create_rtu_server_task<T: RequestHandler>(
     path: &str,
     settings: crate::serial::SerialSettings,
@@ -181,12 +221,11 @@ pub fn create_rtu_server_task<T: RequestHandler>(
     handlers: ServerHandlerMap<T>,
     decode: DecodeLevel,
 ) -> (ServerHandle, ServerTask<T>) {
-    let (handle, task) =
-        crate::serial::server::RtuServerTask::new(path, settings, retry, handlers, decode);
-    let task = ServerTask {
-        inner: ServerTaskInner::Rtu(Box::new(task)),
-    };
-    (handle, task)
+    let (handle, task) = RtuServer::new(path, settings)
+        .retry(retry)
+        .decode_level(decode)
+        .build(handlers);
+    (handle, ServerTask::rtu(task, Span::none()))
 }
 
 /// Spawns a "raw" TLS server task onto the runtime. This TLS server does NOT require that
@@ -206,6 +245,7 @@ pub fn create_rtu_server_task<T: RequestHandler>(
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "enable-tls")]
+#[doc(hidden)]
 pub async fn spawn_tls_server_task<T: RequestHandler>(
     max_sessions: usize,
     addr: SocketAddr,
@@ -214,16 +254,15 @@ pub async fn spawn_tls_server_task<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> Result<ServerHandle, std::io::Error> {
-    spawn_tls_server_task_impl(
-        max_sessions,
-        addr,
-        handlers,
-        None,
-        tls_config,
-        filter,
-        decode,
-    )
-    .await
+    let (handle, task) = TcpServer::new(addr)
+        .max_sessions(max_sessions_from(max_sessions))
+        .filter(filter)
+        .decode_level(decode)
+        .tls(tls_config)
+        .bind(handlers)
+        .await?;
+    tokio::spawn(task.run());
+    Ok(handle)
 }
 
 /// Creates a "raw" TLS server task for a pre-bound listener, but does **not** spawn it.
@@ -241,6 +280,7 @@ pub async fn spawn_tls_server_task<T: RequestHandler>(
 /// * `filter` - Address filter which may be used to restrict the connecting IP address
 /// * `decode` - Decode log level
 #[cfg(feature = "enable-tls")]
+#[doc(hidden)]
 pub fn create_tls_server_task<T: RequestHandler>(
     max_sessions: usize,
     listener: tokio::net::TcpListener,
@@ -249,15 +289,13 @@ pub fn create_tls_server_task<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> (ServerHandle, ServerTask<T>) {
-    create_tls_server_task_impl(
-        max_sessions,
-        listener,
-        handlers,
-        None,
-        tls_config,
+    let options = TcpOptions {
+        max_sessions: max_sessions_from(max_sessions),
         filter,
         decode,
-    )
+        connection: TcpServerConnectionHandler::Tls(tls_config, None),
+    };
+    create_tcp(options, listener, handlers)
 }
 
 /// Spawns a "Secure Modbus" TLS server task onto the runtime. This TLS server requires that
@@ -279,6 +317,7 @@ pub fn create_tls_server_task<T: RequestHandler>(
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "enable-tls")]
+#[doc(hidden)]
 pub async fn spawn_tls_server_task_with_authz<T: RequestHandler>(
     max_sessions: usize,
     addr: SocketAddr,
@@ -288,16 +327,15 @@ pub async fn spawn_tls_server_task_with_authz<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> Result<ServerHandle, std::io::Error> {
-    spawn_tls_server_task_impl(
-        max_sessions,
-        addr,
-        handlers,
-        Some(auth_handler),
-        tls_config,
-        filter,
-        decode,
-    )
-    .await
+    let (handle, task) = TcpServer::new(addr)
+        .max_sessions(max_sessions_from(max_sessions))
+        .filter(filter)
+        .decode_level(decode)
+        .tls_with_authorization(tls_config, auth_handler)
+        .bind(handlers)
+        .await?;
+    tokio::spawn(task.run());
+    Ok(handle)
 }
 
 /// Creates a "Secure Modbus" TLS server task for a pre-bound listener, but does **not** spawn it.
@@ -316,6 +354,7 @@ pub async fn spawn_tls_server_task_with_authz<T: RequestHandler>(
 /// * `filter` - Address filter which may be used to restrict the connecting IP address
 /// * `decode` - Decode log level
 #[cfg(feature = "enable-tls")]
+#[doc(hidden)]
 pub fn create_tls_server_task_with_authz<T: RequestHandler>(
     max_sessions: usize,
     listener: tokio::net::TcpListener,
@@ -325,63 +364,11 @@ pub fn create_tls_server_task_with_authz<T: RequestHandler>(
     filter: AddressFilter,
     decode: DecodeLevel,
 ) -> (ServerHandle, ServerTask<T>) {
-    create_tls_server_task_impl(
-        max_sessions,
-        listener,
-        handlers,
-        Some(auth_handler),
-        tls_config,
+    let options = TcpOptions {
+        max_sessions: max_sessions_from(max_sessions),
         filter,
         decode,
-    )
-}
-
-#[cfg(feature = "enable-tls")]
-async fn spawn_tls_server_task_impl<T: RequestHandler>(
-    max_sessions: usize,
-    addr: SocketAddr,
-    handlers: ServerHandlerMap<T>,
-    auth_handler: Option<std::sync::Arc<dyn AuthorizationHandler>>,
-    tls_config: TlsServerConfig,
-    filter: AddressFilter,
-    decode: DecodeLevel,
-) -> Result<ServerHandle, std::io::Error> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let (handle, task) = create_tls_server_task_impl(
-        max_sessions,
-        listener,
-        handlers,
-        auth_handler,
-        tls_config,
-        filter,
-        decode,
-    );
-
-    tokio::spawn(
-        task.run()
-            .instrument(tracing::info_span!("Modbus-Server-TLS", "listen" = ?addr)),
-    );
-
-    Ok(handle)
-}
-
-#[cfg(feature = "enable-tls")]
-fn create_tls_server_task_impl<T: RequestHandler>(
-    max_sessions: usize,
-    listener: tokio::net::TcpListener,
-    handlers: ServerHandlerMap<T>,
-    auth_handler: Option<std::sync::Arc<dyn AuthorizationHandler>>,
-    tls_config: TlsServerConfig,
-    filter: AddressFilter,
-    decode: DecodeLevel,
-) -> (ServerHandle, ServerTask<T>) {
-    let (handle, task) = new_server(
-        max_sessions,
-        listener,
-        handlers,
-        TcpServerConnectionHandler::Tls(tls_config, auth_handler),
-        filter,
-        decode,
-    );
-    (handle, ServerTask::tcp(task))
+        connection: TcpServerConnectionHandler::Tls(tls_config, Some(auth_handler)),
+    };
+    create_tcp(options, listener, handlers)
 }

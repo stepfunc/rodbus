@@ -1118,6 +1118,7 @@ mod tests {
         use super::super::test_util::{memory_channel, MemoryConnector};
         use super::*;
         use crate::common::test_support::watchdog;
+        use crate::server::{RequestHandler, ServerHandlerMap, TcpServer};
         use crate::tcp::tls::test_util::{both_versions, cert, client_config, server_config};
         use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
         use tokio::time::Instant;
@@ -1164,20 +1165,19 @@ mod tests {
         #[tokio::test]
         async fn tls_client_and_server_exchange_a_request() {
             struct DefaultHandler;
-            impl crate::server::RequestHandler for DefaultHandler {}
-            use crate::server::RequestHandler;
+            impl RequestHandler for DefaultHandler {}
 
             watchdog(async {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
-                let (_server, server_task) = crate::server::create_tls_server_task(
-                    1,
-                    listener,
-                    crate::server::ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                    server_config(MinTlsVersion::V1_2),
-                    crate::server::AddressFilter::Any,
-                    crate::DecodeLevel::nothing(),
-                );
+                let (_server, server_task) = TcpServer::from_listener(listener)
+                    .tls(server_config(MinTlsVersion::V1_2))
+                    .bind(ServerHandlerMap::single(
+                        UnitId::new(1),
+                        DefaultHandler.wrap(),
+                    ))
+                    .await
+                    .unwrap();
                 tokio::spawn(server_task.run());
 
                 let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
