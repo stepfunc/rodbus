@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::client::message::{Promises, Request};
+use crate::client::test_support::TIMED_OUT;
 use crate::common::core_harness::{at, fill};
 use crate::common::end::{EndReason, Fault};
 use crate::common::test_support::{mbap, register_value, READ_REGISTER};
@@ -135,10 +136,7 @@ fn a_queued_request_is_written_as_soon_as_the_one_before_it_times_out() {
     assert_eq!(harness.take_written(), []);
 
     harness.advance(INSTANT);
-    assert_eq!(
-        reads.take(),
-        [Err(RequestErrorDetail::ResponseTimeout.into())]
-    );
+    assert_eq!(reads.take(), [Err(TIMED_OUT)]);
     assert_eq!(harness.take_written(), mbap(1, 2, &READ_REGISTER));
 }
 
@@ -259,10 +257,7 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
     assert_eq!(poll(&mut client, at(1000)), IDLE);
-    assert_eq!(
-        reads.take(),
-        [Err(RequestErrorDetail::ResponseTimeout.into())]
-    );
+    assert_eq!(reads.take(), [Err(TIMED_OUT)]);
 
     let late = mbap(0, 1, &register_value(0x1111));
     // the whole header and part of the PDU
@@ -283,11 +278,10 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
     let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2)));
-    let timed_out = || Err(RequestErrorDetail::ResponseTimeout.into());
 
     // an exception is an answer, and so is a response the request refuses: here one that counts
     // three bytes of values and holds two
-    let exception = ExceptionCode::IllegalDataAddress.into();
+    let exception = RequestErrorDetail::Exception(ExceptionCode::IllegalDataAddress).into();
     let refused = AduParseError::InsufficientBytesForByteCount(3, 2);
     let answers = [
         (vec![0x03, 0x02, 0x11, 0x11], holds(0x1111)),
@@ -302,7 +296,7 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
         harness.advance(TIMEOUT);
         harness.send(read(&reads, 1));
         harness.receive(&mbap(tx_id, 1, &answer));
-        assert_eq!(reads.take(), [timed_out(), result]);
+        assert_eq!(reads.take(), [Err(TIMED_OUT), result]);
     }
 
     harness.send(read(&reads, 1));
@@ -315,7 +309,7 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     harness.receive(&mbap(8, 1, &register_value(0x1111)));
     harness.receive(&mbap(7, 2, &register_value(0x1111)));
     harness.advance(TIMEOUT);
-    assert_eq!(reads.take(), [timed_out(), timed_out()]);
+    assert_eq!(reads.take(), [Err(TIMED_OUT), Err(TIMED_OUT)]);
     assert_eq!(harness.closed(), Some(Fault::max_timeouts(2)));
 }
 
@@ -453,10 +447,7 @@ mod rtu {
         send(&mut client, read(reads, 1));
         write(&mut client, at(100), at(100));
         assert_eq!(poll(&mut client, at(5000)), IDLE);
-        assert_eq!(
-            reads.take(),
-            [Err(RequestErrorDetail::ResponseTimeout.into())]
-        );
+        assert_eq!(reads.take(), [Err(TIMED_OUT)]);
 
         feed(&mut client, late, at(5000), at(5090));
         send(&mut client, read(reads, 1));
@@ -568,10 +559,7 @@ mod rtu {
         let sent = plus(at(200), SENDING);
         assert_eq!(poll(&mut client, at(200)), waits_until(plus(sent, timeout)));
         assert_eq!(poll(&mut client, plus(sent, timeout)), IDLE);
-        assert_eq!(
-            reads.take(),
-            [Err(RequestErrorDetail::ResponseTimeout.into())]
-        );
+        assert_eq!(reads.take(), [Err(TIMED_OUT)]);
 
         send(&mut client, read(&reads, 1));
         assert_offered_t3_5_after(&mut client, sent, rtu(1, &READ_REGISTER));
@@ -687,10 +675,7 @@ mod rtu {
             let mut harness = Harness::new(client);
             harness.send(write_register(&writes, unit));
             harness.advance(Duration::from_secs(2));
-            assert_eq!(
-                writes.take(),
-                [Err(RequestErrorDetail::ResponseTimeout.into())]
-            );
+            assert_eq!(writes.take(), [Err(TIMED_OUT)]);
         }
     }
 
@@ -712,10 +697,7 @@ mod rtu {
                 assert_eq!(poll(&mut client, at(600)), waits_until(times_out));
             }
             assert_eq!(poll(&mut client, times_out), IDLE);
-            assert_eq!(
-                reads.take(),
-                [Err(RequestErrorDetail::ResponseTimeout.into())]
-            );
+            assert_eq!(reads.take(), [Err(TIMED_OUT)]);
         }
     }
 }

@@ -17,7 +17,14 @@ use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
 use crate::common::traits::Serialize;
+use crate::error::RequestErrorDetail;
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
+
+/// What a request without a response in time fails with
+pub(crate) const TIMED_OUT: RequestError = RequestError(RequestErrorDetail::ResponseTimeout);
+
+/// What a request without a connection fails with
+pub(crate) const NO_CONNECTION: RequestError = RequestError(RequestErrorDetail::NoConnection);
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {

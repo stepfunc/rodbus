@@ -22,6 +22,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::*;
+use crate::client::test_support::TIMED_OUT;
 #[cfg(feature = "serial")]
 use crate::common::core_harness::at;
 use crate::common::end::Fault;
@@ -169,9 +170,7 @@ impl Model {
         let tx_id = self.next_tx_id;
         self.next_tx_id = tx_id.wrapping_add(1);
         let outcome = match reply {
-            Reply::Garbage if self.link != Link::Tcp => {
-                Err(RequestErrorDetail::ResponseTimeout.into())
-            }
+            Reply::Garbage if self.link != Link::Tcp => Err(TIMED_OUT),
             Reply::Garbage => {
                 return Expected {
                     tx_id,
@@ -179,20 +178,18 @@ impl Model {
                     closes: Some(Fault::from(UNKNOWN_PROTOCOL)),
                 };
             }
-            _ if self.is_broadcast(unit) => Err(RequestErrorDetail::ResponseTimeout.into()),
-            Reply::Silence | Reply::LateAfterTimeout(..) => {
-                Err(RequestErrorDetail::ResponseTimeout.into())
-            }
+            _ if self.is_broadcast(unit) => Err(TIMED_OUT),
+            Reply::Silence | Reply::LateAfterTimeout(..) => Err(TIMED_OUT),
             Reply::Answer(value)
             | Reply::OtherUnitThenAnswer { value, .. }
             | Reply::OtherTxThenAnswer { value, .. } => holds(value),
-            Reply::Exception(_, exception) => Err(exception.into()),
+            Reply::Exception(_, exception) => Err(RequestErrorDetail::Exception(exception).into()),
             Reply::WrongFunction => Err(RequestErrorDetail::BadResponse(
                 AduParseError::UnknownResponseFunction(0x01, 0x03, 0x83),
             )
             .into()),
         };
-        let closes = if outcome == Err(RequestErrorDetail::ResponseTimeout.into()) {
+        let closes = if outcome == Err(TIMED_OUT) {
             self.timeouts = self.timeouts.saturating_add(1);
             self.max_timeouts
                 .filter(|max| self.timeouts >= max.get())
@@ -318,7 +315,7 @@ impl Run {
         // the reply came as the request was written, so the line is busy with the request until
         // then; a timeout outlasts both that and the gap
         self.delay = self.sending.saturating_add(self.gap);
-        if outcome == Some(Err(RequestErrorDetail::ResponseTimeout.into())) {
+        if outcome == Some(Err(TIMED_OUT)) {
             self.quiet_for(self.sending.saturating_add(TIMEOUT));
             self.delay = Duration::ZERO;
         }

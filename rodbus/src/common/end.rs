@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 
 use thiserror::Error;
 
-use crate::error::{FrameParseError, RequestError, RequestErrorDetail};
+use crate::error::{FrameParseError, RequestErrorDetail};
 
 /// What ends a session from inside a core
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -67,20 +67,15 @@ pub(crate) enum EndReason {
 }
 
 /// What a request without an answer fails with
-impl From<EndReason> for RequestError {
+impl From<EndReason> for RequestErrorDetail {
     fn from(reason: EndReason) -> Self {
         match reason {
-            EndReason::Shutdown => RequestErrorDetail::Shutdown,
-            EndReason::Io(fault) => RequestErrorDetail::Io(fault),
-            EndReason::Fault(Fault(FaultDetail::BadFrame(err))) => {
-                RequestErrorDetail::BadFrame(err)
-            }
+            EndReason::Shutdown => Self::Shutdown,
+            EndReason::Io(fault) => Self::Io(fault),
+            EndReason::Fault(Fault(FaultDetail::BadFrame(err))) => Self::BadFrame(err),
             EndReason::Disconnected
             | EndReason::Disabled
-            | EndReason::Fault(Fault(FaultDetail::MaxTimeouts(_))) => {
-                RequestErrorDetail::NoConnection
-            }
+            | EndReason::Fault(Fault(FaultDetail::MaxTimeouts(_))) => Self::NoConnection,
         }
-        .into()
     }
 }

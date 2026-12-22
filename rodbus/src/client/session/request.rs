@@ -14,6 +14,7 @@ use crate::client::requests::read_registers::Registers;
 use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
 use crate::client::requests::write_single::SingleWrite;
 use crate::client::session::Completions;
+use crate::common::end::EndReason;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Loggable, Serialize};
 use crate::decode::AppDecodeLevel;
@@ -102,8 +103,14 @@ impl<S: Completions> Request<S> {
         Ok(())
     }
 
-    /// Complete the request, which has no answer, with `error`
-    pub(crate) fn fail(self, error: RequestError) {
+    /// Fail the request, which no session took, for `reason`
+    pub(crate) fn fail(self, reason: EndReason) {
+        self.details.fail(RequestErrorDetail::from(reason).into());
+    }
+
+    /// Fail the request, which a session took, with `error`
+    pub(super) fn fail_in_session(self, error: RequestError) {
+        tracing::warn!("request error: {error}");
         self.details.fail(error);
     }
 

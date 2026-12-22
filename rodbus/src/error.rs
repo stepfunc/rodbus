@@ -256,13 +256,13 @@ mod tests {
             ),
             (EndReason::Io(broken_pipe), RequestErrorKind::Io),
         ] {
-            assert_eq!(RequestError::from(reason).kind(), expected, "{reason:?}");
+            assert_eq!(RequestError(reason.into()).kind(), expected, "{reason:?}");
         }
     }
 
     #[test]
     fn the_kind_of_an_error_that_isnt_a_sessions_end() {
-        let exception = ExceptionCode::Unknown(0x55);
+        let exception = ExceptionCode::IllegalDataAddress;
         let internal = RequestErrorDetail::Internal(InternalError::BadSeekOperation);
         for (error, expected) in [
             (exception.into(), RequestErrorKind::Exception(exception)),

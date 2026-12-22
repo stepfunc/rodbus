@@ -81,7 +81,7 @@ async fn a_request_times_out_under_continuing_noise_and_the_session_carries_on()
             session.send(&[0x55]).await;
         }
         let (result, completed) = request.await.unwrap();
-        assert_eq!(result, Err(RequestErrorDetail::ResponseTimeout.into()));
+        assert_eq!(result, Err(TIMED_OUT));
         // while the noise went on
         assert_timed_out(completed.duration_since(start));
 

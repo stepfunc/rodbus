@@ -271,9 +271,10 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::connection::run_connection;
+    use crate::client::test_support::NO_CONNECTION;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
-    use crate::error::{RequestErrorDetail, Shutdown};
+    use crate::error::Shutdown;
     use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
@@ -382,7 +383,7 @@ mod tests {
             // bounded by the retry delay, so a request left queued fails here rather than hanging
             let result = tokio::time::timeout(DELAY, request).await;
 
-            assert_eq!(result, Ok(Err(RequestErrorDetail::NoConnection.into())));
+            assert_eq!(result, Ok(Err(NO_CONNECTION)));
             assert_eq!(waiting_since.elapsed(), Duration::ZERO);
         })
         .await;

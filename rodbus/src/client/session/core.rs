@@ -14,7 +14,7 @@ use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Core, Read, Transmit, Wait};
 use crate::decode::DecodeLevel;
-use crate::error::RequestError;
+use crate::error::RequestErrorDetail;
 #[cfg(feature = "serial")]
 use crate::serial::timing::InterFrameGap;
 
@@ -120,7 +120,7 @@ impl<S: Completions> Client<S> {
                 });
             }
             Err(err) => {
-                fail(request, err.into());
+                request.fail_in_session(err.into());
                 self.timeouts.reset();
             }
         }
@@ -221,11 +221,11 @@ impl<S: Completions> Client<S> {
     /// End the session for `reason`, which the request that has no answer yet, if there is one,
     /// fails with
     pub(crate) fn end(self, reason: EndReason) {
-        let error = reason.into();
+        let error = RequestErrorDetail::from(reason).into();
         let sent = self.sent.map(|sent| sent.request);
         let staged = self.staged.map(|staged| staged.request);
         for request in sent.into_iter().chain(staged) {
-            fail(request, error);
+            request.fail_in_session(error);
         }
     }
 }
@@ -277,12 +277,6 @@ impl<S: Completions> Read<'_, Client<S>> {
     pub(crate) fn has_room(&self) -> bool {
         self.core().has_room()
     }
-}
-
-/// Fail `request` with `error`
-fn fail<S: Completions>(request: Request<S>, error: RequestError) {
-    tracing::warn!("request error: {error}");
-    request.fail(error);
 }
 
 /// The consecutive response timeouts of a session, against the limit that ends it

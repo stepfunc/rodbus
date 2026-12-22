@@ -995,7 +995,7 @@ mod test {
                     answered.exception_function(),
                 ),
                 Corruption::Exception { code, trailing } if trailing.is_empty() => {
-                    return ExceptionCode::from(*code).into();
+                    return RequestErrorDetail::Exception(ExceptionCode::from(*code)).into();
                 }
                 Corruption::Exception { trailing, .. } => {
                     AduParseError::TrailingBytes(trailing.len())

@@ -463,10 +463,7 @@ mod tests {
     }
 
     fn too_many(count: u16, limit: u16) -> RequestError {
-        RequestErrorDetail::BadRequest(InvalidRequest::BadRange(
-            InvalidRange::CountTooLargeForType(count, limit),
-        ))
-        .into()
+        InvalidRange::CountTooLargeForType(count, limit).into()
     }
 
     // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12
