@@ -237,9 +237,9 @@ impl Serialize for LimitedWrite<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::message::{Promise, RequestDetails};
     use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
     use crate::client::requests::write_single::SingleWrite;
+    use crate::client::session::{Recorded, RequestDetails, Results};
     use crate::client::WriteMultiple;
     use crate::common::function::FunctionCode;
     use crate::common::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
@@ -269,10 +269,10 @@ mod tests {
         const LIMIT: u16;
 
         /// The client's request to write `write`
-        fn single(write: Indexed<Self>) -> RequestDetails;
+        fn single(write: Indexed<Self>) -> RequestDetails<Recorded>;
 
         /// The client's request to write `write`, which is within [`Written::LIMIT`]
-        fn multiple(write: WriteMultiple<Self>) -> RequestDetails;
+        fn multiple(write: WriteMultiple<Self>) -> RequestDetails<Recorded>;
 
         /// The value field of a single write
         fn value_field(value: Self) -> [u8; 2];
@@ -290,16 +290,13 @@ mod tests {
     impl Written for bool {
         const LIMIT: u16 = 1968;
 
-        fn single(write: Indexed<bool>) -> RequestDetails {
-            RequestDetails::WriteSingleCoil(SingleWrite::new(write, Promise::new(|_| {})))
+        fn single(write: Indexed<bool>) -> RequestDetails<Recorded> {
+            RequestDetails::WriteSingleCoil(SingleWrite::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<bool>) -> RequestDetails {
+        fn multiple(write: WriteMultiple<bool>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::coils(write).unwrap();
-            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
-                write,
-                Promise::new(|_| {}),
-            ))
+            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.5
@@ -335,16 +332,13 @@ mod tests {
     impl Written for u16 {
         const LIMIT: u16 = 123;
 
-        fn single(write: Indexed<u16>) -> RequestDetails {
-            RequestDetails::WriteSingleRegister(SingleWrite::new(write, Promise::new(|_| {})))
+        fn single(write: Indexed<u16>) -> RequestDetails<Recorded> {
+            RequestDetails::WriteSingleRegister(SingleWrite::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<u16>) -> RequestDetails {
+        fn multiple(write: WriteMultiple<u16>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::registers(write).unwrap();
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(
-                write,
-                Promise::new(|_| {}),
-            ))
+            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.6

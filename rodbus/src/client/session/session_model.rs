@@ -22,7 +22,6 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::*;
-use crate::client::test_support::TIMED_OUT;
 #[cfg(feature = "serial")]
 use crate::common::core_harness::at;
 use crate::common::end::Fault;

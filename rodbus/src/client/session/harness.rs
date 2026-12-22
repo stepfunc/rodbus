@@ -11,25 +11,25 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::client::message::{Promises, Request};
-use crate::client::requests::read_registers;
-use crate::client::session::{Action, Client};
-use crate::client::test_support::Completions;
+use crate::client::session::{Action, Client, Recorded, Request, Results};
 use crate::common::core_harness::{fill, Outcome, Pace};
 use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::Wait;
-use crate::error::RequestError;
+use crate::error::{RequestError, RequestErrorDetail};
 use crate::types::{AddressRange, Indexed, UnitId};
 
 /// The response timeout of the requests, unless a test gives another
 pub(super) const TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What a request without a response in time fails with
+pub(super) const TIMED_OUT: RequestError = RequestError(RequestErrorDetail::ResponseTimeout);
+
 /// The smallest step of the clock
 pub(super) const INSTANT: Duration = Duration::from_nanos(1);
 
 /// What reads of registers completed with, in order
-pub(super) type Reads = Completions<Vec<Indexed<u16>>>;
+pub(super) type Reads = Results<Vec<Indexed<u16>>>;
 
 /// What a read of the register at 0x10 completes with when it holds `value`
 pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
@@ -37,19 +37,18 @@ pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
 }
 
 /// A read of the holding register at 0x10 from `unit` with `timeout`, whose result goes to `reads`
-pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request {
+pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request<Recorded> {
     let range = AddressRange::try_from(0x10, 1).unwrap();
-    let promise = read_registers::Promise::new(reads.registers());
     Request::read_holding_registers(
         UnitId::new(unit),
         timeout,
         range.of_read_registers().unwrap(),
-        promise,
+        reads.sink(),
     )
 }
 
 /// [`read_within`] with [`TIMEOUT`]
-pub(super) fn read(reads: &Reads, unit: u8) -> Request {
+pub(super) fn read(reads: &Reads, unit: u8) -> Request<Recorded> {
     read_within(reads, unit, TIMEOUT)
 }
 
@@ -61,8 +60,8 @@ pub(crate) struct Harness {
 
 /// A client core and what it's run with
 struct Session {
-    client: Client<Promises>,
-    queue: VecDeque<Request>,
+    client: Client<Recorded>,
+    queue: VecDeque<Request<Recorded>>,
     written: Vec<u8>,
     /// why the core closed the session; it isn't polled again
     closed: Option<Fault>,
@@ -70,7 +69,7 @@ struct Session {
 
 impl Harness {
     /// `client` at the epoch
-    pub(crate) fn new(client: Client<Promises>) -> Self {
+    pub(crate) fn new(client: Client<Recorded>) -> Self {
         let mut harness = Self {
             session: Session {
                 client,
@@ -86,7 +85,7 @@ impl Harness {
     }
 
     /// Queue `request`, which the core takes at the current instant if it has room
-    pub(crate) fn send(&mut self, request: Request) {
+    pub(crate) fn send(&mut self, request: Request<Recorded>) {
         self.session.queue.push_back(request);
         self.receive(&[]);
     }

@@ -160,13 +160,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::message::{Promise, RequestDetails};
+    use crate::client::session::{Recorded, RequestDetails, Results};
     use crate::common::frame::{FrameHeader, FrameWriter, TxId};
     use crate::types::UnitId;
     use crate::DecodeLevel;
 
     /// The length of the frame `request` is formatted into with `header`
-    fn frame_length(header: FrameHeader, request: &RequestDetails) -> Result<usize, FormatError> {
+    fn frame_length(
+        header: FrameHeader,
+        request: &RequestDetails<Recorded>,
+    ) -> Result<usize, FormatError> {
         FrameWriter::new()
             .format_request(header, request.function(), request, DecodeLevel::nothing())
             .map(<[u8]>::len)
@@ -174,17 +177,17 @@ mod tests {
 
     /// The most values each write carries: 1968 coils in 246 bytes, and 123 registers in 246 bytes,
     /// both in a PDU of 252 bytes
-    fn largest_writes() -> [RequestDetails; 2] {
+    fn largest_writes() -> [RequestDetails<Recorded>; 2] {
         let coils = WriteMultiple::from(0, vec![true; 1968]).unwrap();
         let registers = WriteMultiple::from(0, vec![0u16; 123]).unwrap();
         [
             RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
                 LimitedWrite::coils(coils).unwrap(),
-                Promise::new(|_| {}),
+                Results::new(),
             )),
             RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(
                 LimitedWrite::registers(registers).unwrap(),
-                Promise::new(|_| {}),
+                Results::new(),
             )),
         ]
     }

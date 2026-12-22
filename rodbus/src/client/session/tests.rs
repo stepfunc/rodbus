@@ -11,8 +11,6 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::*;
-use crate::client::message::{Promises, Request};
-use crate::client::test_support::TIMED_OUT;
 use crate::common::core_harness::{at, fill};
 use crate::common::end::{EndReason, Fault};
 use crate::common::test_support::{mbap, register_value, READ_REGISTER};
@@ -34,8 +32,8 @@ enum Polled {
     Close(Fault),
 }
 
-impl From<Action<'_, Promises>> for Polled {
-    fn from(action: Action<'_, Promises>) -> Self {
+impl From<Action<'_, Recorded>> for Polled {
+    fn from(action: Action<'_, Recorded>) -> Self {
         match action {
             Action::Transmit { tx } => Polled::Transmit(tx.chunk().to_vec()),
             Action::Wait {
@@ -67,17 +65,17 @@ fn waits_until(deadline: MonotonicTime) -> Polled {
 }
 
 /// What `client` offers when polled at `now`
-fn poll(client: &mut Client<Promises>, now: MonotonicTime) -> Polled {
+fn poll(client: &mut Client<Recorded>, now: MonotonicTime) -> Polled {
     client.poll(now).into()
 }
 
 /// Hand `client` a request it has room for
-fn send(client: &mut Client<Promises>, request: Request) {
+fn send(client: &mut Client<Recorded>, request: Request<Recorded>) {
     assert!(client.send(request).is_ok(), "no room");
 }
 
 /// Write the request `client` offers at `offered`, which completes at `written`
-fn write(client: &mut Client<Promises>, offered: MonotonicTime, written: MonotonicTime) {
+fn write(client: &mut Client<Recorded>, offered: MonotonicTime, written: MonotonicTime) {
     match client.poll(offered) {
         Action::Transmit { tx } => tx.written(written),
         other => panic!("expected a request, got {:?}", Polled::from(other)),
@@ -85,7 +83,7 @@ fn write(client: &mut Client<Promises>, offered: MonotonicTime, written: Monoton
 }
 
 /// The read `client` offers when polled at `now`
-fn wait_to_read(client: &mut Client<Promises>, now: MonotonicTime) -> Read<'_, Client<Promises>> {
+fn wait_to_read(client: &mut Client<Recorded>, now: MonotonicTime) -> Read<'_, Client<Recorded>> {
     match client.poll(now) {
         Action::Wait {
             wait: Wait::Read { read, .. },
@@ -96,7 +94,7 @@ fn wait_to_read(client: &mut Client<Promises>, now: MonotonicTime) -> Read<'_, C
 
 /// Poll `client` at `polled` for a read, which completes with `bytes` at `completed`
 fn feed(
-    client: &mut Client<Promises>,
+    client: &mut Client<Recorded>,
     bytes: &[u8],
     polled: MonotonicTime,
     completed: MonotonicTime,
@@ -374,7 +372,7 @@ fn a_bad_header_read_with_a_request_closes_the_session_before_the_request_is_off
     }
 }
 
-// catches an end that drops the request it finds, which reports a shutdown, or misses one
+// catches an end that drops the request it finds without completing it, or misses one
 #[test]
 fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
     let fault = std::io::ErrorKind::BrokenPipe.into();
@@ -399,9 +397,7 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 #[cfg(feature = "serial")]
 mod rtu {
     use super::*;
-    use crate::client::message::Promise;
     use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-    use crate::client::test_support::Completions as Results;
     use crate::common::core_harness::plus;
     use crate::common::timing::MIN_RTU_SILENCE;
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
@@ -415,21 +411,20 @@ mod rtu {
     const SENDING: Duration = CHAR_TIME.saturating_mul(8);
 
     /// A write of 0x1234 to the holding register at 0x10 of `unit`, whose result goes to `writes`
-    fn write_register(writes: &Results<Indexed<u16>>, unit: u8) -> Request {
-        let promise = Promise::new(writes.callback());
+    fn write_register(writes: &Results<Indexed<u16>>, unit: u8) -> Request<Recorded> {
         let register = Indexed::new(0x10, 0x1234);
-        Request::write_single_register(UnitId::new(unit), TIMEOUT, register, promise)
+        Request::write_single_register(UnitId::new(unit), TIMEOUT, register, writes.sink())
     }
 
     /// A session on a port that opened at the epoch
-    fn rtu_client() -> Client<Promises> {
+    fn rtu_client() -> Client<Recorded> {
         Client::rtu(BAUD_RATE, at(0))
     }
 
     /// Check that the request `client` holds is offered once the line has been quiet for t3.5 since
     /// `quiet_from`, and that it reads nothing meanwhile
     fn assert_offered_t3_5_after(
-        client: &mut Client<Promises>,
+        client: &mut Client<Recorded>,
         quiet_from: MonotonicTime,
         request: Vec<u8>,
     ) {
@@ -442,7 +437,7 @@ mod rtu {
 
     /// A client whose read from unit 1 timed out, and which read `late` just before it wrote the
     /// next at 5100 ms, to the same unit
-    fn wrote_after_reading(reads: &Reads, late: &[u8]) -> Client<Promises> {
+    fn wrote_after_reading(reads: &Reads, late: &[u8]) -> Client<Recorded> {
         let mut client = rtu_client();
         send(&mut client, read(reads, 1));
         write(&mut client, at(100), at(100));
@@ -609,13 +604,12 @@ mod rtu {
     /// is written then
     fn assert_broadcast_completes<T, F>(make: F, pdu: &[u8], wrote: T)
     where
-        T: std::fmt::Debug + PartialEq + Send + 'static,
-        F: FnOnce(UnitId, Duration, Promise<T>) -> Request,
+        T: std::fmt::Debug + PartialEq + 'static,
+        F: FnOnce(UnitId, Duration, Results<T>) -> Request<Recorded>,
     {
         let writes = Results::new();
         let mut harness = Harness::new(rtu_client());
-        let promise = Promise::new(writes.callback());
-        harness.send(make(UnitId::broadcast(), TIMEOUT, promise));
+        harness.send(make(UnitId::broadcast(), TIMEOUT, writes.sink()));
         harness.send(read(&Reads::new(), 1));
         harness.advance(T3_5);
         let broadcast = rtu(0, pdu);
@@ -640,31 +634,27 @@ mod rtu {
     fn a_broadcast_write_completes_with_what_it_wrote_once_its_timeout_passed() {
         let coil = Indexed::new(0x10, true);
         assert_broadcast_completes(
-            |unit, timeout, promise| Request::write_single_coil(unit, timeout, coil, promise),
+            |unit, timeout, sink| Request::write_single_coil(unit, timeout, coil, sink),
             &[0x05, 0x00, 0x10, 0xFF, 0x00],
             coil,
         );
         let register = Indexed::new(0x10, 0x1234);
         assert_broadcast_completes(
-            |unit, timeout, promise| {
-                Request::write_single_register(unit, timeout, register, promise)
-            },
+            |unit, timeout, sink| Request::write_single_register(unit, timeout, register, sink),
             &[0x06, 0x00, 0x10, 0x12, 0x34],
             register,
         );
         let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
         let coils = LimitedWrite::coils(coils).unwrap();
         assert_broadcast_completes(
-            |unit, timeout, promise| Request::write_multiple_coils(unit, timeout, coils, promise),
+            |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, coils, sink),
             &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01],
             AddressRange::try_from(0x10, 2).unwrap(),
         );
         let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
         let registers = LimitedWrite::registers(registers).unwrap();
         assert_broadcast_completes(
-            |unit, timeout, promise| {
-                Request::write_multiple_registers(unit, timeout, registers, promise)
-            },
+            |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, registers, sink),
             &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34],
             AddressRange::try_from(0x10, 1).unwrap(),
         );
