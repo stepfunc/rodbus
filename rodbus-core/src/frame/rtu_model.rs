@@ -17,7 +17,7 @@ use crate::frame::buffer::ReadBuffer;
 use crate::frame::rtu::{DiscardReason, DiscardReport, RtuParser};
 use crate::frame::rtu_harness::*;
 use crate::frame::{FrameDestination, FrameHeader, FrameType, FramedReader, FunctionField};
-use crate::test_support::with_crc;
+use crate::test_support::{split, with_crc};
 
 /// The largest RTU frame: the address, the largest PDU and the CRC
 const MAX_RTU_FRAME_LENGTH: usize = 256;
@@ -266,6 +266,22 @@ fn function_code() -> impl Strategy<Value = u8> {
     ]
 }
 
+/// Gives the frame for `direction` that starts `bytes` a valid CRC where the model says it ends, if
+/// it tells the length, adding the bytes the frame lacks
+fn plant_crc(direction: Direction, bytes: &mut Vec<u8>) {
+    let PduLength::Known(pdu) = pdu_length(direction, &bytes[1..]) else {
+        return;
+    };
+    let length = frame_length(pdu);
+    if bytes.len() < length {
+        bytes.resize(length, 0xA5);
+    }
+    let framed = with_crc(&bytes[..length.checked_sub(2).unwrap()]);
+    for (byte, framed) in bytes[..length].iter_mut().zip(framed) {
+        *byte = framed;
+    }
+}
+
 /// Bytes that start like a frame: an address (often broadcast), a function code, five
 /// bytes that cover the byte count of both directions, an arbitrary tail; with a valid CRC
 /// planted where the model says the frame for `direction` ends about half the time; then
@@ -285,16 +301,7 @@ fn frame_like() -> impl Strategy<Value = Vec<u8>> {
             bytes.extend(fields);
             bytes.extend(tail);
             if plant {
-                if let PduLength::Known(pdu) = pdu_length(direction, &bytes[1..]) {
-                    let length = frame_length(pdu);
-                    if bytes.len() < length {
-                        bytes.resize(length, 0xA5);
-                    }
-                    let framed = with_crc(&bytes[..length.checked_sub(2).unwrap()]);
-                    for (byte, framed) in bytes[..length].iter_mut().zip(framed) {
-                        *byte = framed;
-                    }
-                }
+                plant_crc(direction, &mut bytes);
             }
             bytes.truncate(cut);
             bytes
@@ -462,19 +469,7 @@ impl Reads {
         match self {
             Reads::Whole => vec![stream],
             Reads::ByteByByte => bytes_of(stream),
-            Reads::Chunks(lengths) => {
-                let mut chunks = Vec::new();
-                let mut rest = stream;
-                for length in lengths.iter().cycle() {
-                    if rest.is_empty() {
-                        break;
-                    }
-                    let (chunk, tail) = rest.split_at_checked(*length).unwrap_or((rest, &[]));
-                    chunks.push(chunk);
-                    rest = tail;
-                }
-                chunks
-            }
+            Reads::Chunks(lengths) => split(stream, lengths),
         }
     }
 }

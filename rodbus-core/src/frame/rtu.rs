@@ -839,6 +839,7 @@ mod tests {
     fn waits_for_known_function_codes_and_drops_a_byte_for_the_others() {
         for function in 0..=u8::MAX {
             let known = KNOWN_FUNCTION_CODES.contains(&function);
+            let unknown = started(bad_frame(FrameParseError::UnknownFunctionCode(function)));
             let readers: [(NewReader, bool); 2] = [
                 (request_reader, known),
                 (response_reader, known || function & 0x80 != 0),
@@ -848,13 +849,7 @@ mod tests {
                 let (outcomes, warnings) = read_reported(&mut reader, &[&[UNIT_ID], &[function]]);
                 assert_eq!(outcomes, []);
                 // the address is dropped, and the function code alone can't tell yet
-                let expected = if known {
-                    vec![]
-                } else {
-                    vec![started(bad_frame(FrameParseError::UnknownFunctionCode(
-                        function,
-                    )))]
-                };
+                let expected = Vec::from_iter((!known).then_some(unknown));
                 assert_eq!(warnings, expected, "{function:#04X}");
                 assert_eq!(dropped(&reader), usize::from(!known));
             }

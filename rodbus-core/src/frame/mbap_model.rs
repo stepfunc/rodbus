@@ -16,7 +16,7 @@ use crate::frame::mbap::constants::{HEADER_LENGTH, MAX_FRAME_LENGTH};
 use crate::frame::mbap::format_mbap;
 use crate::frame::mbap_harness::{read_chunks, MockBody, Outcome};
 use crate::frame::{FrameHeader, FramedReader, FunctionField, TxId};
-use crate::test_support::mbap;
+use crate::test_support::{mbap, split};
 
 /// The length field of a frame carrying the largest PDU: the unit id and 253 bytes
 const LARGEST_LENGTH: u16 = 254;
@@ -144,20 +144,6 @@ fn check_format_mbap(frame: &MbapFrame) {
     .unwrap();
     let len = cursor.position();
     assert_eq!(&buffer[..len], frame.encode());
-}
-
-/// Splits `stream` into chunks of the given sizes, starting over at the first when they run out
-fn split<'a>(mut stream: &'a [u8], sizes: &[usize]) -> Vec<&'a [u8]> {
-    let mut chunks = Vec::new();
-    for size in sizes.iter().cycle() {
-        if stream.is_empty() {
-            break;
-        }
-        let (chunk, rest) = stream.split_at_checked(*size).unwrap_or((stream, &[]));
-        chunks.push(chunk);
-        stream = rest;
-    }
-    chunks
 }
 
 /// The index of the chunk holding the byte at `offset` of the stream the chunks split

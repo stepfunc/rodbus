@@ -78,22 +78,24 @@ pub(crate) fn arm<E: FnOnce() + Send + 'static>(expired: E) -> Finished {
     };
     std::thread::spawn(move || {
         use std::sync::mpsc::RecvTimeoutError;
-        if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(WATCHDOG) {
-            expired();
-            if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(ABORT_GRACE) {
-                // the test may finish after the timeout, so only abort if it hasn't settled first
-                if settled.swap(true, Ordering::SeqCst) {
-                    return;
-                }
-                // the test harness captures eprintln!, and the capture is lost when aborting
-                drop(writeln!(
-                    std::io::stderr(),
-                    "test {name} didn't finish within {WATCHDOG:?} of wall-clock time, \
-                     and didn't fail within {ABORT_GRACE:?} more; aborting"
-                ));
-                std::process::abort();
-            }
+        if done_rx.recv_timeout(WATCHDOG) != Err(RecvTimeoutError::Timeout) {
+            return;
         }
+        expired();
+        if done_rx.recv_timeout(ABORT_GRACE) != Err(RecvTimeoutError::Timeout) {
+            return;
+        }
+        // the test may finish after the timeout, so only abort if it hasn't settled first
+        if settled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // the test harness captures eprintln!, and the capture is lost when aborting
+        drop(writeln!(
+            std::io::stderr(),
+            "test {name} didn't finish within {WATCHDOG:?} of wall-clock time, \
+             and didn't fail within {ABORT_GRACE:?} more; aborting"
+        ));
+        std::process::abort();
     });
     finished
 }
@@ -165,6 +167,20 @@ pub(crate) fn copy_into(space: &mut [u8], bytes: &[u8]) -> usize {
         .zip(bytes)
         .map(|(dest, src)| *dest = *src)
         .count()
+}
+
+/// Splits `stream` into chunks of the given sizes, starting over at the first when they run out
+pub(crate) fn split<'a>(mut stream: &'a [u8], sizes: &[usize]) -> Vec<&'a [u8]> {
+    let mut chunks = Vec::new();
+    for size in sizes.iter().cycle() {
+        if stream.is_empty() {
+            break;
+        }
+        let (chunk, rest) = stream.split_at_checked(*size).unwrap_or((stream, &[]));
+        chunks.push(chunk);
+        stream = rest;
+    }
+    chunks
 }
 
 /// What `reader` produces once `bytes` arrive at `now`: each whole frame, up to the first error
