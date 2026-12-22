@@ -176,7 +176,7 @@ mod tests {
 
     use super::*;
     use crate::serial::test_util::{
-        assert_waited, rtu, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
     };
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
@@ -505,26 +505,6 @@ mod tests {
             assert_eq!(channel.enable().await, Err(Shutdown));
         })
         .await;
-    }
-
-    /// What the peer at the other end of the port sees when it reads without waiting
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum PeerView {
-        /// the read waits for data: the port is still open
-        Open,
-        /// the read returns end of file: the port was dropped
-        Closed,
-    }
-
-    impl PeerView {
-        fn of(peer: &mut tokio::io::DuplexStream) -> Self {
-            let mut byte = [0u8; 1];
-            match tokio_test::task::spawn(tokio::io::AsyncReadExt::read(peer, &mut byte)).poll() {
-                std::task::Poll::Pending => Self::Open,
-                std::task::Poll::Ready(Ok(0)) => Self::Closed,
-                other => panic!("the peer read {other:?}"),
-            }
-        }
     }
 
     /// Records each state with what the peer sees of the port at the moment it's reported

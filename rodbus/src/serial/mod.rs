@@ -140,6 +140,26 @@ pub(crate) mod test_util {
     /// A path that can't be opened, so every attempt to open the port fails
     pub(crate) const UNOPENABLE: &str = "/dev/rodbus-does-not-exist";
 
+    /// What the peer at the other end of an in-memory port sees when it reads without waiting
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PeerView {
+        /// the read waits for data: the port is still open
+        Open,
+        /// the read returns end of file: the port was dropped
+        Closed,
+    }
+
+    impl PeerView {
+        pub(crate) fn of(peer: &mut tokio::io::DuplexStream) -> Self {
+            let mut byte = [0u8; 1];
+            match tokio_test::task::spawn(tokio::io::AsyncReadExt::read(peer, &mut byte)).poll() {
+                std::task::Poll::Pending => Self::Open,
+                std::task::Poll::Ready(Ok(0)) => Self::Closed,
+                other => panic!("the peer read {other:?}"),
+            }
+        }
+    }
+
     /// The delay [`RecordingRetry`] returns for every retry
     pub(crate) const DELAY: Duration = Duration::from_secs(1);
 

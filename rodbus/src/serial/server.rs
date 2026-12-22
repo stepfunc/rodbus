@@ -157,6 +157,8 @@ where
         if let SessionEnd::Shutdown = self.session.run(&mut phys).await {
             return Err(Shutdown);
         }
+        // closed before the wait, which would otherwise hold the port open for as long as it lasts
+        drop(phys);
         // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
         let delay = self.retry.after_disconnect();
         tracing::warn!("waiting {:?} to reopen port", delay);
@@ -178,7 +180,7 @@ mod tests {
         decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
     };
     use crate::serial::test_util::{
-        assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
     use crate::{DataBits, FlowControl, Parity, StopBits};
@@ -407,6 +409,44 @@ mod tests {
             assert_eq!(returned_at - started, DELAY);
             assert_eq!(retry.try_recv(), Err(TryRecvError::Disconnected));
             read_until_closed(&mut peer).await;
+        })
+        .await;
+    }
+
+    /// Records what the peer sees of the port when the task asks for a delay after a disconnect
+    struct PeerWatcher {
+        peer: tokio::io::DuplexStream,
+        seen: tokio::sync::mpsc::UnboundedSender<PeerView>,
+    }
+
+    impl RetryStrategy for PeerWatcher {
+        fn reset(&mut self) {}
+
+        fn after_failed_connect(&mut self) -> Duration {
+            DELAY
+        }
+
+        fn after_disconnect(&mut self) -> Duration {
+            self.seen.send(PeerView::of(&mut self.peer)).unwrap();
+            DELAY
+        }
+    }
+
+    // catches a task that holds the failed port open while it waits to reopen it
+    #[tokio::test(start_paused = true)]
+    async fn the_port_is_closed_before_the_wait_to_reopen_it() {
+        watchdog(async {
+            let (port, mut peer) = tokio::io::duplex(64);
+            // the end of file ends the session
+            peer.shutdown().await.unwrap();
+            let (seen, mut views) = tokio::sync::mpsc::unbounded_channel();
+            let (_handle, mut task) = RtuServer::new("unused", SerialSettings::default())
+                .retry(Box::new(PeerWatcher { peer, seen }))
+                .build(handlers());
+
+            let port = OpenPort::Phys(PhysLayer::new_duplex(port));
+            assert_eq!(task.run_port(port).await, Ok(()));
+            assert_eq!(views.try_recv(), Ok(PeerView::Closed));
         })
         .await;
     }
