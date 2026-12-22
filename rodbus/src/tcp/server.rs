@@ -171,7 +171,10 @@ where
     ///
     /// The listener, and any TLS handshakes still running, are closed before the sessions are
     /// waited for, since a session ends only once the handler it's in returns.
-    pub(crate) async fn run(mut self: Box<Self>) {
+    pub(crate) async fn run(mut self: Box<Self>)
+    where
+        T: Send + 'static,
+    {
         self.serve().await;
         let Self {
             acceptor,
@@ -186,7 +189,10 @@ where
     }
 
     /// Accept connections and start their sessions until the stop is requested
-    async fn serve(&mut self) {
+    async fn serve(&mut self)
+    where
+        T: Send + 'static,
+    {
         loop {
             // a finished handshake frees its place, and can't starve accepts since the
             // handshakes are bounded
@@ -263,7 +269,10 @@ where
     ///
     /// The sessions whose end has been seen are forgotten before anyone is evicted, so they don't
     /// count.
-    fn start(&mut self, mut phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr) {
+    fn start(&mut self, mut phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr)
+    where
+        T: Send + 'static,
+    {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
         tracing::info!(
@@ -361,7 +370,7 @@ mod tests {
 
     /// Spawn the server that `server` configures for `handlers` on `listener`, in place of the
     /// address it would bind, assembled by [`TcpOptions::build`] and run by `ServerTask::run`
-    fn spawn_server_for<T: RequestHandler>(
+    fn spawn_server_for<T: RequestHandler + Send + 'static>(
         server: TcpServer,
         listener: FaultyListener,
         handlers: ServerHandlerMap<T>,
@@ -701,12 +710,14 @@ mod tests {
     }
 
     /// Start a session over a pipe of [`PIPE`] bytes, and return its peer
-    fn duplex_session<T: RequestHandler>(sessions: &mut Sessions<T>) -> tokio::io::DuplexStream {
+    fn duplex_session<T: RequestHandler + Send + 'static>(
+        sessions: &mut Sessions<T>,
+    ) -> tokio::io::DuplexStream {
         duplex_session_of(sessions, PIPE)
     }
 
     /// Start a session over a pipe of `size` bytes, and return its peer
-    fn duplex_session_of<T: RequestHandler>(
+    fn duplex_session_of<T: RequestHandler + Send + 'static>(
         sessions: &mut Sessions<T>,
         size: usize,
     ) -> tokio::io::DuplexStream {
@@ -1113,7 +1124,7 @@ mod tests {
         }
 
         /// Spawn the server `server` configures for `handlers` over in-memory connections
-        fn spawn_with<T: RequestHandler>(
+        fn spawn_with<T: RequestHandler + Send + 'static>(
             server: TcpServer,
             handlers: ServerHandlerMap<T>,
         ) -> Server {

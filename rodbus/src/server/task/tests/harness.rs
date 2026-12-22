@@ -40,7 +40,7 @@ pub(super) fn run_session<T, F>(
     new: F,
 ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>)
 where
-    T: RequestHandler,
+    T: RequestHandler + Send + 'static,
     F: FnOnce(ServerObserver) -> SessionTask<T>,
 {
     let (handle, control) = pair(DecodeLevel::nothing());

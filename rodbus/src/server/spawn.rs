@@ -88,13 +88,19 @@ impl<T: RequestHandler> ServerTask<T> {
     /// handler that is running when the server is stopped delays it until that handler returns, and
     /// so does a session waiting to lock its handler, so don't hold a handler's lock while waiting
     /// for the task.
-    pub fn run(self) -> impl Future<Output = ()> + Send {
+    pub fn run(self) -> impl Future<Output = ()> + Send
+    where
+        T: Send + 'static,
+    {
         self.inner.run().instrument(self.span)
     }
 }
 
 impl<T: RequestHandler> ServerTaskInner<T> {
-    async fn run(self) {
+    async fn run(self)
+    where
+        T: Send + 'static,
+    {
         match self {
             Self::Tcp(task) => task.run().await,
             #[cfg(test)]
@@ -130,7 +136,7 @@ fn create_tcp<T: RequestHandler>(
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[doc(hidden)]
-pub async fn spawn_tcp_server_task<T: RequestHandler>(
+pub async fn spawn_tcp_server_task<T: RequestHandler + Send + 'static>(
     max_sessions: usize,
     addr: SocketAddr,
     handlers: ServerHandlerMap<T>,
@@ -171,7 +177,7 @@ pub fn create_tcp_server_task<T: RequestHandler>(
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "serial")]
 #[doc(hidden)]
-pub fn spawn_rtu_server_task<T: RequestHandler>(
+pub fn spawn_rtu_server_task<T: RequestHandler + Send + 'static>(
     path: &str,
     settings: crate::serial::SerialSettings,
     retry: Box<dyn crate::retry::RetryStrategy>,
@@ -210,7 +216,7 @@ pub fn create_rtu_server_task<T: RequestHandler>(
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "enable-tls")]
 #[doc(hidden)]
-pub async fn spawn_tls_server_task<T: RequestHandler>(
+pub async fn spawn_tls_server_task<T: RequestHandler + Send + 'static>(
     max_sessions: usize,
     addr: SocketAddr,
     handlers: ServerHandlerMap<T>,
@@ -258,7 +264,7 @@ pub fn create_tls_server_task<T: RequestHandler>(
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
 #[cfg(feature = "enable-tls")]
 #[doc(hidden)]
-pub async fn spawn_tls_server_task_with_authz<T: RequestHandler>(
+pub async fn spawn_tls_server_task_with_authz<T: RequestHandler + Send + 'static>(
     max_sessions: usize,
     addr: SocketAddr,
     handlers: ServerHandlerMap<T>,

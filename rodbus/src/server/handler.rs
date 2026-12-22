@@ -26,7 +26,7 @@ use crate::types::*;
 ///
 /// A method that an implementation doesn't override answers with
 /// [`ExceptionCode::IllegalFunction`].
-pub trait RequestHandler: Send + 'static {
+pub trait RequestHandler {
     /// Moves a server handler implementation into an `Arc<Mutex<Box<Self>>>`
     /// suitable for passing to the server
     fn wrap(self) -> Arc<Mutex<Box<Self>>>
