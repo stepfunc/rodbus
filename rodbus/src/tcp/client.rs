@@ -89,9 +89,9 @@ impl TcpTaskConnectionHandler {
     /// The span a client's task runs in, which names the host it connects to
     pub(crate) fn span(&self, host: &HostAddr) -> tracing::Span {
         match self {
-            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = ?host),
+            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = %host),
             #[cfg(feature = "enable-tls")]
-            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = ?host),
+            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = %host),
         }
     }
 

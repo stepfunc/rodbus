@@ -23,7 +23,8 @@ impl std::fmt::Display for HostAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match &self.addr {
             HostType::Dns(x) => write!(f, "{}:{}", x, self.port),
-            HostType::IpAddr(x) => write!(f, "{}:{}", x, self.port),
+            // puts an IPv6 address in brackets
+            HostType::IpAddr(x) => write!(f, "{}", SocketAddr::new(*x, self.port)),
         }
     }
 }

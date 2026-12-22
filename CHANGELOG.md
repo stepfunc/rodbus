@@ -23,6 +23,7 @@
 * :bug: A client request no longer hangs when the runtime of the client's task is shut down as it is made. It fails with `Shutdown`. See [#402](https://github.com/stepfunc/rodbus/issues/402).
 * :bug: Bindings: enabling or disabling a client channel no longer fails when its request queue is full or after a shutdown. See [#402](https://github.com/stepfunc/rodbus/issues/402).
 * :wrench: A TCP or TLS client's transaction ids start at 0 on each connection instead of counting on from the last one. See [#440](https://github.com/stepfunc/rodbus/pull/440).
+* :wrench: A client's logs name its endpoint as `host:port`, with an IPv6 address in brackets, in its span and in `HostAddr`'s `Display`. Disabling or shutting down a client no longer logs a warning, and a TLS client logs that it connected once the handshake is done.
 * :wrench: `default_retry_strategy()` waits at most 10 seconds between attempts instead of 60. `RtuServer` uses it too. The bindings' default was already 10 seconds. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 
 ### 1.6.0 ###
