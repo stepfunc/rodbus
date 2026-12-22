@@ -606,12 +606,22 @@ mod tests {
         task: JoinHandle<(SessionEnd, ClientLoop)>,
     }
 
+    /// `pipe` as the client's end of its transport: a serial line opens now, and is timed at the
+    /// baud rate of [`rtu::BAUD_RATE`]
+    fn layer(format: &RequestFormat, pipe: DuplexStream) -> PhysLayer {
+        match format {
+            RequestFormat::Tcp => PhysLayer::new_duplex(pipe),
+            #[cfg(feature = "serial")]
+            RequestFormat::Rtu => PhysLayer::new_serial_duplex(pipe, rtu::BAUD_RATE),
+        }
+    }
+
     impl Session {
         /// Run a session of `client_loop` over a pipe of `capacity` bytes in each direction
         fn run(mut client_loop: ClientLoop, capacity: usize) -> Self {
             let (local, peer) = tokio::io::duplex(capacity);
             let task = tokio::spawn(async move {
-                let mut phys = PhysLayer::new_duplex(local);
+                let mut phys = layer(&client_loop.framing.format, local);
                 let ended = client_loop.run(&mut phys).await;
                 (ended, client_loop)
             });

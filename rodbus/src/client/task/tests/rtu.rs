@@ -8,14 +8,49 @@
 
 use super::*;
 use crate::common::frame::FrameDestination;
-use crate::serial::test_util::rtu;
+use crate::serial::test_util::{
+    assert_waited, rtu, CHAR_TIME_AT_9600, T3_5_AT_9600, TIMER_RESOLUTION,
+};
+
+/// The baud rate of the sessions under test, and of the lines they run over
+pub(super) const BAUD_RATE: u32 = 9600;
 
 impl Setup {
     pub(super) fn rtu() -> Self {
-        Self::new(ClientFraming::rtu(
-            crate::serial::SerialSettings::default().baud_rate,
-        ))
+        Self::new(ClientFraming::rtu(BAUD_RATE))
     }
+}
+
+impl Session {
+    /// [`Self::expect`], returning when the bytes had all been read
+    async fn expect_at(&mut self, expected: &[u8]) -> Instant {
+        self.expect(expected).await;
+        Instant::now()
+    }
+}
+
+/// How long a frame of `length` bytes takes to send at [`BAUD_RATE`]
+pub(super) fn on_the_line(length: usize) -> Duration {
+    let length = u32::try_from(length).unwrap();
+    CHAR_TIME_AT_9600.checked_mul(length).unwrap()
+}
+
+/// How long after a broadcast `frame` was written the client's next request may follow
+fn turnaround(frame: &[u8]) -> Duration {
+    on_the_line(frame.len()).checked_add(TIMEOUT).unwrap()
+}
+
+/// Check that a request of 8 bytes timed out `elapsed` after it was made on a line that just
+/// opened: once [`TIMEOUT`] passed, give or take the gap before the request and the time to send
+/// it
+fn assert_timed_out(elapsed: Duration) {
+    // each of the two waits may end a timer's resolution late
+    const LATEST: Duration = TIMEOUT
+        .saturating_add(T3_5_AT_9600)
+        .saturating_add(CHAR_TIME_AT_9600.saturating_mul(8))
+        .saturating_add(TIMER_RESOLUTION.saturating_mul(2));
+    assert!(elapsed >= TIMEOUT, "{elapsed:?} < {TIMEOUT:?}");
+    assert!(elapsed <= LATEST, "{elapsed:?} > {LATEST:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -61,27 +96,23 @@ async fn an_rtu_response_after_bytes_that_cant_start_a_frame_is_read() {
 async fn an_rtu_request_times_out_under_continuing_noise_and_the_session_carries_on() {
     watchdog(async {
         let (channel, mut session) = Setup::rtu().spawn();
+        let start = Instant::now();
         let request = {
             let request = read_register(&channel, 2);
             tokio::spawn(async move { (request.await.unwrap(), Instant::now()) })
         };
         session.read::<8>().await;
-        // the deadline started when the request was written, which the paused clock doesn't
-        // see take any time
-        let sent = Instant::now();
         // a read response announcing 251 bytes, then a byte every 20 ms past the deadline, so
         // the line never goes silent and the frame never completes
         session.send(&[0x02, 0x03, 0xFB]).await;
-        while sent.elapsed() < TIMEOUT + Duration::from_millis(200) {
+        while start.elapsed() < TIMEOUT + Duration::from_millis(200) {
             tokio::time::sleep(Duration::from_millis(20)).await;
             session.send(&[0x55]).await;
         }
         let (result, completed) = request.await.unwrap();
         assert_eq!(result, Err(RequestError::ResponseTimeout));
-        // at its deadline, while the noise went on; tokio rounds timers up to the millisecond
-        let elapsed = completed.duration_since(sent);
-        assert!(elapsed >= TIMEOUT, "{elapsed:?}");
-        assert!(elapsed <= TIMEOUT + Duration::from_millis(1), "{elapsed:?}");
+        // while the noise went on
+        assert_timed_out(completed.duration_since(start));
 
         // once the line goes silent, the same session reads the next response
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -127,61 +158,57 @@ async fn an_rtu_request_answered_only_by_another_unit_times_out() {
         session.send(&rtu(1, &register_value(0x1111))).await;
 
         assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_timed_out(start.elapsed());
     })
     .await;
 }
 
 // Serial Line V1.02 2.1, 2.4.1: nothing answers a broadcast, and the master waits the turnaround
-// delay, here the request's timeout, before its next request
+// delay, here the request's timeout from the end of the transmission, before its next request
 #[tokio::test(start_paused = true)]
 async fn a_broadcast_write_succeeds_with_what_it_wrote_once_its_timeout_passes() {
     watchdog(async {
         let (channel, mut session) = Setup::rtu().spawn();
         let param = RequestParam::new(UnitId::broadcast(), TIMEOUT);
 
-        let start = Instant::now();
-        let (result, ()) = tokio::join!(
+        let request = rtu(0, &[0x05, 0x00, 0x10, 0xFF, 0x00]);
+        let (result, written) = tokio::join!(
             channel.write_single_coil(param, Indexed::new(0x10, true)),
             async {
-                session
-                    .expect(&rtu(0, &[0x05, 0x00, 0x10, 0xFF, 0x00]))
-                    .await;
+                let written = session.expect_at(&request).await;
                 // a stray frame during the delay doesn't end it
                 session.send(&rtu(1, &[0x05, 0x00, 0x10, 0xFF, 0x00])).await;
+                written
             }
         );
         assert_eq!(result, Ok(Indexed::new(0x10, true)));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_waited(written.elapsed(), turnaround(&request));
 
-        let start = Instant::now();
         let request = rtu(0, &[0x06, 0x00, 0x10, 0x12, 0x34]);
-        let (result, ()) = tokio::join!(
+        let (result, written) = tokio::join!(
             channel.write_single_register(param, Indexed::new(0x10, 0x1234)),
-            session.expect(&request)
+            session.expect_at(&request)
         );
         assert_eq!(result, Ok(Indexed::new(0x10, 0x1234)));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_waited(written.elapsed(), turnaround(&request));
 
-        let start = Instant::now();
         let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
         let request = rtu(0, &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01]);
-        let (result, ()) = tokio::join!(
+        let (result, written) = tokio::join!(
             channel.write_multiple_coils(param, coils),
-            session.expect(&request)
+            session.expect_at(&request)
         );
         assert_eq!(result, Ok(AddressRange::try_from(0x10, 2).unwrap()));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_waited(written.elapsed(), turnaround(&request));
 
-        let start = Instant::now();
         let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
         let request = rtu(0, &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34]);
-        let (result, ()) = tokio::join!(
+        let (result, written) = tokio::join!(
             channel.write_multiple_registers(param, registers),
-            session.expect(&request)
+            session.expect_at(&request)
         );
         assert_eq!(result, Ok(AddressRange::try_from(0x10, 1).unwrap()));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_waited(written.elapsed(), turnaround(&request));
     })
     .await;
 }
@@ -206,12 +233,12 @@ async fn the_next_request_waits_the_turnaround_delay_after_a_broadcast_is_sent()
         // the pipe holds only part of the frame, so the write lasts until the peer reads it
         tokio::time::sleep(SENDING).await;
         let next = read_register(&channel, 1);
-        session
-            .expect(&rtu(0, &[0x06, 0x00, 0x10, 0x12, 0x34]))
-            .await;
+        let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x12, 0x34]);
+        session.expect(&broadcast).await;
 
         session.expect(&rtu(1, &READ_REGISTER)).await;
-        assert_eq!(start.elapsed(), SENDING + TIMEOUT);
+        let expected = SENDING.checked_add(turnaround(&broadcast)).unwrap();
+        assert_waited(start.elapsed(), expected);
         assert_eq!(write.await.unwrap(), Ok(Indexed::new(0x10, 0x1234)));
         drop(next);
     })
@@ -250,7 +277,7 @@ async fn a_broadcast_read_goes_to_address_zero_and_times_out() {
         session.send(&rtu(0, &register_value(0x2222))).await;
 
         assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        assert_timed_out(start.elapsed());
     })
     .await;
 }
