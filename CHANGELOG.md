@@ -2,6 +2,7 @@
 * :shield: A TLS server runs its handshakes concurrently, up to 16 at once or as `TcpServer::max_handshakes` sets, and closes a new connection over that limit at once, so a peer that stalls its handshake no longer holds up other clients. See [#405](https://github.com/stepfunc/rodbus/issues/405).
 * :star: `TcpServer` and `RtuServer` build Rust servers with optional settings and return a `ServerTask` that runs in the server's tracing span. The `spawn_*_server_task` and `create_*_server_task` functions still work but are hidden from the docs. See [#417](https://github.com/stepfunc/rodbus/issues/417).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
+* :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
 
 ### 1.6.0 ###
 * :rotating_light: **Security advisory:** an unauthenticated peer could make a TCP or TLS server unavailable. Affects 0.9.0 through 1.5.0. See [GHSA-x8fh-359r-wgxm](https://github.com/stepfunc/rodbus/security/advisories/GHSA-x8fh-359r-wgxm), [#213](https://github.com/stepfunc/rodbus/pull/213) and [#214](https://github.com/stepfunc/rodbus/pull/214).

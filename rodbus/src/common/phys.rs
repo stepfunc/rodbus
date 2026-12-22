@@ -215,13 +215,13 @@ impl PhysLayer {
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(x) => x.write(data).await,
             #[cfg(feature = "enable-tls")]
-            PhysLayerImpl::Tls(x) => x.write_all(data).await,
+            PhysLayerImpl::Tls(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(test)]
             PhysLayerImpl::Mock(x) => x.write_all(data).await,
             #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.write_all(data).await,
             #[cfg(all(test, feature = "enable-tls"))]
-            PhysLayerImpl::TlsDuplex(x) => x.write_all(data).await,
+            PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(all(test, feature = "serial"))]
             PhysLayerImpl::SerialDuplex(x) => x.write(data).await,
         }
@@ -240,17 +240,28 @@ impl PhysLayer {
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(x) => x.write_now(data).await,
             #[cfg(feature = "enable-tls")]
-            PhysLayerImpl::Tls(x) => x.write_all(data).await,
+            PhysLayerImpl::Tls(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(test)]
             PhysLayerImpl::Mock(x) => x.write_all(data).await,
             #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.write_all(data).await,
             #[cfg(all(test, feature = "enable-tls"))]
-            PhysLayerImpl::TlsDuplex(x) => x.write_all(data).await,
+            PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(all(test, feature = "serial"))]
             PhysLayerImpl::SerialDuplex(x) => x.write_now(data).await,
         }
     }
+}
+
+/// Write all of `data` to a TLS stream, then flush it: tokio-rustls returns from a write once rustls
+/// took the data, which can leave part of it unsent, and a later read doesn't send it
+#[cfg(feature = "enable-tls")]
+async fn write_flushed<S: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    data: &[u8],
+) -> std::io::Result<()> {
+    stream.write_all(data).await?;
+    stream.flush().await
 }
 
 /// Log a write of `data` at `level`
@@ -325,6 +336,58 @@ mod tests {
 
             <tokio::net::TcpStream as Socket>::set_nodelay(&stream);
             assert!(stream.nodelay().unwrap());
+        })
+        .await;
+    }
+
+    /// The server's end of a TLS connection over a pipe that holds less than a frame, and the client
+    #[cfg(feature = "enable-tls")]
+    async fn tls_over_a_small_pipe() -> (
+        PhysLayer,
+        tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
+    ) {
+        use crate::tcp::tls::test_util::{handshake_as_client, server_config};
+        use crate::tcp::tls::{handshake_timeout, MinTlsVersion};
+
+        let (local, peer) = tokio::io::duplex(64);
+        let config = server_config(MinTlsVersion::V1_2);
+        // a TLS 1.3 server sends session tickets after the client is done, which would fill the pipe
+        let versions = sfio_rustls_config::ProtocolVersions::new().enable_v12();
+        let (server, client) = tokio::join!(
+            config.handle_connection(handshake_timeout(), local, None),
+            handshake_as_client(peer, versions)
+        );
+        let Ok((phys, _)) = server else {
+            panic!("the handshake failed");
+        };
+        (phys, client.unwrap())
+    }
+
+    // catches a write that returns once rustls took the frame: what didn't fit the socket then
+    // stays in its buffer, since reading never sends it
+    #[cfg(feature = "enable-tls")]
+    #[tokio::test(start_paused = true)]
+    async fn a_tls_write_returns_once_the_whole_frame_is_on_the_socket() {
+        const FRAME: [u8; 260] = [0xAB; 260];
+        const LEVEL: PhysDecodeLevel = PhysDecodeLevel::Nothing;
+
+        crate::common::test_support::watchdog(async {
+            let (mut phys, mut client) = tls_over_a_small_pipe().await;
+            let mut received = [0; FRAME.len()];
+
+            let mut write = tokio_test::task::spawn(phys.write(&FRAME, LEVEL));
+            assert!(write.poll().is_pending());
+            let (written, read) = tokio::join!(write, client.read_exact(&mut received));
+            written.unwrap();
+            read.unwrap();
+            assert_eq!(received, FRAME);
+
+            let mut write = tokio_test::task::spawn(phys.write_now(&FRAME, LEVEL));
+            assert!(write.poll().is_pending());
+            let (written, read) = tokio::join!(write, client.read_exact(&mut received));
+            written.unwrap();
+            read.unwrap();
+            assert_eq!(received, FRAME);
         })
         .await;
     }
