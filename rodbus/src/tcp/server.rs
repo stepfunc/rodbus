@@ -158,9 +158,25 @@ where
     T: RequestHandler,
     L: Listen,
 {
-    /// Run until the handle is dropped or shutdown is requested. The sessions, and any TLS
-    /// handshakes still running, end with the task.
-    pub(crate) async fn run(&mut self) {
+    /// Run until the handle is dropped or shutdown is requested, and every session has ended
+    ///
+    /// The listener, and any TLS handshakes still running, are closed before the sessions are
+    /// waited for, since a session ends only once the handler it's in returns.
+    pub(crate) async fn run(mut self: Box<Self>) {
+        self.serve().await;
+        let Self {
+            acceptor,
+            connections,
+            mut sessions,
+            ..
+        } = *self;
+        drop((acceptor, connections));
+        // the stop has reached every session, evicted ones included
+        sessions.tasks.shutdown().await;
+    }
+
+    /// Accept connections and start their sessions until the stop is requested
+    async fn serve(&mut self) {
         loop {
             // a finished handshake frees its place, and can't starve accepts since the
             // handshakes are bounded
@@ -827,6 +843,35 @@ mod tests {
     async fn a_session_whose_sessions_are_dropped_in_a_handler_handles_and_answers_nothing_more() {
         let stopped = watchdog(stop_in_a_handler(StopInAHandler::DropTheSessions)).await;
         assert_eq!(stopped, (1, Vec::new()));
+    }
+
+    // catches a server that ends while a session is still in a handler, and one that keeps its
+    // listener open until the handler returns
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_server_closes_its_listener_and_ends_once_a_running_handler_returns() {
+        watchdog(async {
+            let (handler, mut hold) = HeldReads::new();
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (handle, task) = spawn_server_for(
+                in_memory(),
+                listener,
+                ServerHandlerMap::single(UnitId::new(1), handler.wrap()),
+            );
+            let (mut peer, addr) = peers.connect();
+            peers.accepts(addr).await;
+            peer.write_all(&read_one_coil(1)).await.unwrap();
+            hold.started.recv().await.unwrap();
+
+            handle.shutdown();
+            // the listener's end of the channel closes with it
+            assert_eq!(peers.accepted.recv().await, None);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!task.is_finished());
+
+            hold.release.send(()).unwrap();
+            task.await.unwrap();
+        })
+        .await;
     }
 
     /// Forget the sessions whose end has been seen, until no more than `live` are left
