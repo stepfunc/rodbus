@@ -80,24 +80,6 @@ pub trait RequestHandler {
     }
 }
 
-/// Trait useful for converting None into IllegalDataAddress
-pub trait IllegalAddressConversion<T> {
-    /// convert into a Result of the value
-    fn to_result(self) -> Result<T, ExceptionCode>;
-}
-
-impl<T> IllegalAddressConversion<T> for Option<&T>
-where
-    T: Copy,
-{
-    fn to_result(self) -> Result<T, ExceptionCode> {
-        match self {
-            None => Err(ExceptionCode::IllegalDataAddress),
-            Some(x) => Ok(*x),
-        }
-    }
-}
-
 /// Authorization result
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
@@ -159,19 +141,6 @@ mod tests {
         assert_eq!(
             handler.write_multiple_registers(registers),
             Err(ExceptionCode::IllegalFunction)
-        );
-    }
-
-    #[test]
-    fn a_present_value_converts_to_itself() {
-        assert_eq!(Some(&0x1234u16).to_result(), Ok(0x1234));
-    }
-
-    #[test]
-    fn a_missing_value_converts_to_illegal_data_address() {
-        assert_eq!(
-            None::<&u16>.to_result(),
-            Err(ExceptionCode::IllegalDataAddress)
         );
     }
 }

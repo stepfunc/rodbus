@@ -18,9 +18,7 @@ pub use spawn::*;
 pub use tcp_server::*;
 
 #[doc(inline)]
-pub use rodbus_core::server::{
-    Authorization, IllegalAddressConversion, RequestHandler, WriteCoils, WriteRegisters,
-};
+pub use rodbus_core::server::{Authorization, RequestHandler, WriteCoils, WriteRegisters};
 
 #[cfg(feature = "serial")]
 pub use crate::serial::server::RtuServer;

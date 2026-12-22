@@ -7,9 +7,27 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rodbus_core::app::{AddressRange, UnitId};
+use rodbus_core::app::{AddressRange, ExceptionCode, UnitId};
 
 use crate::server::{Authorization, RequestHandler};
+
+/// Trait useful for converting None into IllegalDataAddress
+pub trait IllegalAddressConversion<T> {
+    /// convert into a Result of the value
+    fn to_result(self) -> Result<T, ExceptionCode>;
+}
+
+impl<T> IllegalAddressConversion<T> for Option<&T>
+where
+    T: Copy,
+{
+    fn to_result(self) -> Result<T, ExceptionCode> {
+        match self {
+            None => Err(ExceptionCode::IllegalDataAddress),
+            Some(x) => Ok(*x),
+        }
+    }
+}
 
 /// Server handler boxed inside a `Arc<Mutex>`.
 pub type ServerHandlerType<T> = Arc<Mutex<Box<T>>>;
@@ -102,8 +120,6 @@ where
 /// The server asks only about well-formed requests to units it serves: it refuses a malformed
 /// request before asking, and ignores one for another unit. A denied request is answered
 /// with [`ExceptionCode::IllegalFunction`] and never reaches the [`RequestHandler`].
-///
-/// [`ExceptionCode::IllegalFunction`]: crate::ExceptionCode::IllegalFunction
 pub trait AuthorizationHandler: Send + Sync + 'static {
     /// Moves an authorization handler implementation into an `Arc<dyn AuthorizationHandler>`
     /// suitable for passing to the server
@@ -379,7 +395,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use rodbus_core::app::{ExceptionCode, Indexed};
+    use rodbus_core::app::Indexed;
 
     use super::*;
 
@@ -459,6 +475,19 @@ mod tests {
         assert_eq!(
             lock_handler(map.handler(unit).unwrap()).read_holding_register(0),
             Ok(7)
+        );
+    }
+
+    #[test]
+    fn a_present_value_converts_to_itself() {
+        assert_eq!(Some(&0x1234u16).to_result(), Ok(0x1234));
+    }
+
+    #[test]
+    fn a_missing_value_converts_to_illegal_data_address() {
+        assert_eq!(
+            None::<&u16>.to_result(),
+            Err(ExceptionCode::IllegalDataAddress)
         );
     }
 }
