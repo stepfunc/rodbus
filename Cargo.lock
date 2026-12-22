@@ -1117,9 +1117,8 @@ version = "2.0.0-M1"
 dependencies = [
  "crc",
  "der",
- "no-panic",
  "proptest",
- "scursor",
+ "rodbus-core",
  "serde",
  "sfio-rustls-config",
  "thiserror 2.0.21",
@@ -1156,6 +1155,15 @@ dependencies = [
 [[package]]
 name = "rodbus-core"
 version = "1.0.0-M1"
+dependencies = [
+ "crc",
+ "no-panic",
+ "proptest",
+ "scursor",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "rodbus-ffi"

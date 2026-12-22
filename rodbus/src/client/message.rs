@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::session::{self, Complete, Completions};
-use crate::decode::DecodeLevel;
-use crate::error::{RequestError, Shutdown};
-use crate::types::{BitIterator, Indexed, RegisterIterator};
+use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
+use rodbus_core::app::{RequestError, Shutdown};
+use rodbus_core::client::{Complete, Completions};
+use rodbus_core::decode::DecodeLevel;
 
 pub(crate) enum Command {
     /// Execute a Modbus request
@@ -18,7 +18,7 @@ pub(crate) enum Command {
 
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
 /// `FfiChannel`), whose results go to their promises
-pub(crate) type Request = session::Request<Promises>;
+pub(crate) type Request = rodbus_core::client::Request<Promises>;
 
 /// The promises that complete the requests of both front ends
 pub(crate) enum Promises {}
@@ -216,11 +216,12 @@ mod tests {
 
     use tokio::sync::oneshot;
 
+    use rodbus_core::app::{
+        AddressRange, ExceptionCode, ReadBitsRange, ReadRegistersRange, RequestErrorKind, UnitId,
+    };
+
     use super::*;
     use crate::client::test_support::{answer, Completions};
-    use crate::error::RequestErrorKind;
-    use crate::exception::ExceptionCode;
-    use crate::types::{AddressRange, ReadBitsRange, ReadRegistersRange, UnitId};
 
     const UNIT: UnitId = UnitId { value: 1 };
     const TIMEOUT: Duration = Duration::from_secs(1);

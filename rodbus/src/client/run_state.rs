@@ -12,7 +12,7 @@
 
 use tokio::sync::watch;
 
-use crate::error::Shutdown;
+use rodbus_core::app::Shutdown;
 
 /// Create the run state of a channel, which starts disabled: the handles' half and the task's
 pub(crate) fn run_state() -> (RunControl, RunObserver) {

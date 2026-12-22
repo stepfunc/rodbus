@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::common::time::MonotonicTime;
+use rodbus_core::driver::MonotonicTime;
 
 /// The longest a [`sleep`] lasts, about 30 years: Tokio can't represent every time to wait for, such
 /// as the end of a request's response timeout of [`Duration::MAX`]. A session that wakes this early

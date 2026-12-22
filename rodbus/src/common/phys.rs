@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::decode::PhysDecodeLevel;
+use rodbus_core::decode::PhysDecodeLevel;
 
 /// How long a write may take
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);

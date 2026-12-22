@@ -11,13 +11,14 @@ use std::future::Future;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
+use rodbus_core::decode::DecodeLevel;
+use rodbus_core::server::Server;
+
 use super::harness::*;
 use crate::common::clock::TokioClock;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
-use crate::decode::DecodeLevel;
 use crate::server::control::{pair, ServerObserver};
-use crate::server::session::Server;
 #[cfg(feature = "enable-tls")]
 use crate::server::task::AuthorizationType;
 use crate::server::task::{SessionEnd, SessionTask};

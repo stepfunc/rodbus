@@ -13,7 +13,8 @@ use std::num::NonZeroUsize;
 
 use tracing::{Instrument, Span};
 
-use crate::decode::DecodeLevel;
+use rodbus_core::decode::DecodeLevel;
+
 #[cfg(feature = "serial")]
 use crate::server::RtuServer;
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};

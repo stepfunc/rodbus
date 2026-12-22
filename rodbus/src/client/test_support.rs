@@ -12,14 +12,14 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use rodbus_core::client::{Action, Client};
+use rodbus_core::driver::{MonotonicTime, Read, Wait};
+
 use crate::client::message::{Command, Promises, Request};
 use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
-use crate::client::session::{Action, Client};
 use crate::client::{Channel, RequestParam};
 use crate::common::test_support::mbap;
-use crate::common::time::MonotonicTime;
-use crate::common::token::{Read, Wait};
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
 
 /// Records every completion of the callbacks it hands out

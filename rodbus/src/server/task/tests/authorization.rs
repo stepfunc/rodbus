@@ -8,14 +8,15 @@
 
 use std::sync::Arc;
 
+use rodbus_core::app::{AddressRange, UnitId};
+use rodbus_core::server::{RequestKind, Unit, Units};
+
 use super::harness::Values;
 use crate::server::handler::test_util::{Check, Denies, Recorder};
-use crate::server::session::{RequestKind, Unit, Units};
 use crate::server::task::{AuthorizationType, SessionUnits};
 use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
 use crate::tcp::tls::server::RoleAuthorizer;
 use crate::tcp::tls::test_util::ROLE;
-use crate::types::{AddressRange, UnitId};
 
 /// A unit with its high bit set, above the unit most tests serve
 const UNIT: UnitId = UnitId { value: 0x87 };

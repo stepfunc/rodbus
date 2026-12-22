@@ -7,8 +7,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use rodbus_core::app::{AddressRange, UnitId};
+
 use crate::server::{Authorization, RequestHandler};
-use crate::types::*;
 
 /// Server handler boxed inside a `Arc<Mutex>`.
 pub type ServerHandlerType<T> = Arc<Mutex<Box<T>>>;
@@ -266,8 +267,9 @@ impl AuthorizationHandler for ReadOnlyAuthorizationHandler {
 pub(crate) mod test_util {
     use std::sync::{Arc, Mutex};
 
+    use rodbus_core::server::RequestKind;
+
     use super::*;
-    use crate::server::session::RequestKind;
 
     /// A call to one of the methods of an [`AuthorizationHandler`]
     #[derive(Debug, PartialEq)]
@@ -376,8 +378,9 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
+    use rodbus_core::app::{ExceptionCode, Indexed};
+
     use super::*;
-    use crate::exception::ExceptionCode;
 
     struct DefaultHandler;
     impl RequestHandler for DefaultHandler {}

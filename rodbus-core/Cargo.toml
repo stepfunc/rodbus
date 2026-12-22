@@ -20,4 +20,23 @@ workspace = true
 [package.metadata.docs.rs]
 features = ["std"]
 
+[dependencies]
+scursor = "0.5.0"
+thiserror = { version = "2", default-features = false }
+tracing = { workspace = true }
+
+# serialize dependencies
+serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
+
+# only for the no-panic check, which sets --cfg rodbus_no_panic
+[target.'cfg(rodbus_no_panic)'.dev-dependencies]
+no-panic = "0.1"
+
+[dev-dependencies]
+# an independent CRC for the tests to check ours against
+crc = "3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [features]
+serial = []
+serialization = ["dep:serde"]

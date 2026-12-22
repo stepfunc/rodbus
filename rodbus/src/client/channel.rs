@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use tracing::{Instrument, Span};
 
+use rodbus_core::app::{
+    AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, Shutdown, UnitId,
+};
+use rodbus_core::client::{LimitedWrite, WriteMultiple};
+
 use crate::client::connection::run_connection;
 use crate::client::message::{Command, Request};
 use crate::client::queue::Sender;
-use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::error::*;
-use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::DecodeLevel;
 
 /// How many requests a client built without `max_queued_requests` queues
@@ -300,6 +302,8 @@ mod tests {
     use std::future::Future;
 
     use tokio::sync::mpsc::error::TryRecvError;
+
+    use rodbus_core::app::InvalidRange;
 
     use super::*;
     use crate::client::queue::Receiver;

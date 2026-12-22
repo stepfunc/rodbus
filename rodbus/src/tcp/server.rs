@@ -14,8 +14,9 @@ use tokio::task::JoinSet;
 use tokio_util::sync::DropGuard;
 use tracing::Instrument;
 
+use rodbus_core::decode::DecodeLevel;
+
 use crate::common::phys::{PhysLayer, Socket};
-use crate::decode::DecodeLevel;
 use crate::server::control::{pair, ServerObserver};
 use crate::server::task::{AuthorizationType, SessionTask};
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
@@ -1063,9 +1064,10 @@ mod tests {
 
     #[cfg(feature = "enable-tls")]
     mod tls {
+        use rodbus_core::server::RequestKind;
+
         use super::*;
         use crate::server::handler::test_util::{Check, Recorder};
-        use crate::server::session::RequestKind;
         use crate::server::AuthorizationHandler;
         use crate::tcp::accept::test_util::Peers;
         use crate::tcp::tls::test_util::{

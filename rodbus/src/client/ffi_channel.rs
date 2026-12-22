@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
 
+use rodbus_core::app::{ReadBitsRange, ReadRegistersRange};
+use rodbus_core::client::LimitedWrite;
+
 use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Request};
 use crate::client::queue::Sender;
-use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
-use crate::types::{ReadBitsRange, ReadRegistersRange};
 use crate::{
     AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
     UnitId,
@@ -232,11 +233,12 @@ impl From<InvalidRange> for FfiChannelError {
 mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
+    use rodbus_core::decode::AppDecodeLevel;
+
     use super::*;
     use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
-    use crate::decode::AppDecodeLevel;
     use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare

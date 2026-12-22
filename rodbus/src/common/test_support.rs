@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 
-use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
+use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
+
 use crate::retry::RetryStrategy;
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::UnitId;

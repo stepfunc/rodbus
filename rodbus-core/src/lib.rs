@@ -11,8 +11,10 @@
 // the asserts that panic (listed in clippy.toml) are denied outside of test builds, and check
 // results in them
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
-// keep library functions short and shallow, at the limits clippy.toml sets; tests are exempt
-#![cfg_attr(not(test), deny(clippy::too_many_lines, clippy::excessive_nesting))]
+#![cfg_attr(
+    test,
+    expect(clippy::disallowed_macros, reason = "tests check results with asserts")
+)]
 // deny unwrap, expect, the panic macros, indexing, unchecked arithmetic, as conversions, the std
 // methods and types that can panic (listed in clippy.toml), output and discarded values;
 // clippy.toml allows unwrap, expect, panic and indexing in test code
@@ -51,3 +53,19 @@
     clippy::allow_attributes_without_reason,
     missing_debug_implementations
 )]
+
+extern crate alloc;
+#[cfg(not(test))]
+extern crate std;
+
+pub mod app;
+pub mod client;
+pub mod decode;
+pub mod driver;
+mod frame;
+pub mod server;
+
+#[cfg(all(test, rodbus_no_panic))]
+mod no_panic_check;
+#[cfg(test)]
+mod test_support;

@@ -12,18 +12,17 @@ use std::time::Duration;
 
 use tokio::task::coop::consume_budget;
 
+use rodbus_core::app::Shutdown;
+use rodbus_core::client::{Action, Client};
+use rodbus_core::decode::DecodeLevel;
+use rodbus_core::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
+
 use crate::client::message::{Command, Promises};
 use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
-use crate::client::session::{Action, Client};
 use crate::common::clock::{sleep, TokioClock};
-use crate::common::end::{EndReason, Fault};
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-use crate::common::time::MonotonicTime;
-use crate::common::token::{Read, Wait};
-use crate::decode::DecodeLevel;
-use crate::error::Shutdown;
 
 /// How a session ends: the channel stopped it, or it failed
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,6 +310,9 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
+    use rodbus_core::app::{AddressRange, ExceptionCode, RequestError, RequestErrorKind, UnitId};
+    use rodbus_core::decode::AppDecodeLevel;
+
     use super::*;
     use crate::client::queue::bounded;
     use crate::client::test_support::{read_coils, stop};
@@ -318,10 +320,6 @@ mod tests {
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
     };
-    use crate::decode::AppDecodeLevel;
-    use crate::error::{RequestError, RequestErrorKind};
-    use crate::exception::ExceptionCode;
-    use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
 
     /// The response timeout of the requests the tests make

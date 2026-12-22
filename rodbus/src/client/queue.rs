@@ -6,8 +6,9 @@
 
 use tokio::sync::{mpsc, oneshot};
 
+use rodbus_core::app::{RequestError, Shutdown};
+
 use crate::client::run_state::{run_state, RunControl, RunObserver};
-use crate::error::{RequestError, Shutdown};
 
 /// Create a queue from a channel's handles to its task, with the channel's run state, which starts
 /// disabled

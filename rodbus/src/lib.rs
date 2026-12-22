@@ -151,46 +151,36 @@
 //!}
 //!```
 
-extern crate alloc;
-
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Client API
 pub mod client;
-/// Public constant values related to the Modbus specification
-pub mod constants;
 
 /// Server API
 pub mod server;
 
 // modules that are re-exported
-pub(crate) mod decode;
-pub(crate) mod error;
-pub(crate) mod exception;
 pub(crate) mod maybe_async;
 pub(crate) mod retry;
 #[cfg(feature = "serial")]
 mod serial;
-pub(crate) mod types;
 
 // re-exports
 pub use crate::client::options::*;
-pub use crate::decode::*;
-pub use crate::error::*;
-pub use crate::exception::*;
 pub use crate::maybe_async::*;
 pub use crate::retry::*;
 #[cfg(feature = "serial")]
 pub use crate::serial::*;
-pub use crate::types::*;
+pub use rodbus_core::app::{
+    constants, AddressRange, BitIterator, ExceptionCode, Indexed, InvalidRange, InvalidRequest,
+    RegisterIterator, RequestError, RequestErrorKind, Shutdown, UnitId,
+};
+pub use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 
 // internal modules
 mod common;
 mod tcp;
-
-#[cfg(all(test, rodbus_no_panic))]
-mod no_panic_check;
 
 // The serial tests check the CRC against this dev-dependency; builds without them don't use it
 #[cfg(test)]

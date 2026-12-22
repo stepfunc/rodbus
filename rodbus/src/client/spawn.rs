@@ -11,12 +11,13 @@ use std::num::NonZeroUsize;
 
 use tracing::Span;
 
+use rodbus_core::decode::DecodeLevel;
+
 use crate::client::{
     Channel, ClientState, ClientTask, HostAddr, Listener, NullListener, RetryStrategy, TcpClient,
 };
 #[cfg(feature = "serial")]
 use crate::client::{PortState, RtuClient};
-use crate::decode::DecodeLevel;
 #[cfg(feature = "enable-tls")]
 use crate::tcp::tls::client::TlsClientConfig;
 use crate::ClientOptions;
