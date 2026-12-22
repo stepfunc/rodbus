@@ -19,6 +19,8 @@ mod types;
 mod units;
 
 #[cfg(test)]
+mod request_model;
+#[cfg(test)]
 mod session_model;
 #[cfg(test)]
 mod tests;
