@@ -255,6 +255,11 @@ impl Handshakes {
         result.ok().flatten()
     }
 
+    /// Abort the handshakes, and wait until their connections are closed
+    pub(crate) async fn end(mut self) {
+        self.tasks.shutdown().await;
+    }
+
     fn is_full(&self) -> bool {
         self.tasks.len() >= self.max.get()
     }

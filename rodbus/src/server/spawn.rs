@@ -83,6 +83,11 @@ impl<T: RequestHandler> ServerTask<T> {
 
     /// Run the server task until the associated [`ServerHandle`] is dropped or
     /// [`ServerHandle::shutdown`] is called.
+    ///
+    /// It completes once every session has ended, so no handler is running or called after it. A
+    /// handler that is running when the server is stopped delays it until that handler returns, and
+    /// so does a session waiting to lock its handler, so don't hold a handler's lock while waiting
+    /// for the task.
     pub fn run(self) -> impl Future<Output = ()> + Send {
         self.inner.run().instrument(self.span)
     }
@@ -91,9 +96,9 @@ impl<T: RequestHandler> ServerTask<T> {
 impl<T: RequestHandler> ServerTaskInner<T> {
     async fn run(self) {
         match self {
-            Self::Tcp(mut task) => task.run().await,
+            Self::Tcp(task) => task.run().await,
             #[cfg(test)]
-            Self::Memory(mut task) => task.run().await,
+            Self::Memory(task) => task.run().await,
             #[cfg(feature = "serial")]
             Self::Rtu(mut task) => task.run().await,
         }

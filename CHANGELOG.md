@@ -9,6 +9,7 @@
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
 * :bug: An RTU client drops what it already received of a late response when it writes the next request. It could complete that request with the late response's values. See [#440](https://github.com/stepfunc/rodbus/pull/440).
+* :bug: `ServerTask::run` for a TCP or TLS server waits for its sessions to end. It could return while a handler was still running on another thread. See [#443](https://github.com/stepfunc/rodbus/pull/443).
 * :wrench: A TCP or TLS client's transaction ids start at 0 on each connection instead of counting on from the last one. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :wrench: `default_retry_strategy()` waits at most 10 seconds between attempts instead of 60. `RtuServer` uses it too. The bindings' default was already 10 seconds. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 
