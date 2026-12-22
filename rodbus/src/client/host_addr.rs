@@ -8,10 +8,6 @@ use std::net::{IpAddr, SocketAddr};
 
 /// Represents the address of a remote host
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct HostAddr {
     addr: HostType,
     port: u16,
@@ -33,10 +29,6 @@ impl std::fmt::Display for HostAddr {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 enum HostType {
     Dns(String),
     IpAddr(IpAddr),

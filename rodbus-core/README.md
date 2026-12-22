@@ -96,7 +96,6 @@ The crate is `no_std` and needs a global allocator. Its Cargo features, none of 
 - **log**: log through the [log](https://crates.io/crates/log) crate instead. It has no spans, so
   the records of a request don't carry its transaction id. It can't be enabled with the tracing
   feature, which the rodbus crate enables.
-- **serialization**: `serde` implementations for the types both roles share.
 
 With neither logging feature, nothing is logged.
 

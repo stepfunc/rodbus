@@ -40,9 +40,9 @@ jobs:
       - name: Clippy the workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy rodbus with all features (ring)
-        run: cargo clippy -p rodbus --all-targets --features ffi,serialization -- -D warnings
+        run: cargo clippy -p rodbus --all-targets --features ffi -- -D warnings
       - name: Clippy rodbus with all features (AWS-LC)
-        run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc,serialization -- -D warnings
+        run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc -- -D warnings
       # every workspace build enables std and tracing; without tracing or log its logging compiles to nothing
       - name: Clippy the no_std crate and its tests without features
         run: cargo clippy -p rodbus-core --all-targets -- -D warnings
@@ -55,8 +55,6 @@ jobs:
         run: cargo clippy -p rodbus-core --all-targets --features log -- -D warnings
       - name: Clippy the no_std crate and its tests with std and log
         run: cargo clippy -p rodbus-core --all-targets --features std,log -- -D warnings
-      - name: Clippy the no_std crate and its tests with serialization
-        run: cargo clippy -p rodbus-core --all-targets --features serialization -- -D warnings
   # Check the feature permutations not built by default
   features:
     strategy:
@@ -67,7 +65,6 @@ jobs:
           - "--no-default-features --features serial"
           - "--no-default-features --features tls"
           - "--no-default-features --features tls-aws-lc"
-          - "--no-default-features --features serialization"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -85,9 +82,8 @@ jobs:
           key: features-${{ strategy.job-index }}
       - name: Clippy rodbus and its tests with the features
         run: cargo clippy -p rodbus --all-targets ${{ matrix.feature-args }} -- -D warnings
-      # rodbus is selected too because the FFI crates don't have every feature (serialization)
       - name: Check the FFI crates with the features
-        run: cargo check -p rodbus -p rodbus-ffi -p rodbus-ffi-c -p rodbus-ffi-java ${{ matrix.feature-args }}
+        run: cargo check -p rodbus-ffi -p rodbus-ffi-c -p rodbus-ffi-java ${{ matrix.feature-args }}
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     runs-on: ubuntu-latest
@@ -123,7 +119,7 @@ jobs:
       - name: Check the AWS-LC TLS backend
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
-        run: cargo "+$MSRV" check --locked -p rodbus --no-default-features --features ffi,serial,tls-aws-lc,serialization
+        run: cargo "+$MSRV" check --locked -p rodbus --no-default-features --features ffi,serial,tls-aws-lc
       - name: Check the no_std crate without features
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
@@ -150,10 +146,10 @@ jobs:
         if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Rust unit tests
-        run: cargo test --workspace --features rodbus/ffi,rodbus/serialization
+        run: cargo test --workspace --features rodbus/ffi
       - name: Run rodbus's tests with the AWS-LC TLS backend
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p rodbus --no-default-features --features ffi,serial,tls-aws-lc,serialization
+        run: cargo test -p rodbus --no-default-features --features ffi,serial,tls-aws-lc
       # the workspace run enables std and tracing, so it never tests the no_std crate without them
       - name: Run the no_std crate's tests without features
         if: matrix.os == 'ubuntu-latest'
@@ -202,7 +198,7 @@ jobs:
           package: rodbus
           # every feature with public API; tls and tls-aws-lc can't be enabled together
           feature-group: only-explicit-features
-          features: default,ffi,serialization
+          features: default,ffi
           # every change must be at most a minor release; derived from a pre-release version
           # (such as X.Y.Z-M3) the tool would skip every check
           release-type: minor
@@ -229,7 +225,7 @@ jobs:
           rust-toolchain: manual
           package: rodbus-core
           feature-group: only-explicit-features
-          features: std,serialization
+          features: std
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       - name: Compare the no_std crate's public API without std with the base revision
@@ -304,8 +300,6 @@ jobs:
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features tracing
       - name: Build it again with log
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features log
-      - name: Build it again with serialization
-        run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features serialization
   # Everything below builds the bindings and their packages: in the merge queue, for release tags and
   # manual runs, not on a PR's own pushes.
   # A PR's FFI changes are compiled by the linting job's clippy on the workspace
