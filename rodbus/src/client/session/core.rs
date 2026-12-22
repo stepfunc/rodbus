@@ -14,7 +14,7 @@ use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
 #[cfg(feature = "serial")]
 use crate::common::timing::InterFrameGap;
-use crate::common::token::{Core, Read, Transmit, Wait};
+use crate::common::token::{Core, CoreOps, Read, Transmit, Wait};
 use crate::decode::DecodeLevel;
 use crate::error::RequestErrorDetail;
 
@@ -230,7 +230,9 @@ impl<S: Completions> Client<S> {
     }
 }
 
-impl<S: Completions> Core for Client<S> {
+impl<S: Completions> Core for Client<S> {}
+
+impl<S: Completions> CoreOps for Client<S> {
     fn staged(&self) -> &[u8] {
         match &self.staged {
             Some(staged) => self.writer.frame(staged.length),

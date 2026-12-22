@@ -10,11 +10,14 @@
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway,
 //! and its methods consume it, so they can't be called out of order. Dropping a token loses
 //! nothing: a staged frame keeps its place, and bytes read stay buffered.
+//!
+//! What differs between cores is behind [`CoreOps`], which stays private: the I/O loop reaches a
+//! core only through the tokens' operations, each of which takes the token that allows it.
 
 use crate::common::time::MonotonicTime;
 
 /// What the tokens need from a core
-pub(crate) trait Core {
+pub(crate) trait CoreOps {
     /// The bytes of the transmission the last poll offered, the same until [`Self::written`]
     fn staged(&self) -> &[u8];
 
@@ -27,6 +30,12 @@ pub(crate) trait Core {
     /// `count` bytes were read into [`Self::space`], and the read completed at `now`
     fn received(&mut self, count: usize, now: MonotonicTime);
 }
+
+/// A client's or a server's session, borrowed by the I/O tokens: the bound of I/O helpers shared by
+/// both roles
+///
+/// Its private supertrait seals it.
+pub(crate) trait Core: CoreOps {}
 
 /// How the I/O loop waits before it polls the core again
 ///
