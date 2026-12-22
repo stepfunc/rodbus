@@ -295,6 +295,20 @@ mod tests {
             }
         }
 
+        /// t3.5 at `baud_rate`: how long the first frame waits after the port opens
+        fn inter_frame_delay(baud_rate: u32) -> Duration {
+            InterFrameGap::new(baud_rate, MonotonicTime::default())
+                .ready_at()
+                .elapsed()
+        }
+
+        /// One character time at `baud_rate`: how long one byte written is expected to take to send
+        fn character_time(baud_rate: u32) -> Duration {
+            InterFrameGap::new(baud_rate, MonotonicTime::default())
+                .after_write(1, MonotonicTime::default())
+                .elapsed()
+        }
+
         /// `|duration - exact / baud_rate|`, multiplied through by `baud_rate`, in nanoseconds
         fn scaled_error(duration: Duration, baud_rate: u32, exact: u128) -> u128 {
             let scaled = duration.as_nanos().checked_mul(baud_rate.into()).unwrap();
