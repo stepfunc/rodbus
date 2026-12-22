@@ -4,22 +4,23 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use tracing::Instrument;
+use tokio::task::coop::consume_budget;
 
-use crate::common::deadline::Deadline;
+use crate::client::message::{Command, Promises, Setting};
+use crate::client::session::{Action, Client, Fault};
+use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-
-use crate::client::message::{Command, Request, Setting};
-use crate::common::frame::{Frame, FrameHeader, FrameWriter, FramedReader, ReadError, TxId};
-use crate::error::*;
-use crate::types::UnitId;
-use crate::DecodeLevel;
+use crate::common::time::{sleep, MonotonicTime, TokioClock};
+use crate::common::token::{Read, Wait};
+use crate::decode::DecodeLevel;
+use crate::error::{FrameParseError, RequestError, Shutdown};
 
 /// How a session ends: the channel stopped it, or it failed
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
     /// The channel was disabled, or every handle was dropped. The transport closes the port or
     /// connection without a retry delay, then waits to be enabled or ends
@@ -29,19 +30,13 @@ pub(crate) enum SessionEnd {
     Failed(SessionFailure),
 }
 
-impl From<Shutdown> for SessionEnd {
-    fn from(_: Shutdown) -> Self {
-        SessionEnd::Stopped(StateChange::Shutdown)
-    }
-}
-
 impl std::fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             SessionEnd::Stopped(StateChange::Disable) => f.write_str("Channel was disabled"),
             SessionEnd::Stopped(StateChange::Shutdown) => f.write_str("Shutdown was requested"),
             SessionEnd::Failed(SessionFailure::Io(err)) => write!(f, "I/O error: {err}"),
-            SessionEnd::Failed(SessionFailure::BadFrame) => {
+            SessionEnd::Failed(SessionFailure::BadFrame(_)) => {
                 f.write_str("Parser encountered a bad frame")
             }
             SessionEnd::Failed(SessionFailure::MaxTimeouts(max)) => {
@@ -52,12 +47,12 @@ impl std::fmt::Display for SessionEnd {
 }
 
 /// Why a session failed
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionFailure {
     /// the stream errors
-    Io(std::io::ErrorKind),
+    Io(ErrorKind),
     /// unrecoverable framing issue
-    BadFrame,
+    BadFrame(FrameParseError),
     /// maximum number of consecutive response timeouts reached
     MaxTimeouts(usize),
 }
@@ -77,151 +72,73 @@ impl From<Shutdown> for StateChange {
     }
 }
 
-impl From<ReadError> for SessionFailure {
-    fn from(err: ReadError) -> Self {
-        match err {
-            ReadError::Io(kind) => SessionFailure::Io(kind),
-            ReadError::BadFrame(_) => SessionFailure::BadFrame,
+impl From<Shutdown> for SessionEnd {
+    fn from(_: Shutdown) -> Self {
+        Self::Stopped(StateChange::Shutdown)
+    }
+}
+
+impl From<std::io::Error> for SessionEnd {
+    fn from(err: std::io::Error) -> Self {
+        Self::Failed(SessionFailure::Io(err.kind()))
+    }
+}
+
+impl From<Fault> for SessionEnd {
+    fn from(fault: Fault) -> Self {
+        Self::Failed(match fault {
+            Fault::BadFrame(err) => SessionFailure::BadFrame(err),
+            Fault::MaxTimeouts(max) => SessionFailure::MaxTimeouts(max),
+        })
+    }
+}
+
+/// What a request without an answer fails with when the session ends
+impl From<SessionEnd> for RequestError {
+    fn from(end: SessionEnd) -> Self {
+        match end {
+            SessionEnd::Stopped(StateChange::Shutdown) => Self::Shutdown,
+            SessionEnd::Failed(SessionFailure::Io(kind)) => Self::Io(kind),
+            SessionEnd::Failed(SessionFailure::BadFrame(err)) => Self::BadFrame(err),
+            SessionEnd::Stopped(StateChange::Disable)
+            | SessionEnd::Failed(SessionFailure::MaxTimeouts(_)) => Self::NoConnection,
         }
     }
 }
 
-/// Why a request got no response, which decides whether its session goes on
+/// How a client frames its requests and reads their responses, which each connection or port open
+/// gets a new core for
 #[derive(Clone, Copy)]
-enum ExchangeError {
-    /// Writing the request failed or timed out; the session ends
-    Write(std::io::ErrorKind),
-    /// Reading the response failed; the session ends
-    Read(ReadError),
-    /// No response arrived in time; the session goes on, unless it reached its limit of
-    /// consecutive timeouts
-    Timeout,
-    /// The request failed on its own (an exception, a bad response, ...); the session goes on.
-    /// The request handlers report a [`RequestError`], so the type doesn't rule out
-    /// [`RequestError::ResponseTimeout`] here, but none of them reports one: only the deadline
-    /// does, as [`ExchangeError::Timeout`]
-    Rejected(RequestError),
-}
-
-impl From<ReadError> for ExchangeError {
-    fn from(err: ReadError) -> Self {
-        Self::Read(err)
-    }
-}
-
-/// What the request fails with
-impl From<ExchangeError> for RequestError {
-    fn from(err: ExchangeError) -> Self {
-        match err {
-            ExchangeError::Write(kind) => Self::Io(kind),
-            ExchangeError::Read(err) => err.into(),
-            ExchangeError::Timeout => Self::ResponseTimeout,
-            ExchangeError::Rejected(err) => err,
-        }
-    }
-}
-
-/// The consecutive response timeouts of a session, against the limit that ends it
-enum TimeoutCounter {
-    Unlimited,
-    Limited { current: usize, max: NonZeroUsize },
-}
-
-impl TimeoutCounter {
-    fn new(max_timeouts: Option<NonZeroUsize>) -> Self {
-        match max_timeouts {
-            None => Self::Unlimited,
-            Some(max) => Self::Limited { current: 0, max },
-        }
-    }
-
-    fn reset(&mut self) {
-        if let Self::Limited { current, .. } = self {
-            *current = 0;
-        }
-    }
-
-    /// Count a response timeout, failing the session once it reaches the limit
-    fn increment(&mut self) -> Result<(), SessionFailure> {
-        match self {
-            Self::Unlimited => Ok(()),
-            Self::Limited { current, max } => {
-                *current = current.saturating_add(1);
-                if *current >= max.get() {
-                    Err(SessionFailure::MaxTimeouts(max.get()))
-                } else {
-                    Ok(())
-                }
-            }
-        }
-    }
-}
-
-/// Whether a frame with `header` is the response to the request sent with `request`
-///
-/// The unit must match on TCP as well as RTU, since one TCP server may serve several units; TCP
-/// also pairs by transaction id. No frame answers a broadcast: a request to address 0 has the
-/// header `Rtu(UnitId(0))`, while a frame from address 0 is read as `Rtu(Broadcast)`.
-fn answers(header: FrameHeader, request: FrameHeader) -> bool {
-    header == request
-}
-
-/// The transport a client's requests are framed for
-enum RequestFormat {
-    Tcp,
+pub(crate) enum ClientFraming {
+    /// MBAP framing, for TCP and TLS
+    Tcp {
+        /// how many consecutive response timeouts end a session, if there is a limit
+        max_timeouts: Option<NonZeroUsize>,
+    },
+    /// RTU framing on a serial line
     #[cfg(feature = "serial")]
-    Rtu,
-}
-
-/// How a client frames its requests and reads their responses, chosen together for one transport
-pub(crate) struct ClientFraming {
-    format: RequestFormat,
-    reader: FramedReader,
+    Rtu {
+        /// the rate the port is configured with
+        baud_rate: u32,
+    },
 }
 
 impl ClientFraming {
-    /// MBAP framing, for TCP and TLS
-    pub(crate) fn tcp() -> Self {
-        Self {
-            format: RequestFormat::Tcp,
-            reader: FramedReader::tcp(),
-        }
-    }
-
-    /// RTU framing on a serial line at `baud_rate`, whose reader sizes each frame as a response
-    #[cfg(feature = "serial")]
-    pub(crate) fn rtu(baud_rate: u32) -> Self {
-        Self {
-            format: RequestFormat::Rtu,
-            reader: FramedReader::rtu_response(baud_rate),
-        }
-    }
-
-    /// Whether a request to `unit_id` is a broadcast, which nothing answers: address 0 on a serial
-    /// line. TCP has no broadcast
-    fn is_broadcast(&self, unit_id: UnitId) -> bool {
-        unit_id == UnitId::broadcast() && !matches!(self.format, RequestFormat::Tcp)
-    }
-
-    /// The header of a request to `unit_id`
-    fn header(&self, unit_id: UnitId, tx_id: TxId) -> FrameHeader {
-        match self.format {
-            RequestFormat::Tcp => FrameHeader::new_tcp_header(unit_id, tx_id),
-            // a request to address 0 is a broadcast, which nothing answers
+    /// The core of a session over a connection or port that opens at `now`
+    fn client(self, now: MonotonicTime) -> Client<Promises> {
+        match (self, now) {
+            (Self::Tcp { max_timeouts }, _) => Client::tcp(max_timeouts),
             #[cfg(feature = "serial")]
-            RequestFormat::Rtu => {
-                FrameHeader::new_rtu_header(crate::common::frame::FrameDestination::UnitId(unit_id))
-            }
+            (Self::Rtu { baud_rate }, now) => Client::rtu(baud_rate, now),
         }
     }
 }
 
+/// Runs a channel's sessions over the connections or ports it's given, one at a time, and answers
+/// the handles in between
 pub(crate) struct ClientLoop {
     rx: crate::channel::Receiver<Command>,
-    writer: FrameWriter,
     framing: ClientFraming,
-    tx_id: TxId,
-    timeout_counter: TimeoutCounter,
     decode: DecodeLevel,
     enabled: bool,
 }
@@ -231,14 +148,10 @@ impl ClientLoop {
         rx: crate::channel::Receiver<Command>,
         framing: ClientFraming,
         decode: DecodeLevel,
-        max_timeouts: Option<NonZeroUsize>,
     ) -> Self {
         Self {
             rx,
-            writer: FrameWriter::new(),
             framing,
-            tx_id: TxId::default(),
-            timeout_counter: TimeoutCounter::new(max_timeouts),
             decode,
             enabled: false,
         }
@@ -246,22 +159,6 @@ impl ClientLoop {
 
     pub(crate) async fn shutdown(&mut self) {
         self.rx.close_and_drain().await;
-    }
-
-    async fn run_cmd(&mut self, cmd: Command, io: &mut PhysLayer) -> Result<(), SessionEnd> {
-        match cmd {
-            Command::Setting(setting) => {
-                self.change_setting(setting);
-                if !self.enabled {
-                    return Err(SessionEnd::Stopped(StateChange::Disable));
-                }
-                Ok(())
-            }
-            Command::Request(request) => self
-                .run_one_request(io, request)
-                .await
-                .map_err(SessionEnd::Failed),
-        }
     }
 
     pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {
@@ -276,163 +173,112 @@ impl ClientLoop {
         }
     }
 
-    /// Run requests over `io` until the session ends, leaving no partial frame behind for the next
+    /// Run requests over `io`, which just opened, until the session ends. Its core goes with it,
+    /// so nothing read on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
-        self.timeout_counter.reset();
+        let clock = TokioClock::new();
+        let mut client = self.framing.client(clock.now());
+        let end = self.run_client(&mut client, io, clock).await;
+        client.end(end.into());
+        tracing::warn!("ending session: {end}");
+        end
+    }
+
+    async fn run_client(
+        &mut self,
+        client: &mut Client<Promises>,
+        io: &mut PhysLayer,
+        clock: TokioClock,
+    ) -> SessionEnd {
         loop {
-            if let Err(err) = self.poll(io).await {
-                tracing::warn!("ending session: {err}");
-                self.framing.reader.reset();
-                return err;
+            if let Err(end) = self.step(client, io, clock).await {
+                return end;
             }
+            // a step can complete without waiting on anything that spends the budget
+            consume_budget().await;
         }
     }
 
-    async fn poll(&mut self, io: &mut PhysLayer) -> Result<(), SessionEnd> {
-        tokio::select! {
-            frame = self.framing.reader.next_frame(io, self.decode) => {
-                match frame {
-                    Ok(frame) => {
-                        // a late answer to an earlier request, whose timeout was already reported
-                        tracing::debug!("Received unexpected frame while idle: {:?}", frame.header);
-                        Ok(())
-                    }
-                    Err(err) => Err(SessionEnd::Failed(err.into())),
-                }
-            }
-            res = self.rx.recv() => {
-                let cmd: Command = res?;
-                self.run_cmd(cmd, io).await
-            }
-        }
-    }
-
-    async fn run_one_request(
+    /// Poll `client` and do the one thing it returns: write the request it offers, or wait until
+    /// something ends the wait
+    async fn step(
         &mut self,
+        client: &mut Client<Promises>,
         io: &mut PhysLayer,
-        request: Request,
-    ) -> Result<(), SessionFailure> {
-        let tx_id = self.tx_id.next();
-        let result = if self.decode != DecodeLevel::nothing() {
-            self.execute_request(io, request, tx_id)
-                .instrument(tracing::info_span!("Transaction", tx_id = %tx_id))
-                .await
-        } else {
-            self.execute_request(io, request, tx_id).await
+        clock: TokioClock,
+    ) -> Result<(), SessionEnd> {
+        client.set_decode_level(self.decode);
+        let command = match client.poll(clock.now()) {
+            Action::Transmit { tx } => {
+                write_from(io, self.decode.physical, clock, tx).await?;
+                None
+            }
+            Action::Wait {
+                wait: Wait::Read { read, deadline },
+            } => self.wait(io, clock, read, deadline).await?,
+            Action::Wait {
+                wait: Wait::Until(deadline),
+            } => {
+                clock.sleep_until(deadline).await;
+                None
+            }
+            Action::Close { fault } => return Err(fault.into()),
         };
-
-        match result {
-            Ok(()) => self.timeout_counter.reset(),
-            Err(err) => {
-                tracing::warn!("request error: {}", RequestError::from(err));
-
-                match err {
-                    // the stream failed, so the session ends
-                    ExchangeError::Write(kind) => return Err(SessionFailure::Io(kind)),
-                    ExchangeError::Read(err) => return Err(err.into()),
-                    // reaching the maximum number of consecutive timeouts ends the session
-                    ExchangeError::Timeout => self.timeout_counter.increment()?,
-                    // any other failure ends the run of timeouts, e.g. a Modbus exception
-                    ExchangeError::Rejected(_) => self.timeout_counter.reset(),
-                }
-            }
+        match command {
+            Some(command) => self.apply(command, client),
+            None => Ok(()),
         }
-
-        Ok(())
     }
 
-    /// Send `request` and complete it, whatever becomes of it, with the error returned if it fails
+    /// Wait for the first of bytes to read into `read`, a command if there is room for a request,
+    /// and the deadline. Returns the command, to apply once the read no longer borrows the core
     ///
-    /// If the future is dropped, the request goes with it and fails with `Shutdown`.
-    async fn execute_request(
+    /// Biased, in a fixed order: the read before the queue, so requests can't starve the peer, and
+    /// before the deadline, so what arrived by its deadline counts. One ready command is taken with
+    /// each read, so a peer that keeps the socket readable can't starve the handles either. A
+    /// dropped read loses nothing: what was read stays in the core.
+    async fn wait(
         &mut self,
         io: &mut PhysLayer,
-        request: Request,
-        tx_id: TxId,
-    ) -> Result<(), ExchangeError> {
-        match self.exchange(io, &request, tx_id).await {
-            Ok(Some(response)) => request
-                .handle_response(response.payload(), self.decode.app)
-                .map_err(ExchangeError::Rejected),
-            Ok(None) => {
-                request.details.complete_unanswered();
+        clock: TokioClock,
+        read: Read<'_, Client<Promises>>,
+        deadline: Option<MonotonicTime>,
+    ) -> Result<Option<Command>, SessionEnd> {
+        let has_room = read.has_room();
+        tokio::select! {
+            biased;
+            result = read_into(io, self.decode.physical, clock, read) => {
+                result?;
+                if has_room {
+                    Ok(self.rx.recv_ready().await?)
+                } else {
+                    Ok(None)
+                }
+            }
+            command = self.rx.recv(), if has_room => Ok(Some(command?)),
+            () = clock.wait(deadline) => Ok(None),
+        }
+    }
+
+    /// Hand `client` a request, or change a setting, which ends the session if the channel isn't
+    /// enabled
+    fn apply(&mut self, command: Command, client: &mut Client<Promises>) -> Result<(), SessionEnd> {
+        match command {
+            Command::Request(request) => {
+                // commands are only taken while there is room
+                if let Err(request) = client.send(request) {
+                    request.fail(RequestError::NoConnection);
+                }
                 Ok(())
             }
-            Err(err) => {
-                request.details.fail(err.into());
-                Err(err)
-            }
-        }
-    }
-
-    /// Send `request` and wait for its response, or for the turnaround delay after a broadcast
-    /// write, which gets none
-    async fn exchange(
-        &mut self,
-        io: &mut PhysLayer,
-        request: &Request,
-        tx_id: TxId,
-    ) -> Result<Option<Frame>, ExchangeError> {
-        let header = self.framing.header(request.id, tx_id);
-        let bytes = self
-            .writer
-            .format_request(
-                header,
-                request.details.function(),
-                &request.details,
-                self.decode,
-            )
-            .map_err(|err| ExchangeError::Rejected(err.into()))?;
-
-        // the timeout covers sending the request as well as receiving the response. Both phases
-        // share one wait (a broadcast write replaces it once sent), so the request has at most one timer
-        // at a time, and it is never polled once it completed: each branch that waits on it returns
-        let mut deadline = std::pin::pin!(Deadline::after(request.timeout()).wait());
-
-        tokio::select! {
-            _ = deadline.as_mut() => {
-                // part of the request may be on the wire, so the session can't continue
-                return Err(ExchangeError::Write(std::io::ErrorKind::TimedOut));
-            }
-            res = io.write(bytes, self.decode.physical) => {
-                res.map_err(|err| ExchangeError::Write(err.kind()))?
-            }
-        }
-
-        // nothing answers a broadcast: after a write the master waits a turnaround delay, here the
-        // request's timeout, from the end of the transmission (Serial Line V1.02 2.4.1). A read
-        // can't be broadcast, so it keeps its deadline and times out
-        let broadcast_write = self.framing.is_broadcast(request.id) && request.details.is_write();
-        if broadcast_write {
-            deadline.set(Deadline::after_from(io.quiet_from(), request.timeout()).wait());
-        }
-
-        // loop until we get the response to this request or we timeout
-        loop {
-            let frame = tokio::select! {
-                _ = deadline.as_mut() => {
-                    // after the turnaround delay a broadcast write is done
-                    if broadcast_write {
-                        return Ok(None);
-                    }
-                    return Err(ExchangeError::Timeout);
+            Command::Setting(setting) => {
+                self.change_setting(setting);
+                if self.enabled {
+                    Ok(())
+                } else {
+                    Err(SessionEnd::Stopped(StateChange::Disable))
                 }
-                frame = self.framing.reader.next_frame(io, self.decode) => {
-                    frame?
-                }
-            };
-
-            if answers(frame.header, header) {
-                return Ok(Some(frame));
             }
-
-            // a late answer to an earlier request, whose timeout was already reported
-            tracing::debug!(
-                "ignoring {:?} while expecting a response from unit {} with {:?}",
-                frame.header,
-                request.id,
-                tx_id
-            );
         }
     }
 
@@ -460,7 +306,7 @@ impl ClientLoop {
     async fn fail_next_request(&mut self) -> Result<(), StateChange> {
         match self.rx.recv().await? {
             Command::Request(req) => {
-                req.details.fail(RequestError::NoConnection);
+                req.fail(RequestError::NoConnection);
                 Ok(())
             }
             Command::Setting(x) => {
@@ -487,7 +333,7 @@ impl ClientLoop {
         duration: Duration,
     ) -> Result<(), StateChange> {
         tokio::select! {
-            _ = Deadline::after(duration).wait() => {
+            () = sleep(duration) => {
                 // Timeout occurred
                 Ok(())
             }
@@ -512,7 +358,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Channel, RequestParam, WriteMultiple};
-    use crate::common::test_support::{mbap, watchdog};
+    use crate::common::test_support::{
+        localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
+    };
     use crate::decode::AppDecodeLevel;
     use crate::error::{AduParseError, FrameParseError};
     use crate::types::{AddressRange, UnitId};
@@ -533,26 +381,16 @@ mod tests {
     /// The PDU of a response to [`READ_COILS`]: coil 7 on, coil 8 off
     const COILS_ON_OFF: [u8; 3] = [0x01, 0x01, 0b01];
 
-    /// The PDU of a read of the holding register at 0x10
-    const READ_REGISTER: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
-
-    /// The PDU of a response to [`READ_REGISTER`] with `value`
-    fn register_value(value: u16) -> [u8; 4] {
-        let [high, low] = value.to_be_bytes();
-        [0x03, 0x02, high, low]
-    }
-
     /// How to build a client loop under test
     struct Setup {
         framing: ClientFraming,
         capacity: usize,
         decode: DecodeLevel,
-        max_timeouts: Option<NonZeroUsize>,
     }
 
     impl Setup {
         fn tcp() -> Self {
-            Self::new(ClientFraming::tcp())
+            Self::new(ClientFraming::Tcp { max_timeouts: None })
         }
 
         fn new(framing: ClientFraming) -> Self {
@@ -560,7 +398,6 @@ mod tests {
                 framing,
                 capacity: PIPE,
                 decode: DecodeLevel::nothing(),
-                max_timeouts: None,
             }
         }
 
@@ -573,18 +410,21 @@ mod tests {
             Self { decode, ..self }
         }
 
-        /// End the session after `max_timeouts` consecutive response timeouts, if there is a limit
+        /// End a TCP session after `max_timeouts` consecutive response timeouts, if there is a
+        /// limit. An RTU session has none
         fn max_timeouts(self, max_timeouts: Option<NonZeroUsize>) -> Self {
-            Self {
-                max_timeouts,
-                ..self
-            }
+            let framing = match self.framing {
+                ClientFraming::Tcp { .. } => ClientFraming::Tcp { max_timeouts },
+                #[cfg(feature = "serial")]
+                rtu @ ClientFraming::Rtu { .. } => rtu,
+            };
+            Self { framing, ..self }
         }
 
         /// A client loop, and a channel to it, that isn't running
         fn build(self) -> (Channel, ClientLoop) {
             let (tx, rx) = crate::channel::bounded(16);
-            let client_loop = ClientLoop::new(rx, self.framing, self.decode, self.max_timeouts);
+            let client_loop = ClientLoop::new(rx, self.framing, self.decode);
             let channel = Channel {
                 tx,
                 shutdown: crate::common::cancellation::pair().0,
@@ -606,22 +446,12 @@ mod tests {
         task: JoinHandle<(SessionEnd, ClientLoop)>,
     }
 
-    /// `pipe` as the client's end of its transport: a serial line opens now, and is timed at the
-    /// baud rate of [`rtu::BAUD_RATE`]
-    fn layer(format: &RequestFormat, pipe: DuplexStream) -> PhysLayer {
-        match format {
-            RequestFormat::Tcp => PhysLayer::new_duplex(pipe),
-            #[cfg(feature = "serial")]
-            RequestFormat::Rtu => PhysLayer::new_serial_duplex(pipe, rtu::BAUD_RATE),
-        }
-    }
-
     impl Session {
         /// Run a session of `client_loop` over a pipe of `capacity` bytes in each direction
         fn run(mut client_loop: ClientLoop, capacity: usize) -> Self {
             let (local, peer) = tokio::io::duplex(capacity);
             let task = tokio::spawn(async move {
-                let mut phys = layer(&client_loop.framing.format, local);
+                let mut phys = PhysLayer::new_duplex(local);
                 let ended = client_loop.run(&mut phys).await;
                 (ended, client_loop)
             });
@@ -768,7 +598,9 @@ mod tests {
                 .await;
             assert_eq!(
                 session.ended().await,
-                SessionEnd::Failed(SessionFailure::BadFrame)
+                SessionEnd::Failed(SessionFailure::BadFrame(
+                    FrameParseError::UnknownProtocolId(0xCAFE)
+                ))
             );
         })
         .await;
@@ -809,21 +641,27 @@ mod tests {
         .await;
     }
 
-    async fn a_request_that_cant_be_sent_fails_at_its_deadline(setup: Setup) {
+    /// A request the peer doesn't take, made on a line that just opened, which waits `gap` before
+    /// it's written
+    async fn a_request_that_cant_be_written_ends_the_session_at_the_write_timeout(
+        setup: Setup,
+        gap: Duration,
+    ) {
         watchdog(async {
             let (channel, mut session) = setup.capacity(SMALL_PIPE).spawn();
-            let start = Instant::now();
             let request = read_coils(&channel);
 
             // the request doesn't fit in the pipe, so the write is pending once the peer has
             // something to read
+            tokio::time::sleep(gap).await;
             session.read::<1>().await;
+            let writing_since = Instant::now();
 
             assert_eq!(
                 request.await.unwrap(),
                 Err(RequestError::Io(ErrorKind::TimedOut))
             );
-            assert_eq!(start.elapsed(), TIMEOUT);
+            assert_eq!(writing_since.elapsed(), Duration::from_secs(30));
             assert_eq!(
                 session.ended().await,
                 SessionEnd::Failed(SessionFailure::Io(ErrorKind::TimedOut))
@@ -832,13 +670,19 @@ mod tests {
         .await;
     }
 
+    // catches a write limited by the request's own timeout, or by nothing
     #[tokio::test(start_paused = true)]
-    async fn a_tcp_request_that_cant_be_sent_fails_at_its_deadline() {
-        a_request_that_cant_be_sent_fails_at_its_deadline(Setup::tcp()).await;
+    async fn a_tcp_request_that_cant_be_written_ends_the_session_at_the_write_timeout() {
+        a_request_that_cant_be_written_ends_the_session_at_the_write_timeout(
+            Setup::tcp(),
+            Duration::ZERO,
+        )
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_time_to_send_a_request_counts_against_its_timeout() {
+    async fn the_time_to_write_a_request_doesnt_count_against_its_timeout() {
+        const WRITING: Duration = Duration::from_millis(600);
         watchdog(async {
             let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
             let start = Instant::now();
@@ -846,11 +690,11 @@ mod tests {
 
             // the peer takes the whole request, but only after a while, and never answers
             session.read::<1>().await;
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            tokio::time::sleep(WRITING).await;
             session.read::<11>().await;
 
             assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-            assert_eq!(start.elapsed(), TIMEOUT);
+            assert_eq!(start.elapsed(), WRITING.checked_add(TIMEOUT).unwrap());
         })
         .await;
     }
@@ -918,7 +762,7 @@ mod tests {
                 assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
                 assert_eq!(
                     session.ended().await,
-                    SessionEnd::Failed(SessionFailure::BadFrame)
+                    SessionEnd::Failed(SessionFailure::BadFrame(error))
                 );
             }
         })
@@ -948,6 +792,148 @@ mod tests {
                     SessionEnd::Failed(SessionFailure::MaxTimeouts(2))
                 );
             }
+        })
+        .await;
+    }
+
+    // catches a loop that loses a setting it takes with a read
+    #[tokio::test(start_paused = true)]
+    async fn a_decode_level_taken_with_a_read_is_set() {
+        watchdog(async {
+            let (channel, mut client_loop) = Setup::tcp().build();
+            // a session runs once the channel is enabled; a setting received while disabled ends it
+            client_loop.change_setting(Setting::Enable);
+            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            channel.set_decode_level(level).await.unwrap();
+
+            // the level is queued and the frame waits on the socket before the loop first runs
+            let mut session = Session::run(client_loop, PIPE);
+            session.send(&mbap(7, 1, &COILS_ON_OFF)).await;
+            let (_, client_loop) = session.hang_up().await;
+            assert_eq!(client_loop.decode, level);
+        })
+        .await;
+    }
+
+    /// A session whose peer keeps the socket readable for as long as the session runs
+    struct Flooded {
+        channel: Channel,
+        from_client: tokio::io::ReadHalf<DuplexStream>,
+        /// writes late answers to an earlier request, several times what the pipe holds, so it
+        /// finishes only once the loop has read most of them
+        flood: JoinHandle<std::io::Result<()>>,
+        task: JoinHandle<(SessionEnd, ClientLoop)>,
+    }
+
+    impl Flooded {
+        async fn new() -> Self {
+            /// more than the loop reads before it yields to the peer
+            const PIPE: usize = 1 << 16;
+            const FLOOD: usize = 1 << 20;
+
+            let (channel, client_loop) = Setup::tcp().build();
+            channel.enable().await.unwrap();
+            let Session { peer, task } = Session::run(client_loop, PIPE);
+            let (from_client, mut to_client) = tokio::io::split(peer);
+            let flood = tokio::spawn(async move {
+                let late = mbap(0xFFFF, 1, &COILS_ON_OFF);
+                let count = FLOOD.checked_div(late.len()).unwrap();
+                to_client.write_all(&late.repeat(count)).await
+            });
+            // the loop takes the enable, and the flood fills the pipe
+            tokio::task::yield_now().await;
+            Self {
+                channel,
+                from_client,
+                flood,
+                task,
+            }
+        }
+    }
+
+    // catches a loop that looks at the queue only once there is nothing left to read, as does the
+    // next test
+    #[tokio::test(start_paused = true)]
+    async fn a_request_is_sent_while_the_peer_keeps_the_socket_readable() {
+        watchdog(async {
+            let mut session = Flooded::new().await;
+            let request = read_coils(&session.channel);
+            let mut written = [0; 12];
+            session.from_client.read_exact(&mut written).await.unwrap();
+            assert_eq!(written.as_slice(), mbap(0, 1, &READ_COILS));
+            assert!(!session.flood.is_finished(), "the loop read the flood");
+            drop(request);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_stopped_while_the_peer_keeps_the_socket_readable() {
+        watchdog(async {
+            for change in [StateChange::Disable, StateChange::Shutdown] {
+                let Flooded {
+                    channel,
+                    from_client: _from_client,
+                    flood,
+                    task,
+                } = Flooded::new().await;
+                match change {
+                    StateChange::Disable => channel.disable().await.unwrap(),
+                    StateChange::Shutdown => drop(channel),
+                }
+                let (ended, _) = task.await.unwrap();
+                assert_eq!(ended, SessionEnd::Stopped(change));
+                // the session ended before it read the flood, which fails to write the rest
+                assert!(flood.await.unwrap().is_err(), "{change:?}");
+            }
+        })
+        .await;
+    }
+
+    // catches a read error reported as another kind; a pipe can't fail a read, so this one runs
+    // over a socket
+    #[tokio::test]
+    async fn a_connection_the_peer_resets_fails_the_request_and_the_session_as_reset() {
+        watchdog(async {
+            let (listener, addr) = localhost_listener().await;
+            let (local, accepted) =
+                tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+            let (mut peer, _) = accepted.unwrap();
+            let (channel, mut client_loop) = Setup::tcp().build();
+            let task = tokio::spawn(async move {
+                client_loop
+                    .run(&mut PhysLayer::new_tcp(local.unwrap()))
+                    .await
+            });
+
+            let request = read_register_within(&channel, 1, Duration::from_secs(3600));
+            // closing a socket that holds unread bytes resets the connection
+            peer.read_u8().await.unwrap();
+            drop(peer);
+
+            assert_eq!(
+                request.await.unwrap(),
+                Err(RequestError::Io(ErrorKind::ConnectionReset))
+            );
+            assert_eq!(
+                task.await.unwrap(),
+                SessionEnd::Failed(SessionFailure::Io(ErrorKind::ConnectionReset))
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_connection_numbers_its_requests_from_zero() {
+        watchdog(async {
+            let (channel, mut first) = Setup::tcp().spawn();
+            a_read_of_coils_times_out(&channel, &mut first).await;
+            let (_, client_loop) = first.hang_up().await;
+
+            let mut second = Session::run(client_loop, PIPE);
+            let request = read_coils(&channel);
+            second.expect(&mbap(0, 1, &READ_COILS)).await;
+            drop(request);
         })
         .await;
     }

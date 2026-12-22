@@ -10,16 +10,16 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
-use crate::common::frame::ReadError;
+use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::common::time::{MonotonicTime, TokioClock};
-use crate::common::token::{Action, Read, Transmit, Wait};
+use crate::common::token::{Read, Transmit, Wait};
 use crate::common::traits::FormatError;
 use crate::decode::PhysDecodeLevel;
 use crate::error::*;
 use crate::server::control::ServerObserver;
 use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
-use crate::server::session::{RequestKind, Server, Unit, Units};
+use crate::server::session::{Action, RequestKind, Server, Unit, Units};
 use crate::server::Authorization;
 use crate::{DecodeLevel, UnitId};
 
@@ -163,12 +163,10 @@ where
         tx: Transmit<'_, Server>,
     ) -> Result<(), SessionEnd> {
         self.control
-            .until_stopped(io.write_now(tx.chunk(), level))
+            .until_stopped(write_from(io, level, clock, tx))
             .await
             .ok_or(SessionEnd::Shutdown)?
-            .map_err(|err| SessionEnd::Write(err.kind()))?;
-        tx.written(clock.now());
-        Ok(())
+            .map_err(|err| SessionEnd::Write(err.kind()))
     }
 
     /// Wait for the first of a stop, a new level from the handle, bytes to read into `read`, and
@@ -188,7 +186,9 @@ where
         tokio::select! {
             biased;
             changed = self.control.changed() => changed.map_err(SessionEnd::from),
-            result = read_into(io, decode.physical, clock, read) => result,
+            result = read_into(io, decode.physical, clock, read) => {
+                result.map_err(|err| SessionEnd::Read(err.into()))
+            }
             () = clock.wait(deadline) => Ok(()),
         }
     }
@@ -208,26 +208,6 @@ where
     }
 }
 
-/// Read into the space `read` lends, and tell the core what was read and when the read completed
-async fn read_into(
-    io: &mut PhysLayer,
-    level: PhysDecodeLevel,
-    clock: TokioClock,
-    mut read: Read<'_, Server>,
-) -> Result<(), SessionEnd> {
-    let count = io
-        .read(read.space(), level)
-        .await
-        .map_err(|err| SessionEnd::Read(err.into()))?;
-    if count == 0 {
-        return Err(SessionEnd::Read(ReadError::Io(
-            std::io::ErrorKind::UnexpectedEof,
-        )));
-    }
-    read.received(count, clock.now());
-    Ok(())
-}
-
 /// Why a session ended
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
@@ -242,6 +222,21 @@ pub(crate) enum SessionEnd {
     Reply(FormatError),
 }
 
+/// Why reading a request failed
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ReadError {
+    /// Reading from the I/O failed, or the I/O reached its end
+    Io(std::io::ErrorKind),
+    /// The bytes received aren't a valid TCP frame; an RTU session drops such bytes instead
+    BadFrame(FrameParseError),
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.kind())
+    }
+}
+
 impl From<Shutdown> for SessionEnd {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
@@ -252,8 +247,10 @@ impl std::fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Read(err) => RequestError::from(*err).fmt(f),
-            Self::Write(kind) => std::io::Error::from(*kind).fmt(f),
+            Self::Read(ReadError::Io(kind)) | Self::Write(kind) => {
+                std::io::Error::from(*kind).fmt(f)
+            }
+            Self::Read(ReadError::BadFrame(err)) => err.fmt(f),
             Self::Reply(err) => err.fmt(f),
         }
     }

@@ -7,8 +7,6 @@
 use tokio_serial::SerialStream;
 pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::common::phys::PhysLayer;
-
 pub(crate) mod client;
 pub(crate) mod crc;
 pub(crate) mod frame;
@@ -67,30 +65,10 @@ impl Default for SerialSettings {
     }
 }
 
-/// Open the port at `path` with `settings`, keeping the baud rate it was configured with
-pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result<OpenPort> {
+/// Open the port at `path` with `settings`
+pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result<SerialStream> {
     let builder = settings.apply(tokio_serial::new(path, settings.baud_rate));
-    let stream = SerialStream::open(&builder)?;
-    Ok(OpenPort::Serial(stream, settings.baud_rate))
-}
-
-/// A port that just opened, made into a [`PhysLayer`] only once the task starts running it
-pub(crate) enum OpenPort {
-    /// a serial port and the baud rate it was configured with
-    Serial(tokio_serial::SerialStream, u32),
-    /// a port that is already a layer, such as an in-memory pipe
-    #[cfg(test)]
-    Phys(PhysLayer),
-}
-
-impl OpenPort {
-    pub(crate) fn into_phys(self) -> PhysLayer {
-        match self {
-            Self::Serial(stream, baud_rate) => PhysLayer::new_serial(stream, baud_rate),
-            #[cfg(test)]
-            Self::Phys(phys) => phys,
-        }
-    }
+    SerialStream::open(&builder)
 }
 
 /// Test support shared by the serial client, the serial server and the RTU framing
@@ -139,6 +117,26 @@ pub(crate) mod test_util {
 
     /// A path that can't be opened, so every attempt to open the port fails
     pub(crate) const UNOPENABLE: &str = "/dev/rodbus-does-not-exist";
+
+    /// What the peer at the other end of an in-memory port sees when it reads without waiting
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PeerView {
+        /// the read waits for data: the port is still open
+        Open,
+        /// the read returns end of file: the port was dropped
+        Closed,
+    }
+
+    impl PeerView {
+        pub(crate) fn of(peer: &mut tokio::io::DuplexStream) -> Self {
+            let mut byte = [0u8; 1];
+            match tokio_test::task::spawn(tokio::io::AsyncReadExt::read(peer, &mut byte)).poll() {
+                std::task::Poll::Pending => Self::Open,
+                std::task::Poll::Ready(Ok(0)) => Self::Closed,
+                other => panic!("the peer read {other:?}"),
+            }
+        }
+    }
 
     /// The delay [`RecordingRetry`] returns for every retry
     pub(crate) const DELAY: Duration = Duration::from_secs(1);
@@ -191,7 +189,7 @@ mod tests {
 
     /// A pseudo-terminal's other end is a real port that `open` can reach by its path
     #[tokio::test]
-    async fn open_keeps_the_configured_baud_rate() {
+    async fn open_configures_the_baud_rate() {
         use tokio_serial::SerialPort;
 
         let (_peer, port) = SerialStream::pair().unwrap();
@@ -203,6 +201,6 @@ mod tests {
 
         let opened = open(&path, settings).unwrap();
 
-        assert!(matches!(opened, OpenPort::Serial(_, 19200)));
+        assert_eq!(opened.baud_rate().unwrap(), 19200);
     }
 }

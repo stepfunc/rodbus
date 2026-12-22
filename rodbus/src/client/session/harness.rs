@@ -1,0 +1,135 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! A synchronous harness for the client core, which polls it as the I/O loop does: it writes every
+//! request at once, takes a queued request when a wait has room for one, and moves its clock only
+//! when a test advances it
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use crate::client::message::{Promises, Request};
+use crate::client::session::{Action, Client, Fault};
+use crate::common::core_harness::{fill, Outcome, Pace};
+use crate::common::time::MonotonicTime;
+use crate::common::token::Wait;
+
+/// A client core, the requests queued for it, the bytes it wrote, and the time
+pub(crate) struct Harness {
+    session: Session,
+    pace: Pace,
+}
+
+/// A client core and what it's run with
+struct Session {
+    client: Client<Promises>,
+    queue: VecDeque<Request>,
+    written: Vec<u8>,
+    /// why the core closed the session; it isn't polled again
+    closed: Option<Fault>,
+}
+
+impl Harness {
+    /// `client` at the epoch
+    pub(crate) fn new(client: Client<Promises>) -> Self {
+        let mut harness = Self {
+            session: Session {
+                client,
+                queue: VecDeque::new(),
+                written: Vec::new(),
+                closed: None,
+            },
+            pace: Pace::new(),
+        };
+        // an I/O loop polls a new core once before it waits
+        harness.receive(&[]);
+        harness
+    }
+
+    /// Queue `request`, which the core takes at the current instant if it has room
+    pub(crate) fn send(&mut self, request: Request) {
+        self.session.queue.push_back(request);
+        self.receive(&[]);
+    }
+
+    /// `bytes` arrive at the current instant; returns once the core has read them all and waits
+    /// for more or for a later time
+    pub(crate) fn receive(&mut self, mut bytes: &[u8]) {
+        let Self { session, pace } = self;
+        pace.drain(|now| session.poll(now, &mut bytes));
+    }
+
+    /// The clock moves `by`, as [`Pace::advance`] moves it
+    pub(crate) fn advance(&mut self, by: Duration) {
+        let Self { session, pace } = self;
+        pace.advance(by, |now| session.poll(now, &mut &[][..]));
+    }
+
+    /// The bytes the core wrote since the last call
+    pub(crate) fn take_written(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.session.written)
+    }
+
+    /// Why the core closed the session, if it did
+    pub(crate) fn closed(&self) -> Option<Fault> {
+        self.session.closed
+    }
+}
+
+impl Session {
+    /// Poll the core once at `now` and do what it asks, reading what it has room for of `bytes`, and
+    /// taking one queued request with the read or instead of it
+    ///
+    /// A core that lends no space to read into, stops reading before `bytes` are in or refuses a
+    /// request it has room for fails the test.
+    fn poll(&mut self, now: MonotonicTime, bytes: &mut &[u8]) -> Outcome {
+        if self.closed.is_some() {
+            return Outcome::Waits(None);
+        }
+        match self.client.poll(now) {
+            Action::Transmit { tx } => {
+                self.written.extend_from_slice(tx.chunk());
+                tx.written(now);
+                Outcome::Progressed
+            }
+            Action::Wait {
+                wait: Wait::Read { read, deadline },
+            } => {
+                let request = if read.has_room() {
+                    self.queue.pop_front()
+                } else {
+                    None
+                };
+                let count = fill(read, bytes, now);
+                *bytes = &bytes[count..];
+                if count == 0 && request.is_none() {
+                    return Outcome::Waits(deadline);
+                }
+                if let Some(request) = request {
+                    assert!(
+                        self.client.send(request).is_ok(),
+                        "the core refused a request it has room for"
+                    );
+                }
+                Outcome::Progressed
+            }
+            Action::Wait {
+                wait: Wait::Until(deadline),
+            } => {
+                assert_eq!(
+                    *bytes,
+                    [],
+                    "bytes were sent while the core waits to write a request without reading"
+                );
+                Outcome::Waits(Some(deadline))
+            }
+            Action::Close { fault } => {
+                self.closed = Some(fault);
+                Outcome::Waits(None)
+            }
+        }
+    }
+}

@@ -6,9 +6,6 @@
 
 use std::cell::Cell;
 
-use crate::common::phys::PhysLayer;
-use crate::PhysDecodeLevel;
-
 pub(crate) struct ReadBuffer {
     buffer: [u8; crate::common::frame::constants::MAX_FRAME_LENGTH],
     begin: usize,
@@ -22,12 +19,6 @@ impl ReadBuffer {
             begin: 0,
             end: 0,
         }
-    }
-
-    /// Discard everything buffered
-    pub(crate) fn reset(&mut self) {
-        self.begin = 0;
-        self.end = 0;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -92,27 +83,11 @@ impl ReadBuffer {
         self.filled(count);
         count
     }
-
-    pub(crate) async fn read_some(
-        &mut self,
-        io: &mut PhysLayer,
-        decode_level: PhysDecodeLevel,
-    ) -> Result<usize, std::io::Error> {
-        let count = io.read(self.free_space(), decode_level).await?;
-
-        if count == 0 {
-            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-        }
-        self.filled(count);
-        Ok(count)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode::PhysDecodeLevel;
-    use tokio_test::*;
 
     /// `count` bytes counting up from `first` and wrapping, so that any 256 in a row differ
     fn counting(first: u8, count: usize) -> Vec<u8> {
@@ -124,41 +99,11 @@ mod tests {
     #[test]
     fn preserves_data_over_multiple_reads() {
         let mut buffer = ReadBuffer::new();
-
-        let (io, mut io_handle) = sfio_tokio_mock_io::mock();
-        let mut phys = PhysLayer::new_mock(io);
-
-        {
-            let mut task =
-                tokio_test::task::spawn(buffer.read_some(&mut phys, PhysDecodeLevel::Nothing));
-            tokio_test::assert_pending!(task.poll());
-        }
-
-        {
-            let mut task = task::spawn(async {
-                buffer
-                    .read_some(&mut phys, PhysDecodeLevel::Nothing)
-                    .await
-                    .unwrap()
-            });
-            io_handle.read(&[0x01, 0x02, 0x03]);
-            assert_ready_eq!(task.poll(), 3);
-        }
-
+        assert_eq!(buffer.fill(&[]), 0);
+        assert_eq!(buffer.fill(&[0x01, 0x02, 0x03]), 3);
         assert_eq!(buffer.peek(), &[0x01, 0x02, 0x03]);
         buffer.consume(2);
-
-        {
-            let mut task = task::spawn(async {
-                buffer
-                    .read_some(&mut phys, PhysDecodeLevel::Nothing)
-                    .await
-                    .unwrap()
-            });
-            io_handle.read(&[0x04, 0x05]);
-            assert_ready_eq!(task.poll(), 2);
-        }
-
+        assert_eq!(buffer.fill(&[0x04, 0x05]), 2);
         assert_eq!(buffer.peek(), &[0x03, 0x04, 0x05]);
     }
 
@@ -177,7 +122,6 @@ mod tests {
             Fill(usize),
             Consume(usize),
             Peek,
-            Reset,
         }
 
         fn op() -> impl Strategy<Value = Op> {
@@ -186,7 +130,6 @@ mod tests {
                 3 => prop_oneof![4 => 0usize..=300, 1 => Just(0), 1 => Just(usize::MAX)]
                     .prop_map(Op::Consume),
                 2 => Just(Op::Peek),
-                1 => Just(Op::Reset),
             ]
         }
 
@@ -217,10 +160,6 @@ mod tests {
                     }
                     Op::Peek => {
                         prop_assert_eq!(buffer.peek(), model.make_contiguous());
-                    }
-                    Op::Reset => {
-                        buffer.reset();
-                        model.clear();
                     }
                 }
                 prop_assert_eq!(buffer.len(), model.len());

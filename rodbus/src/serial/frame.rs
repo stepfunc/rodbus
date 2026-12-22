@@ -10,10 +10,9 @@ use crate::common::frame::{
     FunctionField, Pdu, PduLength,
 };
 use crate::common::function::{is_exception, FunctionCode};
-use crate::common::phys::PhysLayer;
-use crate::common::time::{MonotonicTime, TokioClock};
+use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Serialize};
-use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
+use crate::decode::FrameDecodeLevel;
 use crate::error::{FrameParseError, InternalError};
 use crate::serial::crc::crc;
 use crate::types::UnitId;
@@ -54,6 +53,8 @@ pub(crate) enum DiscardReason {
     BadFrame(FrameParseError),
     /// The line went silent before the frame was complete
     Silence,
+    /// A request was sent before the frame was complete, so the frame isn't its response
+    RequestSent,
 }
 
 impl std::fmt::Display for DiscardReason {
@@ -61,6 +62,7 @@ impl std::fmt::Display for DiscardReason {
         match self {
             Self::BadFrame(err) => err.fmt(f),
             Self::Silence => f.write_str("The line went silent before the frame was complete"),
+            Self::RequestSent => f.write_str("A request was sent before the frame was complete"),
         }
     }
 }
@@ -110,9 +112,6 @@ pub(crate) struct RtuParser {
     /// how long the line is silent before a partial frame is dropped
     silence: Duration,
     discarded: Option<DiscardRun>,
-    /// the clock [`Self::read_more`] times the silence on, from its first call; a session core
-    /// passes the time in instead
-    clock: Option<TokioClock>,
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
     last_read: MonotonicTime,
@@ -139,7 +138,6 @@ impl RtuParser {
             direction,
             silence: crate::serial::timing::rtu_silence(baud_rate),
             discarded: None,
-            clock: None,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
             reserved_logged: false,
@@ -263,7 +261,7 @@ impl RtuParser {
     /// Read the frame at the start of the buffer once it is complete, first dropping the bytes
     /// that can't start one
     ///
-    /// It doesn't log: the reader reports what it dropped through [`Self::read_more`] and
+    /// It doesn't log: the reader reports what it dropped through [`Self::report_start`] and
     /// [`Self::received`].
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(&mut self, cursor: &mut ReadBuffer) -> Option<(Frame, FrameType)> {
@@ -296,36 +294,6 @@ impl RtuParser {
         }
     }
 
-    /// Read more bytes into `cursor`, which holds no whole frame
-    ///
-    /// A partial frame is instead dropped once the line has been silent since the last bytes
-    /// arrived (MODBUS over Serial Line V1.02 2.5.1.1).
-    pub(crate) async fn read_more(
-        &mut self,
-        cursor: &mut ReadBuffer,
-        io: &mut PhysLayer,
-        level: PhysDecodeLevel,
-    ) -> Result<(), std::io::Error> {
-        self.report_start();
-        let buffered = cursor.len();
-        let clock = *self.clock.get_or_insert_with(TokioClock::new);
-        let read = cursor.read_some(io, level);
-        match self.silent_at(buffered) {
-            Some(silent_at) => tokio::select! {
-                biased;
-                _ = clock.sleep_until(silent_at) => {}
-                read = read => {
-                    read?;
-                }
-            },
-            None => {
-                read.await?;
-            }
-        }
-        self.observe(cursor, buffered, clock.now());
-        Ok(())
-    }
-
     /// When the line will have been silent long enough to drop a partial frame of `buffered`
     /// bytes, if there is one
     pub(crate) fn silent_at(&self, buffered: usize) -> Option<MonotonicTime> {
@@ -335,32 +303,31 @@ impl RtuParser {
         self.last_read.checked_add(self.silence)
     }
 
-    /// The line is seen at `now`, after a read added bytes behind the `buffered` bytes of a
-    /// partial frame at the front of `cursor`, or after its silence ended: the partial frame is
-    /// dropped if the line was silent long enough, so bytes read after the silence never complete
-    /// it, and the silence starts anew
-    pub(crate) fn observe(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
-        self.drop_if_silent(cursor, buffered, now);
+    /// A read completed at `now`, whose bytes will follow the partial frame in `cursor`: the partial
+    /// frame is dropped if the line was silent long enough, so bytes read after the silence never
+    /// complete it, and the silence starts anew
+    pub(crate) fn observe(&mut self, cursor: &mut ReadBuffer, now: MonotonicTime) {
+        self.expire(cursor, now);
         self.last_read = now;
     }
 
-    /// Drop the partial frame at the front of `cursor` if the line has been silent long enough by
-    /// `now`, without timing the silence anew
+    /// Drop the partial frame in `cursor` if the line has been silent long enough by `now`, without
+    /// timing the silence anew
     pub(crate) fn expire(&mut self, cursor: &mut ReadBuffer, now: MonotonicTime) {
-        self.drop_if_silent(cursor, cursor.len(), now);
-    }
-
-    /// Drop the `buffered` bytes of a partial frame at the front of `cursor` if the line has been
-    /// silent long enough by `now`
-    fn drop_if_silent(&mut self, cursor: &mut ReadBuffer, buffered: usize, now: MonotonicTime) {
         if self
-            .silent_at(buffered)
+            .silent_at(cursor.len())
             .is_some_and(|silent_at| silent_at <= now)
         {
-            cursor.consume(buffered);
-            if let Some(count) = NonZeroUsize::new(buffered) {
-                self.discard(count, DiscardReason::Silence);
-            }
+            self.discard_all(cursor, DiscardReason::Silence);
+        }
+    }
+
+    /// Drop everything in `cursor`, for `reason`
+    pub(crate) fn discard_all(&mut self, cursor: &mut ReadBuffer, reason: DiscardReason) {
+        let buffered = cursor.len();
+        cursor.consume(buffered);
+        if let Some(count) = NonZeroUsize::new(buffered) {
+            self.discard(count, reason);
         }
     }
 
@@ -418,13 +385,6 @@ impl RtuParser {
                 );
             }
         }
-    }
-
-    /// Forget the bytes dropped so far and whether a reserved address was logged, for a buffer
-    /// just emptied at the end of a session
-    pub(crate) fn reset(&mut self) {
-        self.discarded = None;
-        self.reserved_logged = false;
     }
 
     /// Everything reported so far
@@ -537,13 +497,11 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
 #[cfg(test)]
 mod tests {
     use crate::common::function::FunctionCode;
-    use std::task::Poll;
     use std::time::Duration;
 
     use crate::common::frame::FramedReader;
-    use crate::common::phys::PhysLayer;
     use crate::common::test_support::read_frames;
-    use crate::error::{InternalError, RequestError};
+    use crate::error::InternalError;
     use crate::serial::test_util::with_crc;
     use crate::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 
@@ -949,43 +907,6 @@ mod tests {
         );
     }
 
-    /// Feeds the frame one byte per read to a single `next_frame` future
-    fn assert_reads_byte_by_byte_in_one_call(mut reader: FramedReader, frame: &[u8]) {
-        let (io, mut io_handle) = sfio_tokio_mock_io::mock();
-        let mut layer = PhysLayer::new_mock(io);
-        let mut task = tokio_test::task::spawn(tokio::task::unconstrained(
-            reader.next_frame(&mut layer, DecodeLevel::nothing()),
-        ));
-        let (last, first) = frame.split_last().unwrap();
-        for byte in first {
-            io_handle.read(&[*byte]);
-            assert!(task.poll().is_pending());
-        }
-        io_handle.read(&[*last]);
-        let Poll::Ready(Ok(received)) = task.poll() else {
-            panic!("no frame after the last byte");
-        };
-        assert_eq!(
-            frame_on(0, frame),
-            Outcome {
-                chunk: 0,
-                destination: received.header.destination(),
-                payload: received.payload().to_vec(),
-            }
-        );
-        assert!(matches!(received.header, FrameHeader::Rtu(_)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_call_reads_a_frame_that_arrives_byte_by_byte() {
-        for frame in request_frames() {
-            assert_reads_byte_by_byte_in_one_call(request_reader(), &frame);
-        }
-        for frame in response_frames() {
-            assert_reads_byte_by_byte_in_one_call(response_reader(), &frame);
-        }
-    }
-
     #[test]
     fn reads_requests_whole_at_every_split_and_byte_by_byte() {
         for frame in request_frames() {
@@ -1172,55 +1093,14 @@ mod tests {
     }
 
     #[test]
-    fn the_count_of_dropped_bytes_saturates_and_reset_clears_it() {
+    fn the_count_of_dropped_bytes_saturates() {
         let mut parser = RtuParser::new_request_parser(BAUD_RATE);
         let reason = DiscardReason::Silence;
         parser.discard(NonZeroUsize::new(usize::MAX - 1).unwrap(), reason);
         parser.discard(NonZeroUsize::new(5).unwrap(), reason);
         assert_eq!(parser.discarded(), Some((usize::MAX, Some(reason))));
-        parser.reset();
-        assert_eq!(parser.discarded(), None);
     }
 
-    #[test]
-    fn reset_drops_a_partial_frame() {
-        let frame = WRITE_MULTIPLE_REGISTERS_REQUEST;
-        // after the unit id, the function code, the byte count, part of the body, one CRC byte
-        for partial in [1, 2, 7, 9, frame.len() - 1] {
-            let mut reader = request_reader();
-            assert_eq!(
-                read_chunks_with(&mut reader, DecodeLevel::nothing(), &[&frame[..partial]]),
-                []
-            );
-            reader.reset();
-            assert_eq!(
-                read_chunks_with(&mut reader, DecodeLevel::nothing(), &[frame]),
-                [frame_on(0, frame)],
-                "reset after {partial} bytes"
-            );
-        }
-    }
-
-    #[test]
-    fn reset_forgets_the_dropped_bytes() {
-        let mut reader = request_reader();
-        // 0x07 and 0x00 are unknown function codes, and `0x00, 0x01` starts a read of coils
-        let stream = [UNIT_ID, 0x07, 0x00, 0x01];
-        assert_eq!(
-            read_chunks_with(&mut reader, DecodeLevel::nothing(), &[&stream]),
-            []
-        );
-        assert_eq!(dropped(&reader), 2);
-        reader.reset();
-        assert_eq!(dropped(&reader), 0);
-        // no run ends with the frame
-        assert_eq!(
-            read_reported(&mut reader, &[READ_COILS_REQUEST]),
-            (vec![frame_on(0, READ_COILS_REQUEST)], vec![])
-        );
-    }
-
-    /// The PDU of a frame: what is between the address and the CRC
     fn pdu(frame: &[u8]) -> Vec<u8> {
         frame.split_last_chunk::<2>().unwrap().0[1..].to_vec()
     }
@@ -1408,6 +1288,23 @@ mod tests {
         );
     }
 
+    // catches a reader that keeps the bytes, or their silence, or drops them without a report
+    #[test]
+    fn a_sent_request_drops_the_partial_frame_before_it() {
+        let mut timed = Timed::stalled(response_reader());
+        timed.reader.request_sent();
+        timed.assert_silent_at(None);
+
+        assert_eq!(
+            timed.receive(READ_COILS_RESPONSE, Duration::ZERO),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(
+            timed.reports(),
+            [started(DiscardReason::RequestSent), ended(STALLED.len())]
+        );
+    }
+
     #[test]
     fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
         // t3.5 at 300 baud is longer than the shortest silence
@@ -1426,57 +1323,6 @@ mod tests {
         timed.assert_silent_at(None);
         timed.wait(SILENCE * 100);
         assert_eq!(timed.dropped(), 0);
-    }
-
-    /// Poll a new `next_frame` over and over, dropping each, the way a session's `select!` cancels
-    /// it, until one waits; returns the payloads of the frames it read
-    fn poll_frames(reader: &mut FramedReader, layer: &mut PhysLayer) -> Vec<Vec<u8>> {
-        let mut frames = Vec::new();
-        loop {
-            let mut task = tokio_test::task::spawn(tokio::task::unconstrained(
-                reader.next_frame(layer, DecodeLevel::nothing()),
-            ));
-            match task.poll() {
-                Poll::Pending => return frames,
-                Poll::Ready(Ok(frame)) => frames.push(frame.payload().to_vec()),
-                Poll::Ready(Err(err)) => panic!("{err:?}"),
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn bytes_read_once_the_silence_has_ended_drop_the_partial_frame_before_the_timer_fires() {
-        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
-        let mut reader = response_reader();
-        let (io, mut port) = sfio_tokio_mock_io::mock();
-        let mut layer = PhysLayer::new_mock(io);
-        // off the timer's millisecond grid, so its rounded deadline is still ahead when the rest
-        // is read at the exact end of the silence
-        tokio::time::advance(Duration::from_micros(300)).await;
-        port.read(start);
-        assert_eq!(poll_frames(&mut reader, &mut layer), Vec::<Vec<u8>>::new());
-        tokio::time::advance(SILENCE).await;
-        port.read(&[rest, EXCEPTION_RESPONSE].concat());
-        assert_eq!(
-            poll_frames(&mut reader, &mut layer),
-            [pdu(EXCEPTION_RESPONSE)]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_io_error_during_a_frame_is_returned() {
-        let mut reader = request_reader();
-        let (io, mut io_handle) = sfio_tokio_mock_io::mock();
-        let mut layer = PhysLayer::new_mock(io);
-        let mut task =
-            tokio_test::task::spawn(reader.next_frame(&mut layer, DecodeLevel::nothing()));
-        io_handle.read(&READ_COILS_REQUEST[..3]);
-        assert!(task.poll().is_pending());
-        io_handle.read_error(std::io::ErrorKind::BrokenPipe);
-        assert_eq!(
-            task.poll().map(|x| x.err().map(RequestError::from)),
-            Poll::Ready(Some(RequestError::Io(std::io::ErrorKind::BrokenPipe)))
-        );
     }
 
     #[test]

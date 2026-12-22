@@ -14,9 +14,11 @@ All requests take a `RequestParam` with two values:
 
 - `UnitId`: the device the request is for. On a serial line, it selects one of the servers sharing the line, and `0x00` is a [broadcast](./rtu_client.mdx#broadcast). On TCP, it
   matters when talking to a gateway that relays requests to several devices, or to a device that hosts several units.
-- `Timeout`: the time allowed to send the request and receive its response. A request whose response doesn't arrive in
-  time fails with a response timeout. One that couldn't even be sent in time fails with an I/O error, and the library
-  closes and reopens the connection or serial port.
+- `Timeout`: the time allowed for the response to arrive once the request was sent. A request whose response doesn't arrive
+  in time fails with a response timeout.
+
+Writing a request has a limit of its own, 30 seconds. One that can't be written by then, for example because the server stopped
+reading, fails with an I/O error, and the library closes and reopens the connection or serial port.
 
 A common pattern is to create a `RequestParam` for each device you communicate with and reuse it on every request.
 

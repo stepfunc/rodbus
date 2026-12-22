@@ -6,8 +6,8 @@
 
 use tracing::Instrument;
 
+use crate::common::phys::PhysLayer;
 use crate::decode::DecodeLevel;
-use crate::serial::OpenPort;
 use crate::serial::SerialSettings;
 
 use crate::client::message::Command;
@@ -79,9 +79,10 @@ impl SerialChannelTask {
             retry,
             client_loop: ClientLoop::new(
                 rx,
-                ClientFraming::rtu(serial_settings.baud_rate),
+                ClientFraming::Rtu {
+                    baud_rate: serial_settings.baud_rate,
+                },
                 decode,
-                None,
             ),
             listener,
         }
@@ -130,17 +131,16 @@ impl SerialChannelTask {
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
                 self.client_loop.fail_requests_for(delay).await
             }
-            Ok(port) => self.run_port(port).await,
+            Ok(port) => self.run_port(PhysLayer::new_serial(port)).await,
         }
     }
 
     /// Run a session on a port that just opened, and wait before reopening it if the session
     /// failed
-    async fn run_port(&mut self, port: OpenPort) -> Result<(), StateChange> {
+    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), StateChange> {
         self.retry.reset();
         self.listener.update(PortState::Open).get().await;
         tracing::info!("serial port open");
-        let mut phys = port.into_phys();
 
         match self.client_loop.run(&mut phys).await {
             SessionEnd::Stopped(change) => Err(change),
@@ -165,7 +165,6 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::{Channel, NullListener, RequestParam};
-    use crate::common::phys::PhysLayer;
     use crate::common::test_support::watchdog;
     use crate::maybe_async::MaybeAsync;
     use crate::retry::default_retry_strategy;
@@ -174,7 +173,9 @@ mod tests {
     use crate::client::message::Setting;
 
     use super::*;
-    use crate::serial::test_util::{rtu, RecordingRetry, RetryCall, DELAY, UNOPENABLE};
+    use crate::serial::test_util::{
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
+    };
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
     const NEVER: Duration = Duration::from_secs(3600);
@@ -329,11 +330,14 @@ mod tests {
         .await;
     }
 
-    // catches a session timed for another baud rate than the port's settings: the silence that ends
-    // a partial frame is t3.5, 128 ms at 300 baud and 64 ms at 600, but never less than 50 ms
+    // catches a session timed for another baud rate than the port's settings, in the gap before a
+    // request or in the silence that ends a partial frame: that one is t3.5, 128 ms at 300 baud and
+    // 64 ms at 600, but never less than 50 ms
     #[tokio::test(start_paused = true)]
-    async fn an_open_port_is_read_at_the_baud_rate_of_its_settings() {
+    async fn an_open_port_is_written_and_read_at_the_baud_rate_of_its_settings() {
         const BAUD_RATE: u32 = 600;
+        // t3.5 at that rate, in whole nanoseconds
+        const T3_5: Duration = Duration::from_nanos(64_166_665);
         watchdog(async {
             let (tx, rx) = crate::channel::bounded(1);
             let channel = Channel {
@@ -353,9 +357,10 @@ mod tests {
             );
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
-                let port = PhysLayer::new_serial_duplex(port, BAUD_RATE);
-                task.run_port(OpenPort::Phys(port)).await
+                let port = PhysLayer::new_duplex(port);
+                task.run_port(port).await
             });
+            let opened = Instant::now();
 
             let (result, ()) = tokio::join!(
                 channel.read_holding_registers(
@@ -364,6 +369,7 @@ mod tests {
                 ),
                 async {
                     peer.read_exact(&mut [0; 8]).await.unwrap();
+                    assert_waited(opened.elapsed(), T3_5);
                     // a response that never completes, dropped before the next bytes
                     peer.write_all(&[1, 0x03, 0xFB]).await.unwrap();
                     tokio::time::sleep(Duration::from_millis(70)).await;
@@ -499,26 +505,6 @@ mod tests {
         .await;
     }
 
-    /// What the peer at the other end of the port sees when it reads without waiting
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum PeerView {
-        /// the read waits for data: the port is still open
-        Open,
-        /// the read returns end of file: the port was dropped
-        Closed,
-    }
-
-    impl PeerView {
-        fn of(peer: &mut tokio::io::DuplexStream) -> Self {
-            let mut byte = [0u8; 1];
-            match tokio_test::task::spawn(tokio::io::AsyncReadExt::read(peer, &mut byte)).poll() {
-                std::task::Poll::Pending => Self::Open,
-                std::task::Poll::Ready(Ok(0)) => Self::Closed,
-                other => panic!("the peer read {other:?}"),
-            }
-        }
-    }
-
     /// Records each state with what the peer sees of the port at the moment it's reported
     struct PortWatcher {
         states: UnboundedSender<(PortState, PeerView)>,
@@ -536,7 +522,7 @@ mod tests {
     /// [`SerialChannelTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: SerialChannelTask,
-        port: OpenPort,
+        port: PhysLayer,
         states: UnboundedReceiver<(PortState, PeerView)>,
         retry: UnboundedReceiver<RetryCall>,
     }
@@ -565,7 +551,7 @@ mod tests {
             );
             let port = Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_duplex(port)),
+                port: PhysLayer::new_duplex(port),
                 states,
                 retry,
             };

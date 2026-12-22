@@ -23,6 +23,16 @@ impl<T> Receiver<T> {
         self.0.recv().await.ok_or(Shutdown)
     }
 
+    /// The next item if one is queued now, without waiting for one
+    pub(crate) async fn recv_ready(&mut self) -> Result<Option<T>, Shutdown> {
+        // `recv` polled once rather than `try_recv`, which can block the thread
+        tokio::select! {
+            biased;
+            item = self.recv() => item.map(Some),
+            () = std::future::ready(()) => Ok(None),
+        }
+    }
+
     pub(crate) async fn close_and_drain(&mut self) {
         self.0.close();
         while self.0.recv().await.is_some() {}

@@ -10,8 +10,11 @@ pub(crate) mod traits;
 pub(crate) mod bits;
 pub(crate) mod buffer;
 pub(crate) mod cancellation;
-pub(crate) mod deadline;
+#[cfg(test)]
+pub(crate) mod core_harness;
 pub(crate) mod frame;
+pub(crate) mod io;
+pub(crate) mod line;
 mod parse;
 pub(crate) mod phys;
 mod serialize;

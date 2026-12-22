@@ -9,8 +9,8 @@
 //!
 //! Every request reads the holding register at 0x10 with [`TIMEOUT`]. The peer writes only after
 //! it read the request, and waits [`TICK`] or [`PAST_TIMEOUT`] after it, never [`TIMEOUT`], so no
-//! input arrives at the instant a deadline expires. An RTU session runs over a pipe timed as a
-//! serial line, so a request may wait for the gap between frames before it's written.
+//! input arrives at the instant a deadline expires. An RTU request may wait for the gap between
+//! frames before it's written.
 //! A session the model expects to be running after the last step must answer one more request, then
 //! end when the channel is dropped.
 
@@ -23,7 +23,7 @@ use proptest::test_runner::TestRunner;
 use super::*;
 use crate::common::test_support::{frame, run_paused, Link};
 use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
-use crate::error::{AduParseError, FrameParseError};
+use crate::error::AduParseError;
 use crate::exception::ExceptionCode;
 #[cfg(feature = "serial")]
 use crate::serial::test_util::{T3_5_AT_9600, TIMER_RESOLUTION};
@@ -278,7 +278,7 @@ impl Model {
                 return (
                     tx_id,
                     Err(RequestError::BadFrame(error)),
-                    Some(SessionEnd::Failed(SessionFailure::BadFrame)),
+                    Some(SessionEnd::Failed(SessionFailure::BadFrame(error))),
                 );
             }
             _ if self.is_broadcast(unit) => Err(RequestError::ResponseTimeout),
@@ -416,13 +416,13 @@ async fn request(
     let sending = line.wrote(exchange.request.len());
     session.send(&exchange.reply).await;
 
-    // a result is due once the request is written, or at its deadline. When a serial client starts
-    // the timeout isn't checked: anywhere from the request until it has been sent
+    // a result is due once the request is written, or once its timeout passed since it was sent
     let (wait, due) = if expected == Err(RequestError::ResponseTimeout) {
-        let latest = [sending, TIMEOUT, line.resolution()]
+        let passed = [sending, TIMEOUT]
             .into_iter()
             .fold(waited, Duration::saturating_add);
-        (PAST_TIMEOUT, TIMEOUT..=latest)
+        let latest = passed.saturating_add(line.resolution());
+        (PAST_TIMEOUT, passed..=latest)
     } else {
         (TICK, waited..=waited)
     };
@@ -717,7 +717,9 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
             Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(3))),
             Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(4))),
             Ending::Ended(SessionEnd::Stopped(StateChange::Disable)),
-            Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame)),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame(
+                FrameParseError::UnknownProtocolId(0xCAFE),
+            ))),
         ],
     );
 }

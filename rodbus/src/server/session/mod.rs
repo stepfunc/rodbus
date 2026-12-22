@@ -8,6 +8,7 @@
 //! the replies it offers, reads into the space it lends and hands it the units to run each
 //! request on
 
+mod action;
 mod core;
 #[cfg(test)]
 mod harness;
@@ -17,6 +18,7 @@ mod units;
 mod tests;
 
 pub(crate) use self::core::*;
+pub(crate) use action::*;
 #[cfg(test)]
 pub(crate) use harness::*;
 pub(crate) use units::*;

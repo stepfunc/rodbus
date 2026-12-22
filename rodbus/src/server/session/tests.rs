@@ -7,12 +7,11 @@
 //! The server core's tokens, driven by hand: what each poll offers, and what dropping a token
 //! leaves
 
-use std::time::Duration;
-
 use super::*;
+use crate::common::core_harness::{at, fill};
 use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Action, Read, Wait};
+use crate::common::token::{Read, Wait};
 use crate::error::FrameParseError;
 use crate::exception::ExceptionCode;
 use crate::server::{Authorization, RequestHandler};
@@ -71,8 +70,8 @@ enum Polled {
     Close(FrameParseError),
 }
 
-impl From<Action<'_, Server>> for Polled {
-    fn from(action: Action<'_, Server>) -> Self {
+impl From<Action<'_>> for Polled {
+    fn from(action: Action<'_>) -> Self {
         match action {
             Action::Transmit { tx } => Polled::Transmit(tx.chunk().to_vec()),
             Action::Input { .. } => Polled::Input,
@@ -85,11 +84,6 @@ impl From<Action<'_, Server>> for Polled {
             Action::Close { fault } => Polled::Close(fault),
         }
     }
-}
-
-/// The time `ms` milliseconds after the epoch
-fn at(ms: u64) -> MonotonicTime {
-    MonotonicTime::from_elapsed(Duration::from_millis(ms))
 }
 
 /// What `server` offers when polled at `now`
@@ -190,7 +184,11 @@ fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
 /// Over RTU: the line's silence ends partial requests, never whole ones
 #[cfg(feature = "serial")]
 mod rtu {
+    use std::time::Duration;
+
     use super::*;
+    use crate::common::core_harness::plus;
+    use crate::common::test_support::READ_REGISTER;
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::serial::timing::MIN_RTU_SILENCE;
 
@@ -198,14 +196,9 @@ mod rtu {
     /// are [`T3_5`] and [`CHAR_TIME`]
     const BAUD_RATE: u32 = 9600;
 
-    /// The time `after` past `time`
-    fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
-        time.checked_add(after).unwrap()
-    }
-
     /// A read of the holding register at 0x10 from unit 1
     fn read_register() -> Vec<u8> {
-        rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x01])
+        rtu(1, &READ_REGISTER)
     }
 
     /// When the silence ends after bytes that arrived at 5 ms

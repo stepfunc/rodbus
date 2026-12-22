@@ -1122,7 +1122,6 @@ dependencies = [
  "scursor",
  "serde",
  "sfio-rustls-config",
- "sfio-tokio-mock-io",
  "tokio",
  "tokio-rustls",
  "tokio-serial",
@@ -1389,15 +1388,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f18d418ee525a2027c0b3e1ab34dc050e1f676834b93389829d40aed2bfefecb"
 dependencies = [
  "oo-bindgen",
-]
-
-[[package]]
-name = "sfio-tokio-mock-io"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "258bfa6a7160e6e19effd9dcd3601c10432eda4b36daa45b58030605ad332586"
-dependencies = [
- "tokio",
 ]
 
 [[package]]

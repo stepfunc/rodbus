@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::message::Promise;
+use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
@@ -117,20 +117,19 @@ impl LimitedWrite<u16> {
     }
 }
 
-pub(crate) struct MultipleWriteRequest<T>
-where
-    LimitedWrite<T>: Serialize,
-{
+/// A write of multiple values, and the sink its response completes
+pub(crate) struct MultipleWriteRequest<T, P> {
     pub(crate) request: LimitedWrite<T>,
-    promise: Promise<AddressRange>,
+    sink: P,
 }
 
-impl<T> MultipleWriteRequest<T>
+impl<T, P> MultipleWriteRequest<T, P>
 where
     LimitedWrite<T>: Serialize,
+    P: Complete<Result<AddressRange, RequestError>>,
 {
-    pub(crate) fn new(request: LimitedWrite<T>, promise: Promise<AddressRange>) -> Self {
-        Self { request, promise }
+    pub(crate) fn new(request: LimitedWrite<T>, sink: P) -> Self {
+        Self { request, sink }
     }
 
     pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
@@ -138,12 +137,12 @@ where
     }
 
     pub(crate) fn fail(self, err: RequestError) {
-        self.promise.complete(Err(err));
+        self.sink.complete(Err(err));
     }
 
     /// Complete a write that nothing answers, a broadcast, with the range it wrote
     pub(crate) fn complete_unanswered(self) {
-        self.promise.complete(Ok(self.request.range()));
+        self.sink.complete(Ok(self.request.range()));
     }
 
     /// Complete the request with what its response echoes, or the error in it, which is also
@@ -154,20 +153,14 @@ where
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        super::complete_echo(
-            self.promise,
-            cursor,
-            &self.request.range(),
-            function,
-            decode,
-        )
+        super::complete_echo(self.sink, cursor, self.request.range(), function, decode)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::message::RequestDetails;
+    use crate::client::message::{Promise, RequestDetails};
     use crate::common::frame::{FrameHeader, FrameWriter, TxId};
     use crate::types::UnitId;
     use crate::DecodeLevel;

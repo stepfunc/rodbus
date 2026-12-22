@@ -138,9 +138,10 @@ impl<C: Connect> TcpChannelTask<C> {
             connection_handler,
             client_loop: ClientLoop::new(
                 rx,
-                ClientFraming::tcp(),
+                ClientFraming::Tcp {
+                    max_timeouts: options.max_timeouts,
+                },
                 options.decode_level,
-                options.max_timeouts,
             ),
             listener,
             channel_logging: options.channel_logging,

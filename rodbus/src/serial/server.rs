@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::serial::OpenPort;
+use crate::common::phys::PhysLayer;
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
@@ -129,7 +129,7 @@ where
             }
             match crate::serial::open(&self.port, self.settings) {
                 Ok(port) => {
-                    if let Err(Shutdown) = self.run_port(port).await {
+                    if let Err(Shutdown) = self.run_port(PhysLayer::new_serial(port)).await {
                         return;
                     }
                 }
@@ -149,14 +149,15 @@ where
     }
 
     /// Serve a port that just opened until shutdown or failure, then wait before it's reopened
-    async fn run_port(&mut self, port: OpenPort) -> Result<(), Shutdown> {
+    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), Shutdown> {
         self.retry.reset();
         tracing::info!("opened port");
         // run an open port until shutdown or failure
-        let mut phys = port.into_phys();
         if let SessionEnd::Shutdown = self.session.run(&mut phys).await {
             return Err(Shutdown);
         }
+        // closed before the wait, which would otherwise hold the port open for as long as it lasts
+        drop(phys);
         // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
         let delay = self.retry.after_disconnect();
         tracing::warn!("waiting {:?} to reopen port", delay);
@@ -173,12 +174,11 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::time::Instant;
 
-    use crate::common::phys::PhysLayer;
     use crate::common::test_support::{
         decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
     };
     use crate::serial::test_util::{
-        assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
     use crate::{DataBits, FlowControl, Parity, StopBits};
@@ -329,11 +329,11 @@ mod tests {
     /// default rate shows
     const BAUD_RATE: u32 = 1200;
 
-    /// A task configured for [`BAUD_RATE`] whose port is one end of an in-memory pipe timed at
-    /// that rate, run with [`RtuServerTask::run_port`] as it is once a serial port opens
+    /// A task configured for [`BAUD_RATE`] whose port is one end of an in-memory pipe, run with
+    /// [`RtuServerTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: RtuServerTask<DefaultHandler>,
-        port: OpenPort,
+        port: PhysLayer,
         /// the other end of the port
         peer: tokio::io::DuplexStream,
         /// the task's only handle
@@ -354,7 +354,7 @@ mod tests {
                 .build(handlers());
             Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_serial_duplex(port, BAUD_RATE)),
+                port: PhysLayer::new_duplex(port),
                 peer,
                 handle,
                 retry,
@@ -365,7 +365,7 @@ mod tests {
     /// Spawn [`RtuServerTask::run_port`], which returns the result with the time it returned
     fn spawn_run_port(
         mut task: RtuServerTask<DefaultHandler>,
-        port: OpenPort,
+        port: PhysLayer,
     ) -> tokio::task::JoinHandle<(Result<(), Shutdown>, Instant)> {
         tokio::spawn(async move {
             let result = task.run_port(port).await;
@@ -407,6 +407,44 @@ mod tests {
             assert_eq!(returned_at - started, DELAY);
             assert_eq!(retry.try_recv(), Err(TryRecvError::Disconnected));
             read_until_closed(&mut peer).await;
+        })
+        .await;
+    }
+
+    /// Records what the peer sees of the port when the task asks for a delay after a disconnect
+    struct PeerWatcher {
+        peer: tokio::io::DuplexStream,
+        seen: tokio::sync::mpsc::UnboundedSender<PeerView>,
+    }
+
+    impl RetryStrategy for PeerWatcher {
+        fn reset(&mut self) {}
+
+        fn after_failed_connect(&mut self) -> Duration {
+            DELAY
+        }
+
+        fn after_disconnect(&mut self) -> Duration {
+            self.seen.send(PeerView::of(&mut self.peer)).unwrap();
+            DELAY
+        }
+    }
+
+    // catches a task that holds the failed port open while it waits to reopen it
+    #[tokio::test(start_paused = true)]
+    async fn the_port_is_closed_before_the_wait_to_reopen_it() {
+        watchdog(async {
+            let (port, mut peer) = tokio::io::duplex(64);
+            // the end of file ends the session
+            peer.shutdown().await.unwrap();
+            let (seen, mut views) = tokio::sync::mpsc::unbounded_channel();
+            let (_handle, mut task) = RtuServer::new("unused", SerialSettings::default())
+                .retry(Box::new(PeerWatcher { peer, seen }))
+                .build(handlers());
+
+            let port = PhysLayer::new_duplex(port);
+            assert_eq!(task.run_port(port).await, Ok(()));
+            assert_eq!(views.try_recv(), Ok(PeerView::Closed));
         })
         .await;
     }

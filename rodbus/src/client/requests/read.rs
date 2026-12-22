@@ -6,6 +6,7 @@
 
 use std::fmt::Display;
 
+use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
@@ -88,11 +89,6 @@ impl<K: ReadKind> Promise<K> {
         }
     }
 
-    /// Deliver the request's result
-    fn complete(mut self, result: Result<K::Iter<'_>, RequestError>) {
-        self.deliver(result);
-    }
-
     /// Deliver `result`, unless a result was delivered already
     fn deliver(&mut self, result: Result<K::Iter<'_>, RequestError>) {
         if let Some(inner) = self.inner.take() {
@@ -106,34 +102,48 @@ impl<K: ReadKind> Promise<K> {
     }
 }
 
+impl<'a, K: ReadKind> Complete<Result<K::Iter<'a>, RequestError>> for Promise<K> {
+    fn complete(mut self, result: Result<K::Iter<'a>, RequestError>) {
+        self.deliver(result);
+    }
+}
+
 impl<K: ReadKind> From<Sender<K>> for Promise<K> {
     fn from(tx: Sender<K>) -> Self {
         Self::oneshot(tx)
     }
 }
 
-/// A read of bits or of registers, and the promise its response completes
-pub(crate) struct ReadRequest<K: ReadKind> {
+/// A read of bits or of registers, and the sink its response completes
+pub(crate) struct ReadRequest<K: ReadKind, P> {
     pub(crate) request: K::Range,
-    promise: Promise<K>,
+    sink: P,
 }
 
-impl<K: ReadKind> ReadRequest<K> {
-    pub(crate) fn new(request: K::Range, promise: Promise<K>) -> Self {
-        Self { request, promise }
-    }
-
-    #[cfg(test)]
+#[cfg(test)]
+impl<K: ReadKind> ReadRequest<K, Promise<K>> {
     pub(crate) fn channel(request: K::Range, tx: Sender<K>) -> Self {
         Self::new(request, Promise::oneshot(tx))
     }
+}
 
+impl<K: ReadKind, P> ReadRequest<K, P> {
+    pub(crate) fn new(request: K::Range, sink: P) -> Self {
+        Self { request, sink }
+    }
+}
+
+impl<K, P> ReadRequest<K, P>
+where
+    K: ReadKind,
+    P: for<'a> Complete<Result<K::Iter<'a>, RequestError>>,
+{
     pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         K::addresses(self.request).serialize(cursor)
     }
 
     pub(crate) fn fail(self, err: RequestError) {
-        self.promise.complete(Err(err));
+        self.sink.complete(Err(err));
     }
 
     /// Complete the request with the values of its response, or the error in it, which is also
@@ -152,7 +162,7 @@ impl<K: ReadKind> ReadRequest<K> {
             }
         }
 
-        self.promise.complete(response);
+        self.sink.complete(response);
         response.map(|_| ())
     }
 }

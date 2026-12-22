@@ -12,9 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
 use super::harness::*;
-use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
+use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
 use crate::common::time::TokioClock;
 use crate::decode::DecodeLevel;
 use crate::error::FrameParseError;
@@ -23,7 +22,7 @@ use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::Server;
 #[cfg(feature = "enable-tls")]
 use crate::server::task::AuthorizationType;
-use crate::server::task::{SessionEnd, SessionTask};
+use crate::server::task::{ReadError, SessionEnd, SessionTask};
 #[cfg(feature = "enable-tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 #[cfg(feature = "enable-tls")]
@@ -118,7 +117,7 @@ async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_r
 }
 
 /// A session serving [`Values`] as unit 1 over a pipe too small for its reply to
-/// [`READ_REGISTER_0X10`], and the peer, which has sent that read and doesn't read the reply
+/// [`READ_REGISTER`], and the peer, which has sent that read and doesn't read the reply
 /// yet; returns once the session is stuck writing the reply
 async fn session_writing_a_reply(
     control: ServerObserver,
@@ -128,9 +127,7 @@ async fn session_writing_a_reply(
     // the reply's 11 bytes don't fit
     let (local, mut peer) = tokio::io::duplex(8);
     let task = tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-    peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
-        .await
-        .unwrap();
+    peer.write_all(&mbap(1, 1, &READ_REGISTER)).await.unwrap();
     // the paused clock only moves once the session is stuck writing
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     (peer, task)
@@ -149,6 +146,24 @@ async fn a_stop_ends_a_session_whose_reply_cant_be_written() {
             let ended = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
             assert_eq!(ended.unwrap().unwrap(), SessionEnd::Shutdown, "{stop:?}");
         }
+    })
+    .await;
+}
+
+// catches a reply written without the write timeout, so a client that stops reading holds its
+// session for as long as the connection lasts
+#[tokio::test(start_paused = true)]
+async fn a_reply_the_peer_never_reads_ends_the_session_at_the_write_timeout() {
+    watchdog(async {
+        let (_handle, control) = pair(DecodeLevel::nothing());
+        let started = tokio::time::Instant::now();
+        let (_peer, task) = session_writing_a_reply(control).await;
+
+        assert_eq!(
+            task.await.unwrap(),
+            SessionEnd::Write(std::io::ErrorKind::TimedOut)
+        );
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
     })
     .await;
 }
@@ -201,7 +216,7 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
 
         // protocol id 1 isn't Modbus
         let bad_header = [0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x01];
-        let request = mbap(1, 1, &READ_REGISTER_0X10);
+        let request = mbap(1, 1, &READ_REGISTER);
         // one write, so the session reads both before it answers
         peer.write_all(&[request.as_slice(), &bad_header].concat())
             .await
@@ -254,9 +269,7 @@ async fn a_request_is_authorized_before_its_handler_is_locked() {
         let (mut peer, _) =
             run_session(|control| SessionTask::tcp(std::sync::Arc::new(handlers), auth, control));
 
-        peer.write_all(&mbap(1, 1, &READ_REGISTER_0X10))
-            .await
-            .unwrap();
+        peer.write_all(&mbap(1, 1, &READ_REGISTER)).await.unwrap();
         // the session ends once it has answered what it read
         peer.shutdown().await.unwrap();
         let mut written = Vec::new();
