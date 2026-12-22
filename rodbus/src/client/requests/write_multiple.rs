@@ -153,7 +153,7 @@ where
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        super::complete_echo(self.sink, cursor, &self.request.range(), function, decode)
+        super::complete_echo(self.sink, cursor, self.request.range(), function, decode)
     }
 }
 

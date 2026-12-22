@@ -22,7 +22,7 @@ pub(crate) struct SingleWrite<T, P> {
 
 impl<T, P> SingleWrite<T, P>
 where
-    T: Serialize + Parse + PartialEq + Display + Copy,
+    T: Serialize + Parse + PartialEq + Display,
     P: Complete<Result<T, RequestError>>,
 {
     pub(crate) fn new(request: T, sink: P) -> Self {
@@ -50,6 +50,6 @@ where
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        super::complete_echo(self.sink, cursor, &self.request, function, decode)
+        super::complete_echo(self.sink, cursor, self.request, function, decode)
     }
 }

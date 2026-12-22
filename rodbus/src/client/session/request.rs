@@ -214,10 +214,10 @@ impl<S: Completions> RequestDetails<S> {
 
     fn fail(self, err: RequestError) {
         match self {
-            RequestDetails::ReadCoils(x) => x.fail(err),
-            RequestDetails::ReadDiscreteInputs(x) => x.fail(err),
-            RequestDetails::ReadHoldingRegisters(x) => x.fail(err),
-            RequestDetails::ReadInputRegisters(x) => x.fail(err),
+            RequestDetails::ReadCoils(x) | RequestDetails::ReadDiscreteInputs(x) => x.fail(err),
+            RequestDetails::ReadHoldingRegisters(x) | RequestDetails::ReadInputRegisters(x) => {
+                x.fail(err)
+            }
             RequestDetails::WriteSingleCoil(x) => x.fail(err),
             RequestDetails::WriteSingleRegister(x) => x.fail(err),
             RequestDetails::WriteMultipleCoils(x) => x.fail(err),
@@ -232,10 +232,12 @@ impl<S: Completions> RequestDetails<S> {
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
         match self {
-            RequestDetails::ReadCoils(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadDiscreteInputs(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadHoldingRegisters(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadInputRegisters(x) => x.handle_response(cursor, function, decode),
+            RequestDetails::ReadCoils(x) | RequestDetails::ReadDiscreteInputs(x) => {
+                x.handle_response(cursor, function, decode)
+            }
+            RequestDetails::ReadHoldingRegisters(x) | RequestDetails::ReadInputRegisters(x) => {
+                x.handle_response(cursor, function, decode)
+            }
             RequestDetails::WriteSingleCoil(x) => x.handle_response(cursor, function, decode),
             RequestDetails::WriteSingleRegister(x) => x.handle_response(cursor, function, decode),
             RequestDetails::WriteMultipleCoils(x) => x.handle_response(cursor, function, decode),

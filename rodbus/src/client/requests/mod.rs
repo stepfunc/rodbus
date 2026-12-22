@@ -25,45 +25,44 @@ use crate::error::{AduParseError, RequestError};
 /// quantity (6.11, 6.12)
 const ECHO_LENGTH: usize = 4;
 
-/// Complete a write with what its response echoes of `sent`, or the error in it, which is also
-/// returned
+/// Complete a write with what it `sent` once its response echoes that, or with the error in the
+/// response, which is also returned
 fn complete_echo<T, P>(
     sink: P,
     cursor: ReadCursor,
-    sent: &T,
+    sent: T,
     function: FunctionCode,
     decode: AppDecodeLevel,
 ) -> Result<(), RequestError>
 where
-    T: Parse + PartialEq + Display + Copy,
+    T: Parse + PartialEq + Display,
     P: Complete<Result<T, RequestError>>,
 {
-    let response = parse_echo(cursor, sent);
+    let checked = check_echo(cursor, &sent);
 
-    if let Ok(echo) = &response {
+    if checked.is_ok() {
         if decode.data_headers() {
-            tracing::info!("PDU RX - {} {}", function, echo);
+            tracing::info!("PDU RX - {} {}", function, sent);
         } else if decode.enabled() {
             tracing::info!("PDU RX - {}", function);
         }
     }
 
-    sink.complete(response);
-    response.map(|_| ())
+    sink.complete(checked.map(|()| sent));
+    checked
 }
 
-/// The echo that answers a write, which must be all the response holds, decoded by its [`Parse`]
-/// impl, and equal to what the request sent
+/// Check the echo that answers a write, which must be all the response holds, decode by its
+/// [`Parse`] impl and equal what the request sent
 ///
 /// The response's length is checked first, as the server checks a request's length before its
 /// values, then the values the [`Parse`] impl checks, then the comparison. An echo that decodes to something
 /// no request sends, such as a range of no values, is a mismatch like any other.
-fn parse_echo<T: Parse + PartialEq>(mut cursor: ReadCursor, sent: &T) -> Result<T, RequestError> {
+fn check_echo<T: Parse + PartialEq>(mut cursor: ReadCursor, sent: &T) -> Result<(), RequestError> {
     let mut echo = ReadCursor::new(cursor.read_bytes(ECHO_LENGTH)?);
     cursor.expect_empty()?;
-    let echoed = T::parse(&mut echo)?;
-    if echoed != *sent {
+    if T::parse(&mut echo)? != *sent {
         return Err(AduParseError::ReplyEchoMismatch.into());
     }
-    Ok(echoed)
+    Ok(())
 }
