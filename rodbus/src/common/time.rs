@@ -27,10 +27,15 @@ impl MonotonicTime {
     }
 }
 
-/// The longest a [`TokioClock`] sleeps, about 30 years: Tokio can't represent every time a session
-/// can wait for, such as the end of a request's response timeout of [`Duration::MAX`]. A session
-/// that wakes this early finds nothing due and waits again
+/// The longest a [`sleep`] lasts, about 30 years: Tokio can't represent every time to wait for, such
+/// as the end of a request's response timeout of [`Duration::MAX`]. A session that wakes this early
+/// finds nothing due and waits again
 const MAX_DELAY: Duration = Duration::from_secs(946_080_000);
+
+/// Wait for `delay`, or for [`MAX_DELAY`] if it's longer
+pub(crate) async fn sleep(delay: Duration) {
+    tokio::time::sleep(delay.min(MAX_DELAY)).await;
+}
 
 /// Tokio's clock, read as the time elapsed since it was created
 #[derive(Copy, Clone, Debug)]
@@ -55,9 +60,9 @@ impl TokioClock {
     /// reached returns at once, without a sleep: Tokio rounds a sleep up to its next millisecond,
     /// so a session waiting until the time it was polled at would wait a tick
     pub(crate) async fn sleep_until(&self, time: MonotonicTime) {
-        let delay = time.0.saturating_sub(self.now().0).min(MAX_DELAY);
+        let delay = time.0.saturating_sub(self.now().0);
         if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+            sleep(delay).await;
         }
     }
 

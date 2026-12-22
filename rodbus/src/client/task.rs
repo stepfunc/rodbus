@@ -12,10 +12,9 @@ use tokio::task::coop::consume_budget;
 
 use crate::client::message::{Command, Promises, Setting};
 use crate::client::session::{Action, Client, Fault};
-use crate::common::deadline::Deadline;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-use crate::common::time::{MonotonicTime, TokioClock};
+use crate::common::time::{sleep, MonotonicTime, TokioClock};
 use crate::common::token::{Read, Wait};
 use crate::decode::DecodeLevel;
 use crate::error::{FrameParseError, RequestError, Shutdown};
@@ -334,7 +333,7 @@ impl ClientLoop {
         duration: Duration,
     ) -> Result<(), StateChange> {
         tokio::select! {
-            _ = Deadline::after(duration).wait() => {
+            () = sleep(duration) => {
                 // Timeout occurred
                 Ok(())
             }
