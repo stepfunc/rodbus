@@ -7,5 +7,4 @@
 mod harness;
 #[cfg(feature = "serial")]
 mod rtu;
-mod session_model;
 mod tcp;

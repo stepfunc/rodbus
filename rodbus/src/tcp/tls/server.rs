@@ -490,17 +490,100 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::common::function::FunctionCode;
     use crate::common::test_support::watchdog;
-    use crate::server::handler::test_util::Recorder;
+    use crate::server::handler::test_util::{Check, Recorder, Target};
     use crate::tcp::accept::test_util::PIPE;
     use crate::tcp::tls::test_util::{
         authority_server, both_versions, handshake_as_client, handshake_with, operator,
         server_config, without_a_role, ROLE,
     };
     use crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT;
+    use crate::types::AddressRange;
 
     /// The address of the peer of every connection these tests make
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
+
+    // catches a request checked by another function's method, or for another unit, target or role,
+    // and a decision that isn't the handler's
+    #[test]
+    fn each_request_is_checked_by_its_method_for_the_role() {
+        const RANGE: AddressRange = AddressRange {
+            start: 0x10,
+            count: 2,
+        };
+        const DENIED: &[FunctionCode] = &[
+            FunctionCode::ReadDiscreteInputs,
+            FunctionCode::ReadInputRegisters,
+            FunctionCode::WriteSingleRegister,
+            FunctionCode::WriteMultipleRegisters,
+        ];
+        let (range, index) = (Target::Range(RANGE), Target::Index(0x20));
+        let requests = [
+            (
+                RequestKind::ReadCoils(RANGE),
+                FunctionCode::ReadCoils,
+                range,
+            ),
+            (
+                RequestKind::ReadDiscreteInputs(RANGE),
+                FunctionCode::ReadDiscreteInputs,
+                range,
+            ),
+            (
+                RequestKind::ReadHoldingRegisters(RANGE),
+                FunctionCode::ReadHoldingRegisters,
+                range,
+            ),
+            (
+                RequestKind::ReadInputRegisters(RANGE),
+                FunctionCode::ReadInputRegisters,
+                range,
+            ),
+            (
+                RequestKind::WriteSingleCoil(0x20),
+                FunctionCode::WriteSingleCoil,
+                index,
+            ),
+            (
+                RequestKind::WriteSingleRegister(0x20),
+                FunctionCode::WriteSingleRegister,
+                index,
+            ),
+            (
+                RequestKind::WriteMultipleCoils(RANGE),
+                FunctionCode::WriteMultipleCoils,
+                range,
+            ),
+            (
+                RequestKind::WriteMultipleRegisters(RANGE),
+                FunctionCode::WriteMultipleRegisters,
+                range,
+            ),
+        ];
+        let (handler, checks) = Recorder::denying(DENIED);
+        let authorizer = RoleAuthorizer::new(handler, ROLE.to_string());
+        for (request, function, target) in requests {
+            let expected = if DENIED.contains(&function) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            };
+            let unit = UnitId::new(7);
+            assert_eq!(
+                authorizer.is_authorized(unit, request),
+                expected,
+                "{request:?}"
+            );
+            let check = Check {
+                function,
+                unit,
+                target,
+                role: ROLE.to_string(),
+            };
+            assert_eq!(std::mem::take(&mut *checks.lock().unwrap()), [check]);
+        }
+    }
 
     // catches a role that is trimmed or cut at a comma
     #[test]

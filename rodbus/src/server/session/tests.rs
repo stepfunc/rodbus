@@ -196,6 +196,9 @@ mod rtu {
     /// are [`T3_5`] and [`CHAR_TIME`]
     const BAUD_RATE: u32 = 9600;
 
+    /// Long enough for the line to go silent and a reply to be written after it
+    const QUIET: Duration = Duration::from_secs(1);
+
     /// A read of the holding register at 0x10 from unit 1
     fn read_register() -> Vec<u8> {
         rtu(1, &READ_REGISTER)
@@ -367,5 +370,31 @@ mod rtu {
         write(&mut server, at(100));
 
         assert_eq!(poll(&mut server, at(100)), Polled::Read(None));
+    }
+
+    // catches a reader that drops more than the byte that can't start a frame, or that waits for
+    // the silence to drop it
+    #[test]
+    fn requests_after_bytes_that_cant_start_a_frame_are_answered() {
+        let mut registers = Registers::default();
+        let mut harness = Harness::new(Server::rtu(BAUD_RATE), UnitOne(&mut registers));
+        // a write is also its reply
+        let write = rtu(1, &write_register(0x10, 0xAA));
+        // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
+        // code, the last because the read of coils it would start with the request's unit id as its
+        // function code fails its CRC
+        harness.send(&[&[0xA5, 0xA5, 0xA5][..], &write].concat());
+        harness.advance(T3_5);
+        assert_eq!(harness.take_written(), write);
+
+        // the session goes on and reads what is sent as soon as the reply is written: two requests
+        // behind another such byte, each answered once the line has been quiet after the reply
+        // before it
+        harness.send(&[&[0xA5][..], &write, &write].concat());
+        harness.advance(QUIET);
+        assert_eq!(harness.take_written(), write.repeat(2));
+
+        harness.advance(QUIET);
+        assert_eq!(harness.take_written(), []);
     }
 }

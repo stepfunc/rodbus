@@ -19,7 +19,7 @@
 //! - 01 for a function the server doesn't implement;
 //! - 03 for a quantity, byte count, coil value or length the function doesn't allow, also when
 //!   the range would run past 0xFFFF, and 02 for a range of valid values that runs past it;
-//! - with an authorization handler, 01 for a valid request it denies, which no handler sees;
+//! - when requests are authorized, 01 for a valid one that's denied, which no handler sees;
 //! - the handler's exception once it fails, a read stopping at the first address it fails at;
 //! - otherwise the values read or the write's echo.
 //!
@@ -38,7 +38,7 @@
 //! reader drops its bytes. RTU cases also send only well-formed frames of functions the server
 //! implements: the RTU reader can't tell where any other frame ends, so it drops its bytes one at
 //! a time and may find a frame among the rest, which this model doesn't predict (the reader's
-//! properties and `rtu.rs` cover that).
+//! properties and the core's own tests cover that).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -47,35 +47,23 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
+use super::*;
 use crate::common::bits::div_ceil;
-#[cfg(feature = "enable-tls")]
 use crate::common::function::FunctionCode;
 use crate::common::test_support::{frame, Link};
 use crate::exception::ExceptionCode;
-#[cfg(feature = "enable-tls")]
-use crate::server::handler::test_util::{Check, Recorder, Target};
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
-use crate::server::session::{Harness, Server};
-use crate::server::task::{AuthorizationType, SessionUnits};
-use crate::server::{WriteCoils, WriteRegisters};
+use crate::server::{Authorization, RequestHandler, WriteCoils, WriteRegisters};
 use crate::types::strategies::{packed_bits, packed_registers};
-#[cfg(feature = "enable-tls")]
-use crate::AddressRange;
-use crate::{Indexed, UnitId};
+use crate::types::{AddressRange, Indexed, UnitId};
 
 /// How the session authorizes requests
 #[derive(Copy, Clone, Debug)]
 enum Auth {
     /// it doesn't: every request is allowed
     None,
-    /// a handler denies these functions, for [`ROLE`], and allows the others
-    #[cfg(feature = "enable-tls")]
+    /// it denies these functions and allows the others
     Denying(&'static [FunctionCode]),
 }
-
-/// The role the sessions with [`Auth::Denying`] were authorized for
-#[cfg(feature = "enable-tls")]
-const ROLE: &str = "operator";
 
 /// The exception codes the model expects (MODBUS Application Protocol Specification V1.1b3 7)
 const ILLEGAL_FUNCTION: u8 = 0x01;
@@ -261,6 +249,63 @@ impl RequestHandler for Handler {
     }
 }
 
+/// What a session asked authorization for, in order, each after the unit it was asked for
+type Checks = Arc<Mutex<Vec<(u8, RequestKind)>>>;
+
+/// The units a session serves, with a handler each, and how their requests are authorized
+struct Served {
+    handlers: BTreeMap<u8, Handler>,
+    auth: Auth,
+    checks: Checks,
+}
+
+impl Units for Served {
+    type Handler = Handler;
+
+    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Handler> + '_> {
+        let handler = self.handlers.get_mut(&id.value)?;
+        Some(ServedUnit {
+            id: id.value,
+            handler,
+            auth: self.auth,
+            checks: &self.checks,
+        })
+    }
+
+    #[cfg(feature = "serial")]
+    fn with_each<F: FnMut(&mut Handler)>(&mut self, f: F) {
+        self.handlers.values_mut().for_each(f);
+    }
+}
+
+/// One of the units [`Served`]
+struct ServedUnit<'a> {
+    id: u8,
+    handler: &'a mut Handler,
+    auth: Auth,
+    checks: &'a Checks,
+}
+
+impl Unit for ServedUnit<'_> {
+    type Handler = Handler;
+
+    fn authorize(&self, request: RequestKind) -> Authorization {
+        let Auth::Denying(denied) = self.auth else {
+            return Authorization::Allow;
+        };
+        self.checks.lock().unwrap().push((self.id, request));
+        if denied.contains(&request.function()) {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }
+
+    fn with_handler<R, F: FnOnce(&mut Handler) -> R>(self, f: F) -> R {
+        f(self.handler)
+    }
+}
+
 /// A request the model accepts
 #[derive(Clone, Debug)]
 enum Op {
@@ -295,10 +340,9 @@ impl Op {
         }
     }
 
-    /// The method of the authorization handler that checks this request, and what it's asked for
-    #[cfg(feature = "enable-tls")]
-    fn authorization(&self) -> (FunctionCode, Target) {
-        let range = |start, count| Target::Range(AddressRange { start, count });
+    /// What the session must ask authorization for
+    fn kind(&self) -> RequestKind {
+        let range = |start, count| AddressRange { start, count };
         match self {
             Op::Read {
                 table,
@@ -306,23 +350,21 @@ impl Op {
                 count,
                 ..
             } => {
-                let function = match table {
-                    Table::Coils => FunctionCode::ReadCoils,
-                    Table::DiscreteInputs => FunctionCode::ReadDiscreteInputs,
-                    Table::HoldingRegisters => FunctionCode::ReadHoldingRegisters,
-                    Table::InputRegisters => FunctionCode::ReadInputRegisters,
-                };
-                (function, range(*start, *count))
+                let range = range(*start, *count);
+                match table {
+                    Table::Coils => RequestKind::ReadCoils(range),
+                    Table::DiscreteInputs => RequestKind::ReadDiscreteInputs(range),
+                    Table::HoldingRegisters => RequestKind::ReadHoldingRegisters(range),
+                    Table::InputRegisters => RequestKind::ReadInputRegisters(range),
+                }
             }
-            Op::WriteCoil(index, _) => (FunctionCode::WriteSingleCoil, Target::Index(*index)),
-            Op::WriteRegister(index, _) => {
-                (FunctionCode::WriteSingleRegister, Target::Index(*index))
-            }
+            Op::WriteCoil(index, _) => RequestKind::WriteSingleCoil(*index),
+            Op::WriteRegister(index, _) => RequestKind::WriteSingleRegister(*index),
             Op::WriteCoils { start, count, .. } => {
-                (FunctionCode::WriteMultipleCoils, range(*start, *count))
+                RequestKind::WriteMultipleCoils(range(*start, *count))
             }
             Op::WriteRegisters { start, count, .. } => {
-                (FunctionCode::WriteMultipleRegisters, range(*start, *count))
+                RequestKind::WriteMultipleRegisters(range(*start, *count))
             }
         }
     }
@@ -365,8 +407,7 @@ enum Kind {
     BadValuePastTheEnd,
     /// 02, for valid values whose range runs past 0xFFFF
     PastTheEnd,
-    /// 01, denied by the authorization handler
-    #[cfg(feature = "enable-tls")]
+    /// 01, denied by the authorization
     Denied,
     /// the handler's exception, at the first address a read or write reaches
     HandlerFailure,
@@ -628,15 +669,15 @@ fn execute(
     }
 }
 
-/// What a session does: the bytes it writes, the calls its handlers get, and the checks of the
-/// authorization handler
+/// What a session does: the bytes it writes, the calls its handlers get, and what it asks
+/// authorization for
 #[derive(Debug, PartialEq)]
 struct Seen {
     replies: Vec<u8>,
     /// every handler call, in call order, each after the unit of its handler
     calls: Vec<(u8, Call)>,
-    #[cfg(feature = "enable-tls")]
-    checks: Vec<Check>,
+    /// each after the unit it was asked for
+    checks: Vec<(u8, RequestKind)>,
 }
 
 /// The session as the model sees it
@@ -664,7 +705,6 @@ impl Model {
             seen: Seen {
                 replies: vec![],
                 calls: vec![],
-                #[cfg(feature = "enable-tls")]
                 checks: vec![],
             },
         }
@@ -704,16 +744,10 @@ impl Model {
         };
         match self.auth {
             Auth::None => {}
-            #[cfg(feature = "enable-tls")]
             Auth::Denying(denied) => {
-                let (function, target) = op.authorization();
-                self.seen.checks.push(Check {
-                    function,
-                    unit: UnitId::new(unit),
-                    target,
-                    role: ROLE.to_string(),
-                });
-                if denied.contains(&function) {
+                let kind = op.kind();
+                self.seen.checks.push((unit, kind));
+                if denied.contains(&kind.function()) {
                     let reply = exception(op.function(), ILLEGAL_FUNCTION);
                     return (Some(reply), Kind::Denied);
                 }
@@ -794,34 +828,25 @@ const RTU_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs a session of `case`, and returns what it did
 fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
-    let mut handlers = ServerHandlerMap::new();
     let calls = Calls::default();
-    for unit in &case.served {
+    let checks = Checks::default();
+    let handlers = case.served.iter().map(|unit| {
         let handler = Handler {
             memory: Memory::new(*unit),
             failures: case.failures.clone(),
             calls: calls.clone(),
         };
-        assert!(handlers.add(UnitId::new(*unit), handler.wrap()).is_none());
-    }
-    #[cfg(feature = "enable-tls")]
-    let mut recorded = None;
-    let units = match auth {
-        Auth::None => SessionUnits::new(Arc::new(handlers), AuthorizationType::None),
-        #[cfg(feature = "enable-tls")]
-        Auth::Denying(denied) => {
-            // only TCP sessions authorize their requests
-            assert_eq!(link, Link::Tcp);
-            let (authorizer, checks) = Recorder::denying(denied);
-            recorded = Some(checks);
-            let authorizer = crate::tcp::tls::RoleAuthorizer::new(authorizer, ROLE.to_string());
-            SessionUnits::new(Arc::new(handlers), AuthorizationType::Handler(authorizer))
-        }
+        (*unit, handler)
+    });
+    let units = Served {
+        handlers: handlers.collect(),
+        auth,
+        checks: checks.clone(),
     };
     let server = match link {
         Link::Tcp => Server::tcp(),
         #[cfg(feature = "serial")]
-        Link::Rtu => Server::rtu(crate::serial::SerialSettings::default().baud_rate),
+        Link::Rtu => Server::rtu(9600),
     };
     let mut harness = Harness::new(server, units);
 
@@ -842,13 +867,11 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     }
 
     let calls = std::mem::take(&mut *calls.lock().unwrap());
+    let checks = std::mem::take(&mut *checks.lock().unwrap());
     Seen {
         replies: harness.take_written(),
         calls,
-        #[cfg(feature = "enable-tls")]
-        checks: recorded
-            .map(|checks| std::mem::take(&mut *checks.lock().unwrap()))
-            .unwrap_or_default(),
+        checks,
     }
 }
 
@@ -1046,8 +1069,7 @@ proptest! {
     }
 }
 
-/// The functions an authorization handler denies, in the sessions that have one
-#[cfg(feature = "enable-tls")]
+/// The functions denied, in the sessions that authorize their requests
 const DENIED: [&[FunctionCode]; 3] = [
     &[],
     &[
@@ -1064,12 +1086,10 @@ const DENIED: [&[FunctionCode]; 3] = [
     ],
 ];
 
-#[cfg(feature = "enable-tls")]
 fn authorized_case() -> impl Strategy<Value = (&'static [FunctionCode], Case)> {
     (prop::sample::select(DENIED.to_vec()), case(Link::Tcp))
 }
 
-#[cfg(feature = "enable-tls")]
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(CASES))]
 
@@ -1172,7 +1192,6 @@ fn the_rtu_generator_reaches_every_kind_of_request_of_each_function_the_framing_
     assert_eq!(reached(Link::Rtu, cases), expected(broadcasts, &[]));
 }
 
-#[cfg(feature = "enable-tls")]
 #[test]
 fn the_authorized_generator_reaches_every_kind_of_tcp_request_of_each_function_and_a_denial() {
     let cases = authorized_case().prop_map(|(denied, case)| (Auth::Denying(denied), case));
@@ -1714,8 +1733,6 @@ fn an_rtu_broadcast_write_reaches_every_unit_in_turn_without_a_reply() {
     );
 }
 
-/// The authorization cases, which only a TLS server runs
-#[cfg(feature = "enable-tls")]
 mod authorized_cases {
     use super::*;
 
@@ -1723,8 +1740,7 @@ mod authorized_cases {
     /// it's allowed
     struct Authorized {
         request: &'static [u8],
-        function: FunctionCode,
-        target: Target,
+        asked: RequestKind,
         /// the reply and the request's kind once allowed; once denied, the reply is exception 01
         reply: &'static [u8],
         kind: Kind,
@@ -1732,8 +1748,8 @@ mod authorized_cases {
         calls: &'static [Call],
     }
 
-    const fn range(start: u16, count: u16) -> Target {
-        Target::Range(AddressRange { start, count })
+    const fn range(start: u16, count: u16) -> AddressRange {
+        AddressRange { start, count }
     }
 
     /// One request of each function to unit 1, each to its own addresses
@@ -1741,8 +1757,7 @@ mod authorized_cases {
         // coils 0x10 off, 0x11 on
         Authorized {
             request: &[0x01, 0x00, 0x10, 0x00, 0x02],
-            function: FunctionCode::ReadCoils,
-            target: range(0x10, 2),
+            asked: RequestKind::ReadCoils(range(0x10, 2)),
             reply: &[0x01, 0x01, 0b10],
             kind: Kind::Read,
             calls: &[
@@ -1753,8 +1768,7 @@ mod authorized_cases {
         // discrete inputs 0x20 on, 0x21 off
         Authorized {
             request: &[0x02, 0x00, 0x20, 0x00, 0x02],
-            function: FunctionCode::ReadDiscreteInputs,
-            target: range(0x20, 2),
+            asked: RequestKind::ReadDiscreteInputs(range(0x20, 2)),
             reply: &[0x02, 0x01, 0b01],
             kind: Kind::Read,
             calls: &[
@@ -1764,32 +1778,28 @@ mod authorized_cases {
         },
         Authorized {
             request: &[0x03, 0x00, 0x30, 0x00, 0x01],
-            function: FunctionCode::ReadHoldingRegisters,
-            target: range(0x30, 1),
+            asked: RequestKind::ReadHoldingRegisters(range(0x30, 1)),
             reply: &[0x03, 0x02, 0x01, 0x30],
             kind: Kind::Read,
             calls: &[Call::Read(Table::HoldingRegisters, 0x30)],
         },
         Authorized {
             request: &[0x04, 0x00, 0x40, 0x00, 0x01],
-            function: FunctionCode::ReadInputRegisters,
-            target: range(0x40, 1),
+            asked: RequestKind::ReadInputRegisters(range(0x40, 1)),
             reply: &[0x04, 0x02, 0xFF, 0xBE],
             kind: Kind::Read,
             calls: &[Call::Read(Table::InputRegisters, 0x40)],
         },
         Authorized {
             request: &[0x05, 0x00, 0x50, 0xFF, 0x00],
-            function: FunctionCode::WriteSingleCoil,
-            target: Target::Index(0x50),
+            asked: RequestKind::WriteSingleCoil(0x50),
             reply: &[0x05, 0x00, 0x50, 0xFF, 0x00],
             kind: Kind::Write,
             calls: &[Call::WriteCoil(0x50, true)],
         },
         Authorized {
             request: &[0x06, 0x00, 0x60, 0x12, 0x34],
-            function: FunctionCode::WriteSingleRegister,
-            target: Target::Index(0x60),
+            asked: RequestKind::WriteSingleRegister(0x60),
             reply: &[0x06, 0x00, 0x60, 0x12, 0x34],
             kind: Kind::Write,
             calls: &[Call::WriteRegister(0x60, 0x1234)],
@@ -1797,16 +1807,14 @@ mod authorized_cases {
         // coils 0x70 on, 0x71 off
         Authorized {
             request: &[0x0F, 0x00, 0x70, 0x00, 0x02, 0x01, 0b01],
-            function: FunctionCode::WriteMultipleCoils,
-            target: range(0x70, 2),
+            asked: RequestKind::WriteMultipleCoils(range(0x70, 2)),
             reply: &[0x0F, 0x00, 0x70, 0x00, 0x02],
             kind: Kind::Write,
             calls: &[Call::WriteCoil(0x70, true), Call::WriteCoil(0x71, false)],
         },
         Authorized {
             request: &[0x10, 0x00, 0x80, 0x00, 0x01, 0x02, 0xAB, 0xCD],
-            function: FunctionCode::WriteMultipleRegisters,
-            target: range(0x80, 1),
+            asked: RequestKind::WriteMultipleRegisters(range(0x80, 1)),
             reply: &[0x10, 0x00, 0x80, 0x00, 0x01],
             kind: Kind::Write,
             calls: &[Call::WriteRegister(0x80, 0xABCD)],
@@ -1814,10 +1822,10 @@ mod authorized_cases {
     ];
 
     #[test]
-    fn each_request_is_checked_by_its_method_and_a_denied_one_gets_illegal_function() {
+    fn each_request_is_authorized_by_its_kind_and_a_denied_one_gets_illegal_function() {
         // each function is denied in one session and allowed in the other
         for denied in [DENIED[1], DENIED[2]] {
-            let is_denied = |request: &&Authorized| denied.contains(&request.function);
+            let is_denied = |request: &&Authorized| denied.contains(&request.asked.function());
             let exchanges: Vec<Exchange> = AUTHORIZED
                 .iter()
                 .map(|request| {
@@ -1832,15 +1840,7 @@ mod authorized_cases {
                 })
                 .collect();
             let (seen, kinds) = fixed(Link::Tcp, Auth::Denying(denied), &[1], &exchanges);
-            let checks: Vec<Check> = AUTHORIZED
-                .iter()
-                .map(|request| Check {
-                    function: request.function,
-                    unit: UnitId::new(1),
-                    target: request.target,
-                    role: ROLE.to_string(),
-                })
-                .collect();
+            let checks = AUTHORIZED.map(|request| (1, request.asked));
             assert_eq!(seen.checks, checks);
             let calls: Vec<(u8, Call)> = AUTHORIZED
                 .iter()
