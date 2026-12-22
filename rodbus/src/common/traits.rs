@@ -53,8 +53,8 @@ pub(crate) trait Loggable {
         &self,
         bytes: &[u8],
         level: AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result;
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result;
 }
 
 pub(crate) struct LoggableDisplay<'a, 'b> {
@@ -73,8 +73,8 @@ impl<'a, 'b> LoggableDisplay<'a, 'b> {
     }
 }
 
-impl std::fmt::Display for LoggableDisplay<'_, '_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for LoggableDisplay<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         self.loggable.log(self.bytes, self.level, f)
     }
 }
@@ -88,8 +88,8 @@ impl Loggable for ExceptionCode {
         &self,
         _bytes: &[u8],
         _level: AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         write!(f, "{self:?}")
     }
 }

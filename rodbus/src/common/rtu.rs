@@ -5,22 +5,25 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::common::buffer::ReadBuffer;
+use crate::common::crc::crc;
 use crate::common::frame::{
-    Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType, FramedReader,
-    FunctionField, Pdu, PduLength,
+    format_bytes, Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType,
+    FramedReader, FunctionField, Pdu, PduLength,
 };
 use crate::common::function::{is_exception, FunctionCode};
 use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::FrameDecodeLevel;
 use crate::error::{FrameParseError, InternalError};
-use crate::serial::crc::crc;
 use crate::types::UnitId;
 
-use std::num::NonZeroUsize;
+use core::num::NonZeroUsize;
+use core::time::Duration;
 
 use scursor::WriteCursor;
-use tokio::time::Duration;
+
+/// The target of the reader's warnings, which log filters name: it doesn't follow the module's path
+const LOG_TARGET: &str = "rodbus::serial::frame";
 
 pub(crate) mod constants {
     pub(crate) const HEADER_LENGTH: usize = 1;
@@ -57,8 +60,8 @@ pub(crate) enum DiscardReason {
     RequestSent,
 }
 
-impl std::fmt::Display for DiscardReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for DiscardReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             Self::BadFrame(err) => err.fmt(f),
             Self::Silence => f.write_str("The line went silent before the frame was complete"),
@@ -136,7 +139,7 @@ impl RtuParser {
     fn new(direction: Direction, baud_rate: u32) -> Self {
         Self {
             direction,
-            silence: crate::serial::timing::rtu_silence(baud_rate),
+            silence: crate::common::timing::rtu_silence(baud_rate),
             discarded: None,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
@@ -346,10 +349,10 @@ impl RtuParser {
     fn report(&mut self, report: DiscardReport) {
         match report {
             DiscardReport::Started(reason) => {
-                tracing::warn!("discarding bytes until a frame starts: {}", reason)
+                tracing::warn!(target: LOG_TARGET, "discarding bytes until a frame starts: {}", reason)
             }
             DiscardReport::Ended(count) => {
-                tracing::warn!("discarded {} bytes before a frame", count)
+                tracing::warn!(target: LOG_TARGET, "discarded {} bytes before a frame", count)
             }
         }
         #[cfg(test)]
@@ -380,6 +383,7 @@ impl RtuParser {
             if unit_id.is_rtu_reserved() && !self.reserved_logged {
                 self.reserved_logged = true;
                 tracing::warn!(
+                    target: LOG_TARGET,
                     "received a frame with the reserved unit ID {}, processing it anyway; others on this port won't be logged",
                     unit_id
                 );
@@ -478,8 +482,8 @@ impl<'a> RtuDisplay<'a> {
     }
 }
 
-impl<'a> std::fmt::Display for RtuDisplay<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl<'a> core::fmt::Display for RtuDisplay<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(
             f,
             "dest: {} crc: {:#06X} (payload len = {})",
@@ -488,7 +492,7 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
             self.payload.len(),
         )?;
         if self.level.payload_enabled() {
-            crate::common::phys::format_bytes(f, self.payload)?;
+            format_bytes(f, self.payload)?;
         }
         Ok(())
     }
@@ -496,13 +500,10 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::common::function::FunctionCode;
-    use std::time::Duration;
-
+    use crate::common::core_test_support::{read_frames, with_crc};
     use crate::common::frame::FramedReader;
-    use crate::common::test_support::read_frames;
+    use crate::common::function::FunctionCode;
     use crate::error::InternalError;
-    use crate::serial::test_util::with_crc;
     use crate::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 
     use super::*;
@@ -514,7 +515,7 @@ mod tests {
     const BAUD_RATE: u32 = 9600;
 
     /// How long the line is silent before a reader at [`BAUD_RATE`] drops a partial frame
-    const SILENCE: Duration = crate::serial::timing::MIN_RTU_SILENCE;
+    const SILENCE: Duration = crate::common::timing::MIN_RTU_SILENCE;
 
     /// Makes a reader for a test
     type NewReader = fn() -> FramedReader;
@@ -782,7 +783,7 @@ mod tests {
 
     fn read_response(function: u8, byte_count: u8) -> Vec<u8> {
         let mut frame = vec![UNIT_ID, function, byte_count];
-        frame.extend(std::iter::repeat_n(0xA5, byte_count.into()));
+        frame.extend(core::iter::repeat_n(0xA5, byte_count.into()));
         with_crc(&frame)
     }
 
@@ -794,7 +795,7 @@ mod tests {
     /// Framing doesn't check the quantity against the byte count
     fn write_request(function: u8, byte_count: u8) -> Vec<u8> {
         let mut frame = vec![UNIT_ID, function, 0x00, 0x10, 0x07, 0xB8, byte_count];
-        frame.extend(std::iter::repeat_n(0xA5, byte_count.into()));
+        frame.extend(core::iter::repeat_n(0xA5, byte_count.into()));
         with_crc(&frame)
     }
 
@@ -851,7 +852,7 @@ mod tests {
     }
 
     fn bytes_of(stream: &[u8]) -> Vec<&[u8]> {
-        stream.iter().map(std::slice::from_ref).collect()
+        stream.iter().map(core::slice::from_ref).collect()
     }
 
     /// The frames `reader` reads once `bytes` arrive at `now`; an RTU reader never fails

@@ -9,8 +9,8 @@
 
 use super::*;
 use crate::common::core_harness::{at, fill};
+use crate::common::core_test_support::mbap;
 use crate::common::end::Fault;
-use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::exception::ExceptionCode;
@@ -184,17 +184,21 @@ fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
 /// Over RTU: the line's silence ends partial requests, never whole ones
 #[cfg(feature = "serial")]
 mod rtu {
-    use std::time::Duration;
+    use ::core::time::Duration;
 
     use super::*;
     use crate::common::core_harness::plus;
-    use crate::common::test_support::READ_REGISTER;
-    use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
-    use crate::serial::timing::MIN_RTU_SILENCE;
+    use crate::common::core_test_support::{
+        rtu, CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5,
+    };
+    use crate::common::timing::MIN_RTU_SILENCE;
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]
     const BAUD_RATE: u32 = 9600;
+
+    /// Long enough for the line to go silent and a reply to be written after it
+    const QUIET: Duration = Duration::from_secs(1);
 
     /// A read of the holding register at 0x10 from unit 1
     fn read_register() -> Vec<u8> {
@@ -367,5 +371,31 @@ mod rtu {
         write(&mut server, at(100));
 
         assert_eq!(poll(&mut server, at(100)), Polled::Read(None));
+    }
+
+    // catches a reader that drops more than the byte that can't start a frame, or that waits for
+    // the silence to drop it
+    #[test]
+    fn requests_after_bytes_that_cant_start_a_frame_are_answered() {
+        let mut registers = Registers::default();
+        let mut harness = Harness::new(Server::rtu(BAUD_RATE), UnitOne(&mut registers));
+        // a write is also its reply
+        let write = rtu(1, &write_register(0x10, 0xAA));
+        // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
+        // code, the last because the read of coils it would start with the request's unit id as its
+        // function code fails its CRC
+        harness.send(&[&[0xA5, 0xA5, 0xA5][..], &write].concat());
+        harness.advance(T3_5);
+        assert_eq!(harness.take_written(), write);
+
+        // the session goes on and reads what is sent as soon as the reply is written: two requests
+        // behind another such byte, each answered once the line has been quiet after the reply
+        // before it
+        harness.send(&[&[0xA5][..], &write, &write].concat());
+        harness.advance(QUIET);
+        assert_eq!(harness.take_written(), write.repeat(2));
+
+        harness.advance(QUIET);
+        assert_eq!(harness.take_written(), []);
     }
 }

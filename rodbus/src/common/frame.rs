@@ -4,16 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::ops::Range;
+use core::fmt::Write;
+use core::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
+use crate::common::mbap::{MbapDisplay, MbapHeader, MbapParser};
+#[cfg(feature = "serial")]
+use crate::common::rtu::DiscardReason;
 use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::FrameParseError;
-#[cfg(feature = "serial")]
-use crate::serial::frame::DiscardReason;
-use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
 use crate::types::UnitId;
 use crate::{DecodeLevel, ExceptionCode, FrameDecodeLevel};
 
@@ -24,12 +25,12 @@ pub(crate) mod constants {
     pub(crate) const MAX_PDU_LENGTH: usize = 253;
 
     /// the maximum size of a TCP or serial frame
-    pub(crate) const MAX_FRAME_LENGTH: usize = crate::tcp::frame::constants::MAX_FRAME_LENGTH;
+    pub(crate) const MAX_FRAME_LENGTH: usize = crate::common::mbap::constants::MAX_FRAME_LENGTH;
 
     // an RTU frame fits in the buffer sized for the larger TCP frame
     #[cfg(feature = "serial")]
     #[expect(clippy::disallowed_macros, reason = "the assert runs at compile time")]
-    const _: () = assert!(crate::serial::frame::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
+    const _: () = assert!(crate::common::rtu::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
 }
 
 /// The length of a PDU, which is never more than [`constants::MAX_PDU_LENGTH`]
@@ -99,8 +100,8 @@ impl Default for TxId {
     }
 }
 
-impl std::fmt::Display for TxId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TxId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#04X}", self.value)
     }
 }
@@ -114,8 +115,8 @@ pub(crate) enum FrameDestination {
     Broadcast,
 }
 
-impl std::fmt::Display for FrameDestination {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FrameDestination {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnitId(unit_id) => write!(f, "{unit_id}"),
             #[cfg(feature = "serial")]
@@ -181,7 +182,7 @@ impl Frame {
 ///  Defines an interface for parsing frames (TCP or RTU)
 pub(crate) enum FrameParser {
     #[cfg(feature = "serial")]
-    Rtu(crate::serial::frame::RtuParser),
+    Rtu(crate::common::rtu::RtuParser),
     Tcp(MbapParser),
 }
 
@@ -286,7 +287,7 @@ impl FrameType {
             FrameType::Rtu(dest, crc) => {
                 tracing::info!(
                     "RTU {direction} - {}",
-                    crate::serial::frame::RtuDisplay::new(level, *dest, bytes, *crc)
+                    crate::common::rtu::RtuDisplay::new(level, *dest, bytes, *crc)
                 );
             }
         }
@@ -317,11 +318,11 @@ pub(crate) fn format<T: Serialize>(
 ) -> Result<FrameInfo, FormatError> {
     match header {
         FrameHeader::Tcp { unit_id, tx_id } => {
-            crate::tcp::frame::format_mbap(cursor, unit_id, tx_id, function, body)
+            crate::common::mbap::format_mbap(cursor, unit_id, tx_id, function, body)
         }
         #[cfg(feature = "serial")]
         FrameHeader::Rtu(destination) => {
-            crate::serial::frame::format_rtu_pdu(cursor, destination, function, body)
+            crate::common::rtu::format_rtu_pdu(cursor, destination, function, body)
         }
     }
 }
@@ -377,8 +378,8 @@ pub(crate) enum FunctionField {
     UnknownFunction(u8),
 }
 
-impl std::fmt::Display for FunctionField {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for FunctionField {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         let value = self.get_value();
         match self {
             FunctionField::Valid(x) => {
@@ -582,6 +583,28 @@ impl FramedReader {
     }
 }
 
+/// How many bytes a line of decoded bytes shows
+const BYTES_PER_DECODE_LINE: usize = 18;
+
+/// Write `bytes` in hex, on lines of their own of [`BYTES_PER_DECODE_LINE`] each
+pub(crate) fn format_bytes(f: &mut core::fmt::Formatter, bytes: &[u8]) -> core::fmt::Result {
+    let (lines, last) = bytes.as_chunks::<BYTES_PER_DECODE_LINE>();
+    // the bytes after the whole lines, if there are any, make a shorter last line
+    let last = (!last.is_empty()).then_some(last);
+    for line in lines.iter().map(|line| line.as_slice()).chain(last) {
+        writeln!(f)?;
+        let mut first = true;
+        for byte in line {
+            if !first {
+                f.write_char(' ')?;
+            }
+            first = false;
+            write!(f, "{byte:02X?}")?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,8 +673,8 @@ mod tests {
             &self,
             _bytes: &[u8],
             _level: crate::decode::AppDecodeLevel,
-            _f: &mut std::fmt::Formatter,
-        ) -> std::fmt::Result {
+            _f: &mut core::fmt::Formatter,
+        ) -> core::fmt::Result {
             Ok(())
         }
     }

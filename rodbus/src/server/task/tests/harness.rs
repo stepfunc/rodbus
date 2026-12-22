@@ -7,15 +7,16 @@
 //! What the tests of the server's sessions share: a handler, the sessions they run, and the
 //! requests they send
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use crate::common::core_test_support::register_value;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::register_value;
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
 use crate::server::control::{pair, ServerObserver};
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::task::{AuthorizationType, SessionEnd, SessionTask};
+use crate::types::{Indexed, UnitId};
 
 /// Holding registers hold their address
 pub(super) struct Values;
@@ -40,7 +41,7 @@ pub(super) fn run_session<T, F>(
     new: F,
 ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<SessionEnd>)
 where
-    T: RequestHandler,
+    T: RequestHandler + Send + 'static,
     F: FnOnce(ServerObserver) -> SessionTask<T>,
 {
     let (handle, control) = pair(DecodeLevel::nothing());
@@ -53,19 +54,42 @@ where
     (peer, task)
 }
 
-/// The PDU of the reply to [`READ_REGISTER`](crate::common::test_support::READ_REGISTER) from
+/// The PDU of the reply to [`READ_REGISTER`](crate::common::core_test_support::READ_REGISTER) from
 /// [`Values`]
 pub(super) const REGISTER_0X10: [u8; 4] = register_value(0x10);
 
-/// Counts the registers written to it
-pub(super) struct CountsWrites(pub(super) std::sync::Arc<std::sync::atomic::AtomicUsize>);
+/// The unit and the value of each write to a [`RecordsWrites`], in the order they were made
+pub(super) type Writes = Arc<Mutex<Vec<(u8, u16)>>>;
 
-impl RequestHandler for CountsWrites {
-    fn write_single_register(
-        &mut self,
-        _: crate::types::Indexed<u16>,
-    ) -> Result<(), ExceptionCode> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+/// Records the registers written to its unit
+pub(super) struct RecordsWrites {
+    unit: u8,
+    writes: Writes,
+}
+
+impl RecordsWrites {
+    fn record(&self, value: u16) {
+        self.writes.lock().unwrap().push((self.unit, value));
+    }
+}
+
+impl RequestHandler for RecordsWrites {
+    fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
+        self.record(value.value);
         Ok(())
     }
+}
+
+/// A handler for each of `units`, and the one record of the writes to all of them
+pub(super) fn recording(units: &[u8]) -> (ServerHandlerMap<RecordsWrites>, Writes) {
+    let writes = Writes::default();
+    let mut handlers = ServerHandlerMap::new();
+    for unit in units {
+        let handler = RecordsWrites {
+            unit: *unit,
+            writes: writes.clone(),
+        };
+        handlers.add(UnitId::new(*unit), handler.wrap());
+    }
+    (handlers, writes)
 }

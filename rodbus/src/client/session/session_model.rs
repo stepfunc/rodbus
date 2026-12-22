@@ -14,23 +14,22 @@
 //!
 //! A session the model expects to be open after the last step must answer one more request.
 
-use std::num::NonZeroUsize;
-use std::time::Duration;
+use ::core::num::NonZeroUsize;
+use ::core::time::Duration;
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::*;
-use crate::client::test_support::TIMED_OUT;
 #[cfg(feature = "serial")]
 use crate::common::core_harness::at;
+use crate::common::core_test_support::{frame, register_value, Link, READ_REGISTER};
+#[cfg(feature = "serial")]
+use crate::common::core_test_support::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 use crate::common::end::Fault;
-use crate::common::test_support::{frame, register_value, Link, READ_REGISTER};
 use crate::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
 use crate::exception::ExceptionCode;
-#[cfg(feature = "serial")]
-use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 use crate::types::Indexed;
 
 /// How long after a late answer the next step follows
@@ -471,7 +470,7 @@ fn assert_generator_reaches<M>(
 {
     let mut runner = TestRunner::deterministic();
     let strategy = (max_timeouts, steps(link));
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = alloc::collections::BTreeSet::new();
     let mut reached = vec![];
     for _ in 0..128 {
         let (max_timeouts, steps) = strategy.new_tree(&mut runner).unwrap().current();

@@ -7,9 +7,9 @@
 //! What the synchronous harnesses of the session cores share: a clock that moves only when a test
 //! advances it, the polls it allows at one instant, and the reads
 
-use std::time::Duration;
+use core::time::Duration;
 
-use crate::common::test_support::{arm, copy_into, Finished};
+use crate::common::core_test_support::{arm, copy_into, Finished};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Core, Read};
 

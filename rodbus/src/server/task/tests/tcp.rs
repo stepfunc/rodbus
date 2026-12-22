@@ -12,9 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
 use super::harness::*;
+use crate::common::clock::TokioClock;
+use crate::common::core_test_support::{mbap, READ_REGISTER};
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
-use crate::common::time::TokioClock;
+use crate::common::test_support::{decode_every_layer, watchdog, Stop};
 use crate::decode::DecodeLevel;
 use crate::error::FrameParseError;
 use crate::server::control::{pair, ServerObserver};
@@ -96,9 +97,7 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
 #[tokio::test]
 async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_runs() {
     watchdog(async {
-        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let handlers =
-            ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap());
+        let (handlers, writes) = recording(&[1]);
         let (mut peer, task) = run_session(|control| unauthorized(handlers, control));
         // two writes of the register at 0x10, then the peer is gone before any reply
         let write = [0x06, 0x00, 0x10, 0x00, 0x01];
@@ -111,7 +110,28 @@ async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_r
             task.await.unwrap(),
             SessionEnd::Write(std::io::ErrorKind::BrokenPipe)
         );
-        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*writes.lock().unwrap(), [(1, 1)]);
+    })
+    .await;
+}
+
+// catches a session that takes a write to unit 0 as a broadcast, which TCP doesn't have, or that
+// takes a request to another unit's handler
+#[tokio::test]
+async fn units_0_and_255_are_units_like_any_other_over_tcp() {
+    watchdog(async {
+        let (handlers, writes) = recording(&[0, 1, 0x7F, 0xFF]);
+        let (mut peer, _task) = run_session(|control| unauthorized(handlers, control));
+
+        for (unit, value) in [(0, 5), (0xFF, 6)] {
+            // the reply echoes the write
+            let write = mbap(1, unit, &[0x06, 0x00, 0x10, 0x00, value]);
+            peer.write_all(&write).await.unwrap();
+            let mut reply = [0u8; 12];
+            peer.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply.to_vec(), write);
+        }
+        assert_eq!(*writes.lock().unwrap(), [(0, 5), (0xFF, 6)]);
     })
     .await;
 }
@@ -233,8 +253,7 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
     .await;
 }
 
-/// Allows a read of holding registers only while the handler of the unit it's for isn't
-/// locked
+/// Allows a read of holding registers only from unit 2, and only while its handler isn't locked
 #[cfg(feature = "enable-tls")]
 struct AllowsWhileUnlocked(ServerHandlerType<Values>);
 
@@ -242,13 +261,13 @@ struct AllowsWhileUnlocked(ServerHandlerType<Values>);
 impl AuthorizationHandler for AllowsWhileUnlocked {
     fn read_holding_registers(
         &self,
-        _unit_id: UnitId,
+        unit_id: UnitId,
         _range: AddressRange,
         _role: &str,
     ) -> Authorization {
         match self.0.try_lock() {
-            Ok(_) => Authorization::Allow,
-            Err(_) => Authorization::Deny,
+            Ok(_) if unit_id == UnitId::new(2) => Authorization::Allow,
+            _ => Authorization::Deny,
         }
     }
 }
@@ -265,16 +284,16 @@ async fn a_request_is_authorized_before_its_handler_is_locked() {
             std::sync::Arc::new(authorizer),
             "operator".to_string(),
         ));
-        let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
+        let handlers = ServerHandlerMap::single(UnitId::new(2), handler);
         let (mut peer, _) =
             run_session(|control| SessionTask::tcp(std::sync::Arc::new(handlers), auth, control));
 
-        peer.write_all(&mbap(1, 1, &READ_REGISTER)).await.unwrap();
+        peer.write_all(&mbap(1, 2, &READ_REGISTER)).await.unwrap();
         // the session ends once it has answered what it read
         peer.shutdown().await.unwrap();
         let mut written = Vec::new();
         peer.read_to_end(&mut written).await.unwrap();
-        assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
+        assert_eq!(written, mbap(1, 2, &REGISTER_0X10));
     })
     .await;
 }

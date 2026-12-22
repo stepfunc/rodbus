@@ -4,11 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
+use alloc::vec::Vec;
+
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, InvalidRange};
-use crate::DecodeLevel;
-use std::num::NonZeroUsize;
 
 use scursor::ReadCursor;
 
@@ -67,6 +66,14 @@ pub(crate) struct ReadBitsRange {
 }
 
 impl ReadBitsRange {
+    /// The range of a read of coils or discrete inputs: its count is checked against the limit
+    /// before its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    pub(crate) fn new(range: AddressRange) -> Result<Self, InvalidRange> {
+        let limit = crate::constants::limits::MAX_READ_COILS_COUNT;
+        let inner = range.limited(limit, crate::common::bits::num_bytes_for_bits)?;
+        Ok(Self { inner })
+    }
+
     /// retrieve the underlying [AddressRange]
     pub(crate) fn get(self) -> AddressRange {
         self.inner.get()
@@ -86,6 +93,14 @@ pub(crate) struct ReadRegistersRange {
 }
 
 impl ReadRegistersRange {
+    /// The range of a read of registers: its count is checked against the limit before its
+    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    pub(crate) fn new(range: AddressRange) -> Result<Self, InvalidRange> {
+        let limit = crate::constants::limits::MAX_READ_REGISTERS_COUNT;
+        let inner = range.limited(limit, num_bytes_for_registers)?;
+        Ok(Self { inner })
+    }
+
     /// Retrieve the underlying [AddressRange]
     pub(crate) fn get(self) -> AddressRange {
         self.inner.get()
@@ -153,8 +168,8 @@ pub(crate) struct RegisterIteratorDisplay<'a> {
     level: AppDecodeLevel,
 }
 
-impl std::fmt::Display for UnitId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for UnitId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#04X}", self.value)
     }
 }
@@ -216,8 +231,8 @@ impl<'a> BitIteratorDisplay<'a> {
     }
 }
 
-impl std::fmt::Display for BitIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for BitIteratorDisplay<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{}", self.iterator.range)?;
 
         if self.level.data_values() {
@@ -281,8 +296,8 @@ impl<'a> RegisterIteratorDisplay<'a> {
     }
 }
 
-impl std::fmt::Display for RegisterIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for RegisterIteratorDisplay<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{}", self.iterator.range)?;
 
         if self.level.data_values() {
@@ -373,35 +388,13 @@ impl AddressRange {
     }
 
     /// Converts to std::ops::Range
-    pub fn to_std_range(self) -> std::ops::Range<usize> {
+    pub fn to_std_range(self) -> core::ops::Range<usize> {
         let start = usize::from(self.start);
         start..start.saturating_add(usize::from(self.count))
     }
 
     pub(crate) fn iter(&self) -> AddressIterator {
         AddressIterator::new(self.start, self.count)
-    }
-
-    /// The range of a read of coils or discrete inputs: its count is checked against the limit
-    /// before its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_read_bits(self) -> Result<ReadBitsRange, InvalidRange> {
-        Ok(ReadBitsRange {
-            inner: self.limited(
-                crate::constants::limits::MAX_READ_COILS_COUNT,
-                crate::common::bits::num_bytes_for_bits,
-            )?,
-        })
-    }
-
-    /// The range of a read of registers: its count is checked against the limit before its
-    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_read_registers(self) -> Result<ReadRegistersRange, InvalidRange> {
-        Ok(ReadRegistersRange {
-            inner: self.limited(
-                crate::constants::limits::MAX_READ_REGISTERS_COUNT,
-                num_bytes_for_registers,
-            )?,
-        })
     }
 
     /// The range of a write of multiple coils: its count is checked against the limit before its
@@ -443,8 +436,8 @@ impl AddressRange {
     }
 }
 
-impl std::fmt::Display for AddressRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AddressRange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "start: {:#06X} qty: {}", self.start, self.count)
     }
 }
@@ -477,7 +470,7 @@ impl AddressIterator {
     }
 
     /// The addresses not yielded yet, if there are any: those before the last, and the last
-    fn remaining(self) -> Option<(std::ops::Range<u16>, u16)> {
+    fn remaining(self) -> Option<(core::ops::Range<u16>, u16)> {
         self.remaining
             .map(|Addresses { next, last }| (next..last, last))
     }
@@ -511,8 +504,8 @@ impl<T> Indexed<T> {
     }
 }
 
-impl std::fmt::Display for Indexed<bool> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Indexed<bool> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "idx: {:#06X} value: {}",
@@ -522,8 +515,8 @@ impl std::fmt::Display for Indexed<bool> {
     }
 }
 
-impl std::fmt::Display for Indexed<u16> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Indexed<u16> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "idx: {:#06X} value: {:#06X}", self.index, self.value)
     }
 }
@@ -561,98 +554,10 @@ impl Default for UnitId {
     }
 }
 
-/// How verbose to make the event logging of the communication channel itself
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ChannelLoggingMode {
-    /// Log every event at the INFO level, e.g. even failed connections when the client is
-    /// already disconnected.
-    ///
-    /// This is the default, but can get noisy if connection attempts are repeatedly failing
-    /// depending on how the backoff is configured.
-    #[default]
-    Verbose,
-    /// Non-state transitions events that are normally at the INFO level are instead logged at the
-    /// DEBUG level
-    ///
-    /// State transitions (e.g. CONNECTED -> DISCONNECTED) are still logged at INFO level. This can
-    /// greatly reduce verbosity of logging during disrupted communication, but comes with a loss
-    /// of visibility
-    StateChanges,
-}
-
-/// The options of a TCP or TLS client, as the functions that `TcpClient` replaces take them
-#[doc(hidden)]
-#[derive(Copy, Clone, Debug)]
-pub struct ClientOptions {
-    pub(crate) channel_logging: ChannelLoggingMode,
-    pub(crate) max_queued_requests: usize,
-    pub(crate) decode_level: DecodeLevel,
-    pub(crate) max_timeouts: Option<NonZeroUsize>,
-}
-
-impl ClientOptions {
-    /// Set the channel logging type
-    ///
-    /// Note: defaults to [`ChannelLoggingMode::Verbose`]
-    pub fn channel_logging(self, channel_logging: ChannelLoggingMode) -> Self {
-        Self {
-            channel_logging,
-            ..self
-        }
-    }
-
-    /// Set the maximum number of queued requests
-    ///
-    /// Note: defaults to 16. A value of 0 is treated as 1, and values above what the runtime
-    /// supports (`tokio::sync::Semaphore::MAX_PERMITS`) as that maximum.
-    pub fn max_queued_requests(self, max_queued_requests: usize) -> Self {
-        Self {
-            max_queued_requests,
-            ..self
-        }
-    }
-
-    /// Set the decode level
-    ///
-    /// Note: defaults to [`DecodeLevel::default()`]
-    pub fn decode_level(self, decode_level: DecodeLevel) -> Self {
-        Self {
-            decode_level,
-            ..self
-        }
-    }
-
-    /// Set the maximum number of consecutive response timeouts before forcing a reconnect
-    ///
-    /// Useful for detecting dead TCP connections where the remote device stops responding
-    /// but doesn't send a proper FIN/RST (e.g., due to network issues or third-party interference).
-    /// The count starts at zero on each new connection, and resets whenever a request ends other
-    /// than by a response timeout, including with an exception or a malformed response.
-    ///
-    /// Defaults to `None` (no limit)
-    pub fn max_response_timeouts(self, max_timeouts: Option<NonZeroUsize>) -> Self {
-        Self {
-            max_timeouts,
-            ..self
-        }
-    }
-}
-
-impl Default for ClientOptions {
-    fn default() -> Self {
-        Self {
-            channel_logging: ChannelLoggingMode::default(),
-            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
-            decode_level: DecodeLevel::default(),
-            max_timeouts: None,
-        }
-    }
-}
-
 /// Generators and models for property tests
 #[cfg(test)]
 pub(crate) mod strategies {
-    use std::ops::RangeInclusive;
+    use core::ops::RangeInclusive;
 
     use proptest::prelude::*;
 
@@ -727,7 +632,7 @@ mod tests {
         write_registers: Result<(AddressRange, u8), InvalidRange>,
         parsed: Result<AddressRange, AduParseError>,
         unparsed_bytes: usize,
-        std_range: std::ops::Range<usize>,
+        std_range: core::ops::Range<usize>,
         addresses: Vec<u16>,
         after_the_last: [Option<u16>; 2],
     }
@@ -807,11 +712,8 @@ mod tests {
         let addresses = iterator.by_ref().collect();
         Outcome {
             checked: AddressRange::try_from(start, count),
-            read_bits: range
-                .of_read_bits()
-                .map(|read| (read.get(), read.byte_count())),
-            read_registers: range
-                .of_read_registers()
+            read_bits: ReadBitsRange::new(range).map(|read| (read.get(), read.byte_count())),
+            read_registers: ReadRegistersRange::new(range)
                 .map(|read| (read.get(), read.byte_count())),
             write_coils: range
                 .of_write_coils()
@@ -941,7 +843,7 @@ mod tests {
     /// zero
     fn check_iteration<T, I>(mut values: I, expected: &[Indexed<T>])
     where
-        T: Copy + PartialEq + std::fmt::Debug,
+        T: Copy + PartialEq + core::fmt::Debug,
         I: ExactSizeIterator<Item = Indexed<T>> + Clone,
     {
         assert_eq!(values.clone().collect::<Vec<_>>(), expected);
@@ -1082,7 +984,7 @@ mod tests {
         /// A range of a count from `counts`, and as many random bytes as its values need at
         /// `bits_per_value` each
         fn ranges_and_bytes(
-            counts: std::ops::RangeInclusive<u16>,
+            counts: core::ops::RangeInclusive<u16>,
             bits_per_value: usize,
         ) -> impl Strategy<Value = (AddressRange, Vec<u8>)> {
             strategies::ranges(counts).prop_flat_map(move |range| {
@@ -1136,45 +1038,5 @@ mod tests {
                 check_registers(range, &bytes, &model_registers(range, &bytes));
             }
         }
-    }
-
-    #[test]
-    fn each_client_option_setter_changes_only_its_own_value() {
-        type Fields = (ChannelLoggingMode, usize, DecodeLevel, Option<NonZeroUsize>);
-        fn fields(options: ClientOptions) -> Fields {
-            (
-                options.channel_logging,
-                options.max_queued_requests,
-                options.decode_level,
-                options.max_timeouts,
-            )
-        }
-
-        // no field has its default, so a setter that resets another one is seen
-        let logging = ChannelLoggingMode::StateChanges;
-        let decode = AppDecodeLevel::DataValues.into();
-        let timeouts = NonZeroUsize::new(2);
-        let options = ClientOptions {
-            channel_logging: logging,
-            max_queued_requests: 3,
-            decode_level: decode,
-            max_timeouts: timeouts,
-        };
-        assert_eq!(
-            fields(options.channel_logging(ChannelLoggingMode::Verbose)),
-            (ChannelLoggingMode::Verbose, 3, decode, timeouts)
-        );
-        assert_eq!(
-            fields(options.max_queued_requests(4)),
-            (logging, 4, decode, timeouts)
-        );
-        assert_eq!(
-            fields(options.decode_level(DecodeLevel::nothing())),
-            (logging, 3, DecodeLevel::nothing(), timeouts)
-        );
-        assert_eq!(
-            fields(options.max_response_timeouts(None)),
-            (logging, 3, decode, None)
-        );
     }
 }

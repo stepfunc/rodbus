@@ -13,15 +13,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::harness::*;
+use crate::common::core_test_support::{rtu, with_crc, READ_REGISTER};
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, Stop, READ_REGISTER};
+use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
-use crate::serial::test_util::{assert_waited, rtu, with_crc, T3_5_AT_1200 as T3_5, T3_5_AT_9600};
+use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
-use crate::server::session::{Harness, Server};
-use crate::server::task::{AuthorizationType, SessionEnd, SessionTask, SessionUnits};
+use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::ServerHandle;
 use crate::UnitId;
 
@@ -90,39 +90,36 @@ async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
     .await;
 }
 
-/// The core of an RTU session serving [`Values`] as unit 1, on the harness
-fn rtu_values_core() -> Harness<SessionUnits<Values>> {
-    let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
-    Harness::new(
-        Server::rtu(SerialSettings::default().baud_rate),
-        SessionUnits::new(Arc::new(handlers), AuthorizationType::None),
-    )
-}
+// catches a session that takes a unit's requests to another's handler, or a broadcast to only some of
+// them, to one more than once, or in another order than their unit ids'
+#[tokio::test(start_paused = true)]
+async fn a_write_reaches_its_unit_and_a_broadcast_write_reaches_every_unit_once_in_order() {
+    crate::common::test_support::watchdog(async {
+        // 0x82 without its high bit is 2
+        let (handlers, writes) = recording(&[0x82, 2, 1]);
+        let baud_rate = SerialSettings::default().baud_rate;
+        let (mut peer, _task) =
+            run_session(|control| SessionTask::rtu(Arc::new(handlers), baud_rate, control));
 
-/// Long enough for the line to go silent and a reply to be written after it
-const QUIET: Duration = Duration::from_secs(1);
-
-#[test]
-fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
-    let mut harness = rtu_values_core();
-    let request = rtu(1, &READ_REGISTER);
-    let reply = rtu(1, &REGISTER_0X10);
-    // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
-    // code, the last because the read of coils it would start with the request's unit id as its
-    // function code fails its CRC
-    harness.send(&[&[0xA5, 0xA5, 0xA5][..], &request].concat());
-    harness.advance(T3_5_AT_9600);
-    assert_eq!(harness.take_written(), reply);
-
-    // the session is still running and reads what is sent as soon as the reply is written: two
-    // requests behind another such byte, each answered once the line has been quiet after the
-    // reply before it
-    harness.send(&[&[0xA5][..], &request, &request].concat());
-    harness.advance(QUIET);
-    assert_eq!(harness.take_written(), [reply.clone(), reply].concat());
-
-    harness.advance(QUIET);
-    assert_eq!(harness.take_written(), []);
+        // nothing replies for unit 3, which isn't served, nor to a broadcast
+        for (unit, value, expected) in [
+            (0x82, 5, vec![(0x82, 5)]),
+            (2, 6, vec![(2, 6)]),
+            (3, 7, vec![]),
+            (0, 8, vec![(1, 8), (2, 8), (0x82, 8)]),
+        ] {
+            let write = rtu(unit, &[0x06, 0x00, 0x10, 0x00, value]);
+            peer.write_all(&write).await.unwrap();
+            if [0x82, 2].contains(&unit) {
+                read_reply(&mut peer, &write).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let written = std::mem::take(&mut *writes.lock().unwrap());
+            assert_eq!(written, expected, "written to unit {unit}");
+        }
+        assert_nothing_more_was_sent(peer).await;
+    })
+    .await;
 }
 
 /// How long the retry sleep below lasts unless something ends it
@@ -241,13 +238,10 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
 async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
     crate::common::test_support::watchdog(async {
         for stop in Stop::ALL {
-            let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (handlers, writes) = recording(&[1]);
             let (mut handle, control) = pair(DecodeLevel::nothing());
             let mut session = SessionTask::rtu(
-                Arc::new(ServerHandlerMap::single(
-                    UnitId::new(1),
-                    CountsWrites(writes.clone()).wrap(),
-                )),
+                Arc::new(handlers),
                 SerialSettings::default().baud_rate,
                 control,
             );
@@ -265,11 +259,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
             peer.write_all(&broadcast.repeat(8)).await.unwrap();
 
             assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-            assert_eq!(
-                writes.load(std::sync::atomic::Ordering::SeqCst),
-                0,
-                "{stop:?}"
-            );
+            assert_eq!(*writes.lock().unwrap(), [], "{stop:?}");
         }
     })
     .await;

@@ -4,24 +4,22 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::fmt::Display;
+use core::fmt::Display;
 
 use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
-use crate::error::{AduParseError, RequestError, Shutdown};
-use crate::types::{AddressRange, Indexed};
+use crate::error::{AduParseError, RequestError};
+use crate::types::AddressRange;
 
 use scursor::{ReadCursor, WriteCursor};
 
 /// What tells the reads of bits and of registers apart: the range a request may read, the
-/// values the response holds, and how they are parsed, collected and logged
+/// values the response holds, and how they are parsed and logged
 pub(crate) trait ReadKind {
     /// The validated range a request reads
     type Range: Copy;
-    /// The value read at each address
-    type Value;
     /// The values of a response, borrowed from its frame
     type Iter<'a>: Copy;
 
@@ -34,9 +32,6 @@ pub(crate) trait ReadKind {
         cursor: &'a mut ReadCursor,
     ) -> Result<Self::Iter<'a>, AduParseError>;
 
-    /// The values for the Rust API's oneshot promise
-    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self::Value>>;
-
     /// The values as the decode level logs them
     ///
     /// Implementations name the iterator `Self::Iter<'_>`, as here: its lifetime then appears only
@@ -44,87 +39,10 @@ pub(crate) trait ReadKind {
     fn display(level: AppDecodeLevel, iter: Self::Iter<'_>) -> impl Display;
 }
 
-type Sender<K> =
-    tokio::sync::oneshot::Sender<Result<Vec<Indexed<<K as ReadKind>::Value>>, RequestError>>;
-
-type Callback<K> =
-    Box<dyn for<'a> FnOnce(Result<<K as ReadKind>::Iter<'a>, RequestError>) + Send + Sync>;
-
-enum PromiseInner<K: ReadKind> {
-    Oneshot(Sender<K>),
-    #[cfg_attr(
-        all(not(feature = "ffi"), not(test)),
-        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
-    )]
-    Boxed(Callback<K>),
-}
-
-pub(crate) struct Promise<K: ReadKind> {
-    inner: Option<PromiseInner<K>>,
-}
-
-impl<K: ReadKind> Drop for Promise<K> {
-    fn drop(&mut self) {
-        self.deliver(Err(Shutdown.into()));
-    }
-}
-
-impl<K: ReadKind> Promise<K> {
-    #[cfg_attr(
-        all(not(feature = "ffi"), not(test)),
-        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
-    )]
-    pub(crate) fn new<T>(callback: T) -> Self
-    where
-        T: for<'a> FnOnce(Result<K::Iter<'a>, RequestError>) + Send + Sync + 'static,
-    {
-        Self {
-            inner: Some(PromiseInner::Boxed(Box::new(callback))),
-        }
-    }
-
-    fn oneshot(tx: Sender<K>) -> Self {
-        Self {
-            inner: Some(PromiseInner::Oneshot(tx)),
-        }
-    }
-
-    /// Deliver `result`, unless a result was delivered already
-    fn deliver(&mut self, result: Result<K::Iter<'_>, RequestError>) {
-        if let Some(inner) = self.inner.take() {
-            match inner {
-                PromiseInner::Oneshot(tx) => {
-                    tx.send(result.map(K::collect)).ok();
-                }
-                PromiseInner::Boxed(callback) => callback(result),
-            }
-        }
-    }
-}
-
-impl<'a, K: ReadKind> Complete<Result<K::Iter<'a>, RequestError>> for Promise<K> {
-    fn complete(mut self, result: Result<K::Iter<'a>, RequestError>) {
-        self.deliver(result);
-    }
-}
-
-impl<K: ReadKind> From<Sender<K>> for Promise<K> {
-    fn from(tx: Sender<K>) -> Self {
-        Self::oneshot(tx)
-    }
-}
-
 /// A read of bits or of registers, and the sink its response completes
 pub(crate) struct ReadRequest<K: ReadKind, P> {
     pub(crate) request: K::Range,
     sink: P,
-}
-
-#[cfg(test)]
-impl<K: ReadKind> ReadRequest<K, Promise<K>> {
-    pub(crate) fn channel(request: K::Range, tx: Sender<K>) -> Self {
-        Self::new(request, Promise::oneshot(tx))
-    }
 }
 
 impl<K: ReadKind, P> ReadRequest<K, P> {

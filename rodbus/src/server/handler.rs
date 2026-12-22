@@ -26,7 +26,7 @@ use crate::types::*;
 ///
 /// A method that an implementation doesn't override answers with
 /// [`ExceptionCode::IllegalFunction`].
-pub trait RequestHandler: Send + 'static {
+pub trait RequestHandler {
     /// Moves a server handler implementation into an `Arc<Mutex<Box<Self>>>`
     /// suitable for passing to the server
     fn wrap(self) -> Arc<Mutex<Box<Self>>>
@@ -365,60 +365,46 @@ pub(crate) mod test_util {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::common::function::FunctionCode;
-
-    /// What a request asks for: a range of addresses, or the one address of a single write
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) enum Target {
-        Range(AddressRange),
-        Index(u16),
-    }
+    use crate::server::session::RequestKind;
 
     /// A call to one of the methods of an [`AuthorizationHandler`]
     #[derive(Debug, PartialEq)]
     pub(crate) struct Check {
-        /// The method, by the function it authorizes
-        pub(crate) function: FunctionCode,
         pub(crate) unit: UnitId,
-        pub(crate) target: Target,
+        /// What the method authorizes
+        pub(crate) request: RequestKind,
         pub(crate) role: String,
     }
 
     pub(crate) type Checks = Arc<Mutex<Vec<Check>>>;
 
-    /// Records every check, denies the functions in `denied` and allows the others
+    /// Whether a [`Recorder`] denies a request
+    pub(crate) type Denies = fn(RequestKind) -> bool;
+
+    /// Records every check, denies the requests `denies` says and allows the others
     pub(crate) struct Recorder {
-        denied: &'static [FunctionCode],
+        denies: Denies,
         checks: Checks,
     }
 
     impl Recorder {
-        /// A recorder that denies `denied`, and the checks it records
-        pub(crate) fn denying(
-            denied: &'static [FunctionCode],
-        ) -> (Arc<dyn AuthorizationHandler>, Checks) {
+        /// A recorder that denies what `denies` says, and the checks it records
+        pub(crate) fn denying(denies: Denies) -> (Arc<dyn AuthorizationHandler>, Checks) {
             let checks = Checks::default();
             let recorder = Self {
-                denied,
+                denies,
                 checks: checks.clone(),
             };
             (recorder.wrap(), checks)
         }
 
-        fn check(
-            &self,
-            function: FunctionCode,
-            unit: UnitId,
-            target: Target,
-            role: &str,
-        ) -> Authorization {
+        fn check(&self, unit: UnitId, request: RequestKind, role: &str) -> Authorization {
             self.checks.lock().unwrap().push(Check {
-                function,
                 unit,
-                target,
+                request,
                 role: role.to_string(),
             });
-            if self.denied.contains(&function) {
+            if (self.denies)(request) {
                 Authorization::Deny
             } else {
                 Authorization::Allow
@@ -428,7 +414,7 @@ pub(crate) mod test_util {
 
     impl AuthorizationHandler for Recorder {
         fn read_coils(&self, unit_id: UnitId, range: AddressRange, role: &str) -> Authorization {
-            self.check(FunctionCode::ReadCoils, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::ReadCoils(range), role)
         }
 
         fn read_discrete_inputs(
@@ -437,8 +423,7 @@ pub(crate) mod test_util {
             range: AddressRange,
             role: &str,
         ) -> Authorization {
-            let function = FunctionCode::ReadDiscreteInputs;
-            self.check(function, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::ReadDiscreteInputs(range), role)
         }
 
         fn read_holding_registers(
@@ -447,8 +432,7 @@ pub(crate) mod test_util {
             range: AddressRange,
             role: &str,
         ) -> Authorization {
-            let function = FunctionCode::ReadHoldingRegisters;
-            self.check(function, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::ReadHoldingRegisters(range), role)
         }
 
         fn read_input_registers(
@@ -457,18 +441,15 @@ pub(crate) mod test_util {
             range: AddressRange,
             role: &str,
         ) -> Authorization {
-            let function = FunctionCode::ReadInputRegisters;
-            self.check(function, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::ReadInputRegisters(range), role)
         }
 
         fn write_single_coil(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
-            let function = FunctionCode::WriteSingleCoil;
-            self.check(function, unit_id, Target::Index(idx), role)
+            self.check(unit_id, RequestKind::WriteSingleCoil(idx), role)
         }
 
         fn write_single_register(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
-            let function = FunctionCode::WriteSingleRegister;
-            self.check(function, unit_id, Target::Index(idx), role)
+            self.check(unit_id, RequestKind::WriteSingleRegister(idx), role)
         }
 
         fn write_multiple_coils(
@@ -477,8 +458,7 @@ pub(crate) mod test_util {
             range: AddressRange,
             role: &str,
         ) -> Authorization {
-            let function = FunctionCode::WriteMultipleCoils;
-            self.check(function, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::WriteMultipleCoils(range), role)
         }
 
         fn write_multiple_registers(
@@ -487,8 +467,7 @@ pub(crate) mod test_util {
             range: AddressRange,
             role: &str,
         ) -> Authorization {
-            let function = FunctionCode::WriteMultipleRegisters;
-            self.check(function, unit_id, Target::Range(range), role)
+            self.check(unit_id, RequestKind::WriteMultipleRegisters(range), role)
         }
     }
 }

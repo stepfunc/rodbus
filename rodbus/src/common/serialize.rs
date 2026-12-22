@@ -19,11 +19,11 @@ use scursor::{ReadCursor, WriteCursor};
 
 /// Writes the value of type `T` that `payload` holds when `level` shows data headers, and nothing
 /// if the payload doesn't parse as one
-fn log_parsed<T: Parse + std::fmt::Display>(
+fn log_parsed<T: Parse + core::fmt::Display>(
     payload: &[u8],
     level: crate::decode::AppDecodeLevel,
-    f: &mut std::fmt::Formatter,
-) -> std::fmt::Result {
+    f: &mut core::fmt::Formatter,
+) -> core::fmt::Result {
     if level.data_headers() {
         if let Ok(value) = T::parse(&mut ReadCursor::new(payload)) {
             write!(f, "{value}")?;
@@ -46,8 +46,8 @@ impl Loggable for AddressRange {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -72,8 +72,8 @@ impl Loggable for Indexed<bool> {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -91,8 +91,8 @@ impl Loggable for Indexed<u16> {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -150,8 +150,8 @@ where
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         if level.data_headers() {
             let mut cursor = ReadCursor::new(payload);
 
@@ -193,8 +193,8 @@ where
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         if level.data_headers() {
             let mut cursor = ReadCursor::new(payload);
 
@@ -237,15 +237,16 @@ impl Serialize for LimitedWrite<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::message::{Promise, RequestDetails};
     use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
     use crate::client::requests::write_single::SingleWrite;
+    use crate::client::session::{Recorded, RequestDetails, Results};
     use crate::client::WriteMultiple;
+    use crate::common::core_test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
     use crate::common::function::FunctionCode;
-    use crate::common::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
     use crate::error::{AduParseError, InternalError, InvalidRange};
     use crate::server::request::{BadValue, Rejection, Request, WriteRequest};
     use crate::types::strategies::{packed_bits, packed_registers};
+    use crate::types::{ReadBitsRange, ReadRegistersRange};
 
     fn bytes_of(value: &dyn Serialize) -> Vec<u8> {
         let mut buffer = [0u8; 300];
@@ -263,16 +264,16 @@ mod tests {
 
     /// A value the client writes, a coil or a register: the client's requests to write it, a
     /// test-built layout of its bytes, and what the server's parser decodes from a request
-    trait Written: Copy + PartialEq + std::fmt::Debug {
+    trait Written: Copy + PartialEq + core::fmt::Debug {
         /// The most values one request writes (MODBUS Application Protocol Specification V1.1b3
         /// 6.11, 6.12)
         const LIMIT: u16;
 
         /// The client's request to write `write`
-        fn single(write: Indexed<Self>) -> RequestDetails;
+        fn single(write: Indexed<Self>) -> RequestDetails<Recorded>;
 
         /// The client's request to write `write`, which is within [`Written::LIMIT`]
-        fn multiple(write: WriteMultiple<Self>) -> RequestDetails;
+        fn multiple(write: WriteMultiple<Self>) -> RequestDetails<Recorded>;
 
         /// The value field of a single write
         fn value_field(value: Self) -> [u8; 2];
@@ -290,16 +291,13 @@ mod tests {
     impl Written for bool {
         const LIMIT: u16 = 1968;
 
-        fn single(write: Indexed<bool>) -> RequestDetails {
-            RequestDetails::WriteSingleCoil(SingleWrite::new(write, Promise::new(|_| {})))
+        fn single(write: Indexed<bool>) -> RequestDetails<Recorded> {
+            RequestDetails::WriteSingleCoil(SingleWrite::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<bool>) -> RequestDetails {
+        fn multiple(write: WriteMultiple<bool>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::coils(write).unwrap();
-            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
-                write,
-                Promise::new(|_| {}),
-            ))
+            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.5
@@ -335,16 +333,13 @@ mod tests {
     impl Written for u16 {
         const LIMIT: u16 = 123;
 
-        fn single(write: Indexed<u16>) -> RequestDetails {
-            RequestDetails::WriteSingleRegister(SingleWrite::new(write, Promise::new(|_| {})))
+        fn single(write: Indexed<u16>) -> RequestDetails<Recorded> {
+            RequestDetails::WriteSingleRegister(SingleWrite::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<u16>) -> RequestDetails {
+        fn multiple(write: WriteMultiple<u16>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::registers(write).unwrap();
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(
-                write,
-                Promise::new(|_| {}),
-            ))
+            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.6
@@ -557,10 +552,10 @@ mod tests {
 
     /// A read of `bits` from `start` serializes to `expected`
     fn check_packed_bits(start: u16, bits: &[bool], expected: &[u8]) {
-        let range = AddressRange::try_from(start, u16::try_from(bits.len()).unwrap())
-            .unwrap()
-            .of_read_bits()
-            .unwrap();
+        let range = ReadBitsRange::new(
+            AddressRange::try_from(start, u16::try_from(bits.len()).unwrap()).unwrap(),
+        )
+        .unwrap();
         let writer = BitWriter::new(range, |address| {
             Ok(bits[usize::from(address.checked_sub(start).unwrap())])
         });
@@ -569,10 +564,10 @@ mod tests {
 
     /// A read of `values` from `start` serializes to `expected`
     fn check_packed_registers(start: u16, values: &[u16], expected: &[u8]) {
-        let range = AddressRange::try_from(start, u16::try_from(values.len()).unwrap())
-            .unwrap()
-            .of_read_registers()
-            .unwrap();
+        let range = ReadRegistersRange::new(
+            AddressRange::try_from(start, u16::try_from(values.len()).unwrap()).unwrap(),
+        )
+        .unwrap();
         let writer = RegisterWriter::new(range, |address| {
             Ok(values[usize::from(address.checked_sub(start).unwrap())])
         });
@@ -581,7 +576,7 @@ mod tests {
 
     /// The byte count of `packed`, then `packed`
     fn counted(packed: Vec<u8>) -> Vec<u8> {
-        std::iter::once(u8::try_from(packed.len()).unwrap())
+        core::iter::once(u8::try_from(packed.len()).unwrap())
             .chain(packed)
             .collect()
     }
@@ -664,11 +659,8 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = AddressRange::try_from(START, count)
-            .unwrap()
-            .of_read_bits()
-            .unwrap();
-        let asked = std::cell::Cell::new(Vec::new());
+        let range = ReadBitsRange::new(AddressRange::try_from(START, count).unwrap()).unwrap();
+        let asked = core::cell::Cell::new(Vec::new());
         let writer = BitWriter::new(range, |address| {
             let mut log = asked.take();
             log.push(address);
@@ -727,11 +719,8 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = AddressRange::try_from(START, 3)
-            .unwrap()
-            .of_read_registers()
-            .unwrap();
-        let asked = std::cell::Cell::new(Vec::new());
+        let range = ReadRegistersRange::new(AddressRange::try_from(START, 3).unwrap()).unwrap();
+        let asked = core::cell::Cell::new(Vec::new());
         let writer = RegisterWriter::new(range, |address| {
             let mut log = asked.take();
             log.push(address);

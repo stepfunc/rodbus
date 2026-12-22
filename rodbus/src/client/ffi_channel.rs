@@ -4,17 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::channel::wrap;
-use crate::client::message::{Command, Promise, RequestDetails};
+use std::time::Duration;
+
+use tokio::sync::mpsc::error::TrySendError;
+
+use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Request};
 use crate::client::queue::Sender;
-use crate::client::requests::read_bits;
-use crate::client::requests::read_registers;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
+use crate::types::{ReadBitsRange, ReadRegistersRange};
 use crate::{
     AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
+    UnitId,
 };
-use tokio::sync::mpsc::error::TrySendError;
 
 /// Callback-based, non-async session used only in combination with the FFI library.
 ///
@@ -76,8 +78,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_bits(), |range| {
-            RequestDetails::read_coils(range, read_bits::Promise::new(callback))
+        let range = ReadBitsRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_coils(unit, timeout, range, BitsPromise::new(callback))
         })
     }
 
@@ -94,8 +97,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_bits(), |range| {
-            RequestDetails::read_discrete_inputs(range, read_bits::Promise::new(callback))
+        let range = ReadBitsRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_discrete_inputs(unit, timeout, range, BitsPromise::new(callback))
         })
     }
 
@@ -112,8 +116,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_registers(), |range| {
-            RequestDetails::read_holding_registers(range, read_registers::Promise::new(callback))
+        let range = ReadRegistersRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_holding_registers(unit, timeout, range, RegistersPromise::new(callback))
         })
     }
 
@@ -130,8 +135,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_registers(), |range| {
-            RequestDetails::read_input_registers(range, read_registers::Promise::new(callback))
+        let range = ReadRegistersRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_input_registers(unit, timeout, range, RegistersPromise::new(callback))
         })
     }
 
@@ -145,9 +151,8 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(|| {
-            let details = RequestDetails::write_single_coil(value, Promise::new(callback));
-            wrap(param, details)
+        self.queue(param, |unit, timeout| {
+            Request::write_single_coil(unit, timeout, value, Promise::new(callback))
         })
     }
 
@@ -161,9 +166,8 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(|| {
-            let details = RequestDetails::write_single_register(value, Promise::new(callback));
-            wrap(param, details)
+        self.queue(param, |unit, timeout| {
+            Request::write_single_register(unit, timeout, value, Promise::new(callback))
         })
     }
 
@@ -177,8 +181,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, LimitedWrite::registers(value), |write| {
-            RequestDetails::write_multiple_registers(write, Promise::new(callback))
+        let value = LimitedWrite::registers(value)?;
+        self.queue(param, |unit, timeout| {
+            Request::write_multiple_registers(unit, timeout, value, Promise::new(callback))
         })
     }
 
@@ -192,20 +197,19 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, LimitedWrite::coils(value), |write| {
-            RequestDetails::write_multiple_coils(write, Promise::new(callback))
+        let value = LimitedWrite::coils(value)?;
+        self.queue(param, |unit, timeout| {
+            Request::write_multiple_coils(unit, timeout, value, Promise::new(callback))
         })
     }
 
-    /// Queue a read or a write of multiple values once its range is valid, as [`Self::send`] does
-    fn queue<R>(
-        &mut self,
-        param: RequestParam,
-        range: Result<R, InvalidRange>,
-        request: impl FnOnce(R) -> RequestDetails,
-    ) -> Result<(), FfiChannelError> {
-        let range = range?;
-        self.send(|| wrap(param, request(range)))
+    /// Queue the request `make` makes for the unit and timeout of `param`, as [`Self::send`] does.
+    /// `make` runs only once there is room for the request
+    fn queue<F>(&mut self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
+    where
+        F: FnOnce(UnitId, Duration) -> Request,
+    {
+        self.send(|| Command::Request(make(param.id, param.response_timeout)))
     }
 
     /// Queue the command `build` makes. A callback only becomes a promise, which completes it
@@ -226,17 +230,14 @@ impl From<InvalidRange> for FfiChannelError {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::client::message::Request;
     use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;
-    use crate::{Shutdown, UnitId};
+    use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare
     #[derive(Debug, PartialEq)]
@@ -493,8 +494,23 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         for (call, expected) in cases {
             assert_eq!(outcome(call(&mut channel)), Ok(()), "{expected:02X?}");
-            assert_eq!(pdu(&next_request(&mut rx)), expected);
+            assert_eq!(pdu(next_request(&mut rx)), expected);
         }
+    }
+
+    // catches a request made for another unit or with another timeout than its parameters say, in the
+    // one place every method makes its request
+    #[test]
+    fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
+        let timeout = Duration::from_millis(7300);
+        let param = RequestParam::new(UnitId::new(0x82), timeout);
+        let (mut channel, mut rx) = channel(1);
+        assert_eq!(
+            outcome(channel.read_coils(param, range(0, 1), |_| {})),
+            Ok(())
+        );
+        let sent = test_support::unit_and_timeout(next_request(&mut rx));
+        assert_eq!(sent, (0x82, Some(timeout)));
     }
 
     #[test]
@@ -592,17 +608,9 @@ mod tests {
             )),
             Ok(())
         );
-        let request = next_request(&mut rx);
-        assert_eq!(
-            request.handle_response(&[0x0F, 0x00, 0x00, 0x07, 0xB0], AppDecodeLevel::Nothing),
-            Ok(())
-        );
+        test_support::answer(next_request(&mut rx), &[0x0F, 0x00, 0x00, 0x07, 0xB0]);
         assert_eq!(coils.take(), [Ok(AddressRange::try_from(0, 1968).unwrap())]);
-        let request = next_request(&mut rx);
-        assert_eq!(
-            request.handle_response(&[0x10, 0x00, 0x00, 0x00, 0x7B], AppDecodeLevel::Nothing),
-            Ok(())
-        );
+        test_support::answer(next_request(&mut rx), &[0x10, 0x00, 0x00, 0x00, 0x7B]);
         assert_eq!(
             registers.take(),
             [Ok(AddressRange::try_from(0, 123).unwrap())]

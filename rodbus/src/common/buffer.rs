@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::cell::Cell;
+use core::cell::Cell;
 
 pub(crate) struct ReadBuffer {
     buffer: [u8; crate::common::frame::constants::MAX_FRAME_LENGTH],
@@ -91,7 +91,7 @@ mod tests {
 
     /// `count` bytes counting up from `first` and wrapping, so that any 256 in a row differ
     fn counting(first: u8, count: usize) -> Vec<u8> {
-        std::iter::successors(Some(first), |x| Some(x.wrapping_add(1)))
+        core::iter::successors(Some(first), |x| Some(x.wrapping_add(1)))
             .take(count)
             .collect()
     }
@@ -108,7 +108,7 @@ mod tests {
     }
 
     mod properties {
-        use std::collections::VecDeque;
+        use alloc::collections::VecDeque;
 
         use proptest::prelude::*;
 
@@ -155,7 +155,10 @@ mod tests {
                     }
                     Op::Consume(count) => {
                         // more than is buffered consumes what is
-                        model = std::mem::take(&mut model).into_iter().skip(count).collect();
+                        model = core::mem::take(&mut model)
+                            .into_iter()
+                            .skip(count)
+                            .collect();
                         buffer.consume(count);
                     }
                     Op::Peek => {

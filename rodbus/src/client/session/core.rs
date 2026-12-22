@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::num::NonZeroUsize;
+use core::num::NonZeroUsize;
 
 use crate::client::session::action::{Action, Step};
 use crate::client::session::{Completions, Request};
@@ -12,11 +12,11 @@ use crate::common::end::{EndReason, Fault};
 use crate::common::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
 use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Core, Read, Transmit, Wait};
+#[cfg(feature = "serial")]
+use crate::common::timing::InterFrameGap;
+use crate::common::token::{Core, CoreOps, Read, Transmit, Wait};
 use crate::decode::DecodeLevel;
 use crate::error::RequestErrorDetail;
-#[cfg(feature = "serial")]
-use crate::serial::timing::InterFrameGap;
 
 /// One client session: a TCP connection, or a serial port from open to close
 ///
@@ -230,7 +230,9 @@ impl<S: Completions> Client<S> {
     }
 }
 
-impl<S: Completions> Core for Client<S> {
+impl<S: Completions> Core for Client<S> {}
+
+impl<S: Completions> CoreOps for Client<S> {
     fn staged(&self) -> &[u8] {
         match &self.staged {
             Some(staged) => self.writer.frame(staged.length),

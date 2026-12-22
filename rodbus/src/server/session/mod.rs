@@ -15,6 +15,8 @@ mod harness;
 mod units;
 
 #[cfg(test)]
+mod session_model;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use self::core::*;

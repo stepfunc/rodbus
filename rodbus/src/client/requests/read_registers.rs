@@ -4,14 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::fmt::Display;
+use core::fmt::Display;
 
-use super::read::{self, ReadKind};
+use super::read::ReadKind;
 use crate::decode::AppDecodeLevel;
 use crate::error::AduParseError;
-use crate::types::{
-    AddressRange, Indexed, ReadRegistersRange, RegisterIterator, RegisterIteratorDisplay,
-};
+use crate::types::{AddressRange, ReadRegistersRange, RegisterIterator, RegisterIteratorDisplay};
 
 use scursor::ReadCursor;
 
@@ -20,7 +18,6 @@ pub(crate) enum Registers {}
 
 impl ReadKind for Registers {
     type Range = ReadRegistersRange;
-    type Value = u16;
     type Iter<'a> = RegisterIterator<'a>;
 
     fn addresses(range: ReadRegistersRange) -> AddressRange {
@@ -34,15 +31,7 @@ impl ReadKind for Registers {
         RegisterIterator::parse_counted(range, cursor)
     }
 
-    fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
-        iter.collect_vec()
-    }
-
     fn display(level: AppDecodeLevel, iter: Self::Iter<'_>) -> impl Display {
         RegisterIteratorDisplay::new(level, iter)
     }
 }
-
-pub(crate) type Promise = read::Promise<Registers>;
-#[cfg(test)]
-pub(crate) type ReadRegisters = read::ReadRequest<Registers, Promise>;

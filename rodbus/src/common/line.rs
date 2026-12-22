@@ -9,7 +9,7 @@ use crate::common::frame::FrameDestination;
 use crate::common::frame::{FrameHeader, TxId};
 use crate::common::time::MonotonicTime;
 #[cfg(feature = "serial")]
-use crate::serial::timing::InterFrameGap;
+use crate::common::timing::InterFrameGap;
 use crate::types::UnitId;
 
 /// The line a session's frames go out on, which decides when one may be written and how a request

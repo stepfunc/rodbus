@@ -13,7 +13,11 @@ mod completion;
 mod core;
 #[cfg(test)]
 mod harness;
+#[cfg(test)]
+mod recording;
 mod request;
+#[cfg(test)]
+mod response_model;
 #[cfg(test)]
 mod session_model;
 #[cfg(test)]
@@ -24,4 +28,6 @@ pub(crate) use action::*;
 pub(crate) use completion::*;
 #[cfg(test)]
 pub(crate) use harness::*;
+#[cfg(test)]
+pub(crate) use recording::*;
 pub(crate) use request::*;

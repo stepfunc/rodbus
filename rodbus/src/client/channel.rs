@@ -10,11 +10,11 @@ use std::time::Duration;
 use tracing::{Instrument, Span};
 
 use crate::client::connection::run_connection;
-use crate::client::message::{Command, Request, RequestDetails};
+use crate::client::message::{Command, Request};
 use crate::client::queue::Sender;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::error::*;
-use crate::types::{AddressRange, Indexed, UnitId};
+use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::DecodeLevel;
 
 /// How many requests a client built without `max_queued_requests` queues
@@ -168,7 +168,7 @@ impl Channel {
         param: RequestParam,
         range: AddressRange,
     ) -> Result<Vec<Indexed<bool>>, RequestError> {
-        self.request(param, range.of_read_bits()?, RequestDetails::read_coils)
+        self.request(param, ReadBitsRange::new(range)?, Request::read_coils)
             .await
     }
 
@@ -183,8 +183,8 @@ impl Channel {
     ) -> Result<Vec<Indexed<bool>>, RequestError> {
         self.request(
             param,
-            range.of_read_bits()?,
-            RequestDetails::read_discrete_inputs,
+            ReadBitsRange::new(range)?,
+            Request::read_discrete_inputs,
         )
         .await
     }
@@ -200,8 +200,8 @@ impl Channel {
     ) -> Result<Vec<Indexed<u16>>, RequestError> {
         self.request(
             param,
-            range.of_read_registers()?,
-            RequestDetails::read_holding_registers,
+            ReadRegistersRange::new(range)?,
+            Request::read_holding_registers,
         )
         .await
     }
@@ -217,8 +217,8 @@ impl Channel {
     ) -> Result<Vec<Indexed<u16>>, RequestError> {
         self.request(
             param,
-            range.of_read_registers()?,
-            RequestDetails::read_input_registers,
+            ReadRegistersRange::new(range)?,
+            Request::read_input_registers,
         )
         .await
     }
@@ -229,7 +229,7 @@ impl Channel {
         param: RequestParam,
         request: Indexed<bool>,
     ) -> Result<Indexed<bool>, RequestError> {
-        self.request(param, request, RequestDetails::write_single_coil)
+        self.request(param, request, Request::write_single_coil)
             .await
     }
 
@@ -239,7 +239,7 @@ impl Channel {
         param: RequestParam,
         request: Indexed<u16>,
     ) -> Result<Indexed<u16>, RequestError> {
-        self.request(param, request, RequestDetails::write_single_register)
+        self.request(param, request, Request::write_single_register)
             .await
     }
 
@@ -252,7 +252,7 @@ impl Channel {
         self.request(
             param,
             LimitedWrite::coils(request)?,
-            RequestDetails::write_multiple_coils,
+            Request::write_multiple_coils,
         )
         .await
     }
@@ -266,7 +266,7 @@ impl Channel {
         self.request(
             param,
             LimitedWrite::registers(request)?,
-            RequestDetails::write_multiple_registers,
+            Request::write_multiple_registers,
         )
         .await
     }
@@ -276,27 +276,23 @@ impl Channel {
         self.tx.send(Command::DecodeLevel(level)).await
     }
 
-    /// Queue a request made by `details` from its validated parameters `input` and a promise
-    /// that completes a oneshot channel, then wait for its result
-    async fn request<I, P, T>(
+    /// Queue the request `make` makes from `param`, its validated `input` and a promise that
+    /// completes a oneshot channel, then wait for its result
+    async fn request<I, P, T, F>(
         &self,
         param: RequestParam,
         input: I,
-        details: impl FnOnce(I, P) -> RequestDetails,
+        make: F,
     ) -> Result<T, RequestError>
     where
         P: From<tokio::sync::oneshot::Sender<Result<T, RequestError>>>,
+        F: FnOnce(UnitId, Duration, I, P) -> Request,
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(wrap(param, details(input, P::from(tx))))
-            .await?;
+        let request = make(param.id, param.response_timeout, input, P::from(tx));
+        self.tx.send(Command::Request(request)).await?;
         self.tx.reply(rx).await
     }
-}
-
-pub(crate) fn wrap(param: RequestParam, details: RequestDetails) -> Command {
-    Command::Request(Request::new(param.id, param.response_timeout, details))
 }
 
 #[cfg(test)]
@@ -309,7 +305,6 @@ mod tests {
     use crate::client::queue::Receiver;
     use crate::client::test_support::{self, pdu};
     use crate::common::test_support::watchdog;
-    use crate::decode::AppDecodeLevel;
 
     fn param() -> RequestParam {
         RequestParam::new(UnitId::new(1), Duration::from_secs(1))
@@ -334,11 +329,7 @@ mod tests {
 
     /// Answers the next request in the queue with `payload`
     async fn answer(rx: &mut Receiver<Command>, payload: &[u8]) {
-        let request = next_request(rx).await;
-        assert_eq!(
-            request.handle_response(payload, AppDecodeLevel::Nothing),
-            Ok(())
-        );
+        test_support::answer(next_request(rx).await, payload);
     }
 
     /// Takes the next request in the queue and drops it unanswered
@@ -351,7 +342,7 @@ mod tests {
         call: impl Future<Output = Result<T, RequestError>>,
         rx: &mut Receiver<Command>,
     ) -> Vec<u8> {
-        let (_, pdu) = tokio::join!(call, async { pdu(&next_request(rx).await) });
+        let (_, pdu) = tokio::join!(call, async { pdu(next_request(rx).await) });
         pdu
     }
 
@@ -491,9 +482,9 @@ mod tests {
         let (channel, mut rx) = channel();
         let param = RequestParam::new(UnitId::new(1), response_timeout);
         let queued = async {
-            // dropping the request fails the read with Shutdown
+            // the request, dropped unanswered, fails the read with Shutdown
             match rx.queue.recv().await {
-                Some(Command::Request(request)) => Some(request.timeout()),
+                Some(Command::Request(request)) => test_support::unit_and_timeout(request).1,
                 _ => None,
             }
         };

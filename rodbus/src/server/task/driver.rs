@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
+use crate::common::clock::TokioClock;
 use crate::common::end::Fault;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-use crate::common::time::{MonotonicTime, TokioClock};
+use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Transmit, Wait};
 use crate::decode::PhysDecodeLevel;
 use crate::error::Shutdown;

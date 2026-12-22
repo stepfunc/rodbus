@@ -393,14 +393,13 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::channel::wrap;
-    use crate::client::message::{Promise, RequestDetails};
-    use crate::client::test_support::{read_coils, stop, Completions, NO_CONNECTION, TIMED_OUT};
-    use crate::client::{RequestParam, TcpClient};
+    use crate::client::message::{Command, Promise, Request};
+    use crate::client::test_support::{read_coils, stop, Completions};
+    use crate::client::TcpClient;
     use crate::common::test_support::assert_default_retry;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{DecodeLevel, RetryStrategy, Shutdown, UnitId};
+    use crate::{DecodeLevel, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
     use std::num::NonZeroUsize;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -725,7 +724,10 @@ mod tests {
                     let mut request = [0u8; 12];
                     peer.read_exact(&mut request).await.unwrap();
                     let sent = tokio::time::Instant::now();
-                    assert_eq!(coils.await.unwrap(), Err(TIMED_OUT));
+                    assert_eq!(
+                        coils.await.unwrap().map_err(|err| err.kind()),
+                        Err(RequestErrorKind::ResponseTimeout)
+                    );
                     assert_eq!(sent.elapsed(), TIMEOUT);
                 }
                 Ending::DisabledAndReenabled => self.channel.disable(),
@@ -1066,8 +1068,14 @@ mod tests {
 
             let disabled_at = tokio::time::Instant::now();
             channel.disable();
-            assert_eq!(in_flight.await.unwrap(), Err(NO_CONNECTION));
-            assert_eq!(queued.await.unwrap(), Err(NO_CONNECTION));
+            assert_eq!(
+                in_flight.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
+            );
+            assert_eq!(
+                queued.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
+            );
             assert_eq!(disabled_at.elapsed(), Duration::ZERO);
             // the connection closed without the queued request
             assert_eq!(peer.read(&mut [0u8; 1]).await.unwrap(), 0);
@@ -1167,10 +1175,14 @@ mod tests {
                     .await;
                 let handle = client.channel.clone();
                 let promise = Promise::new(move |_| stop(&handle, reason));
-                let details =
-                    RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
-                let param = RequestParam::new(UnitId::new(1), NEVER);
-                client.channel.tx.send(wrap(param, details)).await.unwrap();
+                let coil = crate::Indexed::new(7, true);
+                let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+                client
+                    .channel
+                    .tx
+                    .send(Command::Request(request))
+                    .await
+                    .unwrap();
                 peer.read_exact(&mut [0u8; 12]).await.unwrap();
 
                 drop(peer);
@@ -1258,9 +1270,9 @@ mod tests {
             assert!(peer.read(&mut buffer).await.unwrap() > 0);
             let completions = Completions::new();
             let promise = Promise::new(completions.callback());
-            let details = RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
-            let param = RequestParam::new(UnitId::new(1), NEVER);
-            channel.tx.send(wrap(param, details)).await.unwrap();
+            let coil = crate::Indexed::new(7, true);
+            let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+            channel.tx.send(Command::Request(request)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();
@@ -1293,10 +1305,10 @@ mod tests {
         use super::super::test_util::{memory_channel, MemoryConnector};
         use super::*;
         use crate::common::test_support::{handlers, localhost_listener, watchdog};
-        use crate::error::RequestErrorDetail;
         use crate::server::TcpServer;
         use crate::tcp::tls::test_util::{both_versions, cert, client_config, server_config};
         use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
+        use crate::ExceptionCode;
         use tokio::time::Instant;
 
         /// An enabled TLS channel whose peer reads the ClientHello and never answers
@@ -1363,10 +1375,8 @@ mod tests {
 
                 let result = read_coils(&channel, NEVER).await.unwrap();
                 assert_eq!(
-                    result,
-                    Err(
-                        RequestErrorDetail::Exception(crate::ExceptionCode::IllegalFunction).into()
-                    )
+                    result.map_err(|err| err.kind()),
+                    Err(RequestErrorKind::Exception(ExceptionCode::IllegalFunction))
                 );
             })
             .await;
@@ -1398,7 +1408,10 @@ mod tests {
 
                 let result = read_coils(&stalled.channel, NEVER).await.unwrap();
 
-                assert_eq!(result, Err(NO_CONNECTION));
+                assert_eq!(
+                    result.map_err(|err| err.kind()),
+                    Err(RequestErrorKind::NoConnection)
+                );
                 assert_eq!(requested_at.elapsed(), Duration::ZERO);
 
                 // the one attempt ends when it would have without the request

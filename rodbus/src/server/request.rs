@@ -13,7 +13,7 @@ use crate::exception::ExceptionCode;
 use crate::server::handler::RequestHandler;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::session::RequestKind;
-use crate::server::*;
+use crate::server::{WriteCoils, WriteRegisters};
 use crate::types::*;
 
 use scursor::ReadCursor;
@@ -156,15 +156,17 @@ impl<'a> Request<'a> {
         cursor: &'a mut ReadCursor,
     ) -> Result<Self, Rejection> {
         match function {
-            FunctionCode::ReadCoils => Ok(Request::ReadCoils(read_range(cursor)?.of_read_bits()?)),
+            FunctionCode::ReadCoils => {
+                Ok(Request::ReadCoils(ReadBitsRange::new(read_range(cursor)?)?))
+            }
             FunctionCode::ReadDiscreteInputs => Ok(Request::ReadDiscreteInputs(
-                read_range(cursor)?.of_read_bits()?,
+                ReadBitsRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::ReadHoldingRegisters => Ok(Request::ReadHoldingRegisters(
-                read_range(cursor)?.of_read_registers()?,
+                ReadRegistersRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::ReadInputRegisters => Ok(Request::ReadInputRegisters(
-                read_range(cursor)?.of_read_registers()?,
+                ReadRegistersRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::WriteSingleCoil => {
                 let index = cursor.read_u16_be()?;
@@ -278,8 +280,8 @@ impl From<scursor::TrailingBytes> for Rejection {
     }
 }
 
-impl std::fmt::Display for Rejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Rejection::Value(BadValue::Range(err)) => write!(f, "{err}"),
             Rejection::Value(BadValue::Format(err)) => write!(f, "{err}"),
@@ -301,8 +303,8 @@ impl<'a, 'b> RequestDisplay<'a, 'b> {
     }
 }
 
-impl std::fmt::Display for RequestDisplay<'_, '_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for RequestDisplay<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.request.get_function())?;
 
         if self.level.data_headers() {
@@ -347,7 +349,7 @@ mod tests {
     /// (Figures 11-16, 21, 22): the values first, answered with 03, then the address, answered
     /// with 02 (7)
     mod properties {
-        use std::collections::BTreeMap;
+        use alloc::collections::BTreeMap;
 
         use proptest::prelude::*;
         use proptest::sample::Index;

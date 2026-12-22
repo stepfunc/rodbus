@@ -9,8 +9,8 @@
 
 use std::io::ErrorKind;
 
+use crate::common::clock::TokioClock;
 use crate::common::phys::PhysLayer;
-use crate::common::time::TokioClock;
 use crate::common::token::{Core, Read, Transmit};
 use crate::decode::PhysDecodeLevel;
 

@@ -8,10 +8,7 @@ use tokio_serial::SerialStream;
 pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
 pub(crate) mod client;
-pub(crate) mod crc;
-pub(crate) mod frame;
 pub(crate) mod server;
-pub(crate) mod timing;
 
 /// Serial port settings
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -71,7 +68,7 @@ pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result
     SerialStream::open(&builder)
 }
 
-/// Test support shared by the serial client, the serial server and the RTU framing
+/// Test support shared by the serial client and the serial server
 #[cfg(test)]
 pub(crate) mod test_util {
     use std::time::Duration;
@@ -91,28 +88,8 @@ pub(crate) mod test_util {
         parity: Parity::Even,
     };
 
-    /// `frame` followed by its CRC-16/MODBUS, low byte first, as an RTU frame ends
-    ///
-    /// This builds its CRC with the crc crate rather than the one the RTU framing uses, so tests
-    /// don't check the framing against itself.
-    pub(crate) fn with_crc(frame: &[u8]) -> Vec<u8> {
-        let crc = crc::Crc::<u16>::new(&crc::CRC_16_MODBUS).checksum(frame);
-        frame.iter().copied().chain(crc.to_le_bytes()).collect()
-    }
-
-    /// An RTU frame carrying `pdu` to or from `unit`
-    pub(crate) fn rtu(unit: u8, pdu: &[u8]) -> Vec<u8> {
-        with_crc(&[&[unit], pdu].concat())
-    }
-
     /// How late tokio may wake a timer: it rounds deadlines up to the next millisecond
     pub(crate) const TIMER_RESOLUTION: Duration = Duration::from_millis(1);
-
-    /// t3.5 at 9600 baud, in whole nanoseconds
-    pub(crate) const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
-
-    /// One character time at 9600 baud, in whole nanoseconds
-    pub(crate) const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
 
     /// t3.5 at 1200 baud, in whole nanoseconds
     pub(crate) const T3_5_AT_1200: Duration = Duration::from_nanos(32_083_331);

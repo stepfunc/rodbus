@@ -7,9 +7,8 @@
 //! The I/O loop over a serial line
 
 use super::*;
-use crate::serial::test_util::{
-    assert_waited, rtu, CHAR_TIME_AT_9600, T3_5_AT_9600, TIMER_RESOLUTION,
-};
+use crate::common::core_test_support::{rtu, CHAR_TIME_AT_9600, T3_5_AT_9600};
+use crate::serial::test_util::{assert_waited, TIMER_RESOLUTION};
 
 /// The baud rate of the sessions under test
 const BAUD_RATE: u32 = 9600;
@@ -81,7 +80,10 @@ async fn a_request_times_out_under_continuing_noise_and_the_session_carries_on()
             session.send(&[0x55]).await;
         }
         let (result, completed) = request.await.unwrap();
-        assert_eq!(result, Err(TIMED_OUT));
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Err(RequestErrorKind::ResponseTimeout)
+        );
         // while the noise went on
         assert_timed_out(completed.duration_since(start));
 

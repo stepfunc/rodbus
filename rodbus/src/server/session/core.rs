@@ -13,12 +13,12 @@ use crate::common::frame::{
 use crate::common::function::FunctionCode;
 use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Core, Read, Transmit, Wait};
+#[cfg(feature = "serial")]
+use crate::common::timing::InterFrameGap;
+use crate::common::token::{Core, CoreOps, Read, Transmit, Wait};
 use crate::common::traits::FormatError;
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
-#[cfg(feature = "serial")]
-use crate::serial::timing::InterFrameGap;
 use crate::server::request::{Request, RequestDisplay};
 use crate::server::session::action::{Action, Input, Step};
 use crate::server::session::units::{Unit, Units};
@@ -140,7 +140,9 @@ impl Server {
     }
 }
 
-impl Core for Server {
+impl Core for Server {}
+
+impl CoreOps for Server {
     fn staged(&self) -> &[u8] {
         match self.phase {
             Phase::Staged(length) => self.writer.frame(length),

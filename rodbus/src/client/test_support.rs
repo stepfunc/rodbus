@@ -9,22 +9,18 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use scursor::WriteCursor;
 use tokio::task::JoinHandle;
 
-use crate::client::message::{Command, Request};
+use crate::client::message::{Command, Promises, Request};
 use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
+use crate::client::session::{Action, Client};
 use crate::client::{Channel, RequestParam};
-use crate::common::traits::Serialize;
-use crate::error::RequestErrorDetail;
+use crate::common::core_harness::fill;
+use crate::common::core_test_support::mbap;
+use crate::common::time::MonotonicTime;
+use crate::common::token::{Read, Wait};
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
-
-/// What a request without a response in time fails with
-pub(crate) const TIMED_OUT: RequestError = RequestError(RequestErrorDetail::ResponseTimeout);
-
-/// What a request without a connection fails with
-pub(crate) const NO_CONNECTION: RequestError = RequestError(RequestErrorDetail::NoConnection);
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {
@@ -104,14 +100,56 @@ pub(crate) fn stop(channel: &Channel, reason: StopReason) {
     }
 }
 
-/// The PDU `request` is sent as: its function code, then its fields
-pub(crate) fn pdu(request: &Request) -> Vec<u8> {
-    let mut buffer = [0u8; 253];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    cursor
-        .write_u8(request.details.function().get_value())
-        .unwrap();
-    request.details.serialize(&mut cursor).unwrap();
-    let len = cursor.position();
-    buffer[..len].to_vec()
+/// Send `request` at the epoch on a new session over TCP: the session, which waits for the answer,
+/// and the frame it wrote
+fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
+    let mut client = Client::tcp(None);
+    assert!(client.send(request).is_ok(), "a new session has room");
+    let Action::Transmit { tx } = client.poll(MonotonicTime::default()) else {
+        panic!("the session didn't write the request");
+    };
+    let frame = tx.chunk().to_vec();
+    tx.written(MonotonicTime::default());
+    (client, frame)
+}
+
+/// The read `client` waits with once it has done everything else at the epoch, and its deadline
+fn wait(client: &mut Client<Promises>) -> (Read<'_, Client<Promises>>, Option<MonotonicTime>) {
+    match client.poll(MonotonicTime::default()) {
+        Action::Wait {
+            wait: Wait::Read { read, deadline },
+        } => (read, deadline),
+        _ => panic!("the session didn't wait for more"),
+    }
+}
+
+/// The PDU `request` is sent as: its function code, then its fields. The request is then dropped
+/// unanswered
+pub(crate) fn pdu(request: Request) -> Vec<u8> {
+    let (_, frame) = send(request);
+    // the MBAP header is 7 bytes
+    frame[7..].to_vec()
+}
+
+/// The unit `request` is sent to, and how long a session waits for the answer. The request is then
+/// dropped unanswered
+pub(crate) fn unit_and_timeout(request: Request) -> (u8, Option<Duration>) {
+    let (mut client, frame) = send(request);
+    let (_, deadline) = wait(&mut client);
+    // the unit id is the last byte of the MBAP header
+    (frame[6], deadline.map(MonotonicTime::elapsed))
+}
+
+/// Answer `request` with the PDU `response`
+pub(crate) fn answer(request: Request, response: &[u8]) {
+    let (mut client, frame) = send(request);
+    let (read, _) = wait(&mut client);
+    let answer = mbap(u16::from_be_bytes([frame[0], frame[1]]), frame[6], response);
+    assert_eq!(
+        fill(read, &answer, MonotonicTime::default()),
+        answer.len(),
+        "a new session has space for a frame"
+    );
+    let (read, _) = wait(&mut client);
+    assert!(read.has_room(), "the session took no answer");
 }

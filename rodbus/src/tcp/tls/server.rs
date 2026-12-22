@@ -329,9 +329,9 @@ impl RoleAuthorizer {
         let result = self.check(unit_id, request);
         if let Authorization::Deny = result {
             tracing::warn!(
-                "Role \"{}\" not authorized for request: {:?}",
+                "Role \"{}\" not authorized for request: {}",
                 self.role,
-                request.function()
+                request
             );
         }
         result
@@ -832,7 +832,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_an_authorizing_server_takes_the_client_role_and_requires_one() {
         watchdog(async {
-            let (authorizer, _) = Recorder::denying(&[]);
+            let (authorizer, _) = Recorder::denying(|_| false);
             let cases = [
                 (
                     Some(authorizer.clone()),

@@ -271,15 +271,15 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::connection::run_connection;
-    use crate::client::test_support::NO_CONNECTION;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
-    use crate::error::Shutdown;
+    use crate::error::{RequestErrorKind, Shutdown};
     use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
+    use crate::common::core_test_support::rtu;
     use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
+        assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
     };
 
     use super::test_util::StateRecorder;
@@ -383,7 +383,10 @@ mod tests {
             // bounded by the retry delay, so a request left queued fails here rather than hanging
             let result = tokio::time::timeout(DELAY, request).await;
 
-            assert_eq!(result, Ok(Err(NO_CONNECTION)));
+            assert_eq!(
+                result.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
+            );
             assert_eq!(waiting_since.elapsed(), Duration::ZERO);
         })
         .await;

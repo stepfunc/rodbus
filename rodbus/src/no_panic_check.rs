@@ -26,15 +26,12 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
-use scursor::{ReadCursor, WriteCursor};
-use tokio::sync::oneshot;
+use core::time::Duration;
 
-use crate::client::message::{Promise, RequestDetails};
-use crate::client::requests::read_bits::ReadBits;
-use crate::client::requests::read_registers::ReadRegisters;
-use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
-use crate::client::requests::write_single::SingleWrite;
-use crate::client::WriteMultiple;
+use scursor::{ReadCursor, WriteCursor};
+
+use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
+use crate::client::session::{self, Recorded, RequestDetails, Results};
 use crate::common::buffer::ReadBuffer;
 use crate::common::frame::constants::MAX_FRAME_LENGTH;
 use crate::common::frame::{
@@ -42,13 +39,15 @@ use crate::common::frame::{
     TxId, TxLog,
 };
 use crate::common::function::FunctionCode;
+use crate::common::mbap::MbapParser;
 use crate::common::traits::{Loggable, Parse, Serialize};
 use crate::exception::ExceptionCode;
 use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
-use crate::tcp::frame::MbapParser;
-use crate::types::{AddressRange, BitIterator, Indexed, RegisterIterator, UnitId};
+use crate::types::{
+    AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
+};
 
 fn input() -> Vec<u8> {
     match std::env::var_os("RODBUS_NO_PANIC_INPUT") {
@@ -70,7 +69,7 @@ fn read_frames(parser: &mut FrameParser, buffer: &mut ReadBuffer) -> usize {
     loop {
         match parser.parse(buffer) {
             Ok(Some((frame, frame_type))) => {
-                std::hint::black_box((frame.header, frame.payload(), frame_type));
+                core::hint::black_box((frame.header, frame.payload(), frame_type));
                 frames = frames.saturating_add(1);
             }
             Ok(None) | Err(_) => return frames,
@@ -85,8 +84,8 @@ fn frames(mut parser: FrameParser, mut data: &[u8]) {
         let (chunk, next) = rest
             .split_at_checked(usize::from(*length))
             .unwrap_or((rest, &[]));
-        std::hint::black_box(fill(&mut buffer, chunk));
-        std::hint::black_box(read_frames(&mut parser, &mut buffer));
+        core::hint::black_box(fill(&mut buffer, chunk));
+        core::hint::black_box(read_frames(&mut parser, &mut buffer));
         data = next;
     }
 }
@@ -97,7 +96,7 @@ fn request(function: FunctionCode, pdu: &[u8]) -> bool {
     let mut cursor = ReadCursor::new(pdu);
     match Request::parse(function, &mut cursor) {
         Ok(request) => {
-            std::hint::black_box(request.get_function());
+            core::hint::black_box(request.get_function());
             true
         }
         Err(_) => false,
@@ -114,14 +113,14 @@ fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
     let mut cursor = ReadCursor::new(pdu);
     if let Ok(bits) = BitIterator::parse_counted(range, &mut cursor) {
         for bit in bits {
-            std::hint::black_box(bit);
+            core::hint::black_box(bit);
             values = values.saturating_add(1);
         }
     }
     let mut cursor = ReadCursor::new(pdu);
     if let Ok(registers) = RegisterIterator::parse_counted(range, &mut cursor) {
         for register in registers {
-            std::hint::black_box(register);
+            core::hint::black_box(register);
             values = values.saturating_add(1);
         }
     }
@@ -142,12 +141,12 @@ fn write_response(pdu: &[u8]) -> bool {
 
 #[test]
 fn parsers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
 
     frames(FrameParser::Tcp(MbapParser::new()), &data);
     #[cfg(feature = "serial")]
     {
-        use crate::serial::frame::RtuParser;
+        use crate::common::rtu::RtuParser;
         frames(FrameParser::Rtu(RtuParser::new_request_parser(9600)), &data);
         frames(
             FrameParser::Rtu(RtuParser::new_response_parser(9600)),
@@ -157,12 +156,12 @@ fn parsers_with_unknown_input() {
 
     if let [function, start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
         if let Some(function) = FunctionCode::get(*function) {
-            std::hint::black_box(request(function, pdu));
+            core::hint::black_box(request(function, pdu));
         }
         let start = u16::from_be_bytes([*start_0, *start_1]);
         let count = u16::from_be_bytes([*count_0, *count_1]);
-        std::hint::black_box(read_response(start, count, pdu));
-        std::hint::black_box(write_response(pdu));
+        core::hint::black_box(read_response(start, count, pdu));
+        core::hint::black_box(write_response(pdu));
     }
 }
 
@@ -179,7 +178,7 @@ fn framed<T: Serialize>(
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
         Ok(info) => {
-            std::hint::black_box(info.pdu_body);
+            core::hint::black_box(info.pdu_body);
             cursor.position()
         }
         Err(_) => 0,
@@ -206,7 +205,7 @@ fn written<T: Serialize>(
     len: usize,
 ) {
     for header in headers(unit_id, tx_id) {
-        std::hint::black_box(framed(header, function, body, len));
+        core::hint::black_box(framed(header, function, body, len));
     }
 }
 
@@ -300,7 +299,11 @@ fn answered(
 
 /// a request formatted as a client does, returning its length
 #[no_panic::no_panic]
-fn requested(writer: &mut FrameWriter, header: FrameHeader, details: &RequestDetails) -> usize {
+fn requested(
+    writer: &mut FrameWriter,
+    header: FrameHeader,
+    details: &RequestDetails<Recorded>,
+) -> usize {
     match writer.format_request(header, details.function(), details, Quiet) {
         Ok(frame) => frame.len(),
         Err(_) => 0,
@@ -308,56 +311,54 @@ fn requested(writer: &mut FrameWriter, header: FrameHeader, details: &RequestDet
 }
 
 /// the request a client sends for `function`, with a range or values from the input
-fn request_details(
+fn client_request(
+    unit: UnitId,
     function: FunctionCode,
     start: u16,
     count: u16,
     values: &[u8],
-) -> Option<RequestDetails> {
+) -> Option<session::Request<Recorded>> {
     let range = AddressRange::try_from(start, count).ok();
-    let details = match function {
-        FunctionCode::ReadCoils => RequestDetails::ReadCoils(ReadBits::channel(
-            range?.of_read_bits().ok()?,
-            oneshot::channel().0,
-        )),
-        FunctionCode::ReadDiscreteInputs => RequestDetails::ReadDiscreteInputs(ReadBits::channel(
-            range?.of_read_bits().ok()?,
-            oneshot::channel().0,
-        )),
-        FunctionCode::ReadHoldingRegisters => RequestDetails::ReadHoldingRegisters(
-            ReadRegisters::channel(range?.of_read_registers().ok()?, oneshot::channel().0),
-        ),
-        FunctionCode::ReadInputRegisters => RequestDetails::ReadInputRegisters(
-            ReadRegisters::channel(range?.of_read_registers().ok()?, oneshot::channel().0),
-        ),
-        FunctionCode::WriteSingleCoil => RequestDetails::WriteSingleCoil(SingleWrite::new(
-            Indexed::new(start, count != 0),
-            Promise::channel(oneshot::channel().0),
-        )),
-        FunctionCode::WriteSingleRegister => RequestDetails::WriteSingleRegister(SingleWrite::new(
-            Indexed::new(start, count),
-            Promise::channel(oneshot::channel().0),
-        )),
+    let timeout = Duration::from_secs(1);
+    let request = match function {
+        FunctionCode::ReadCoils => {
+            let range = ReadBitsRange::new(range?).ok()?;
+            session::Request::read_coils(unit, timeout, range, Results::new())
+        }
+        FunctionCode::ReadDiscreteInputs => {
+            let range = ReadBitsRange::new(range?).ok()?;
+            session::Request::read_discrete_inputs(unit, timeout, range, Results::new())
+        }
+        FunctionCode::ReadHoldingRegisters => {
+            let range = ReadRegistersRange::new(range?).ok()?;
+            session::Request::read_holding_registers(unit, timeout, range, Results::new())
+        }
+        FunctionCode::ReadInputRegisters => {
+            let range = ReadRegistersRange::new(range?).ok()?;
+            session::Request::read_input_registers(unit, timeout, range, Results::new())
+        }
+        FunctionCode::WriteSingleCoil => {
+            let coil = Indexed::new(start, count != 0);
+            session::Request::write_single_coil(unit, timeout, coil, Results::new())
+        }
+        FunctionCode::WriteSingleRegister => {
+            let register = Indexed::new(start, count);
+            session::Request::write_single_register(unit, timeout, register, Results::new())
+        }
         FunctionCode::WriteMultipleCoils => {
             let coils = values.iter().map(|x| x & 1 == 1).collect();
             let write = LimitedWrite::coils(WriteMultiple::from(start, coils).ok()?).ok()?;
-            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
-                write,
-                Promise::channel(oneshot::channel().0),
-            ))
+            session::Request::write_multiple_coils(unit, timeout, write, Results::new())
         }
         FunctionCode::WriteMultipleRegisters => {
             let (pairs, _) = values.as_chunks::<2>();
             let registers = pairs.iter().map(|x| u16::from_be_bytes(*x)).collect();
             let write =
                 LimitedWrite::registers(WriteMultiple::from(start, registers).ok()?).ok()?;
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(
-                write,
-                Promise::channel(oneshot::channel().0),
-            ))
+            session::Request::write_multiple_registers(unit, timeout, write, Results::new())
         }
     };
-    Some(details)
+    Some(request)
 }
 
 /// the reply a server sends to a request for `function`: values from getters that read the input
@@ -386,12 +387,12 @@ fn reply(
     let range = AddressRange::try_from(start, count);
     match function {
         FunctionCode::ReadCoils | FunctionCode::ReadDiscreteInputs => {
-            if let Ok(range) = range.and_then(AddressRange::of_read_bits) {
+            if let Ok(range) = range.and_then(ReadBitsRange::new) {
                 written(unit_id, tx_id, field, &BitWriter::new(range, bit), len);
             }
         }
         FunctionCode::ReadHoldingRegisters | FunctionCode::ReadInputRegisters => {
-            if let Ok(range) = range.and_then(AddressRange::of_read_registers) {
+            if let Ok(range) = range.and_then(ReadRegistersRange::new) {
                 written(
                     unit_id,
                     tx_id,
@@ -417,7 +418,7 @@ fn reply(
 
 #[test]
 fn writers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
     let [len_0, len_1, unit, tx_0, tx_1, function, exception, start_0, start_1, count_0, count_1, values @ ..] =
         data.as_slice()
     else {
@@ -432,11 +433,12 @@ fn writers_with_unknown_input() {
     match FunctionCode::get(*function) {
         Some(function) => {
             let mut writer = FrameWriter::new();
-            if let Some(details) = request_details(function, start, count, values) {
+            if let Some(request) = client_request(unit_id, function, start, count, values) {
+                let details = &request.details;
                 let field = FunctionField::Valid(details.function());
-                written(unit_id, tx_id, field, &details, len);
+                written(unit_id, tx_id, field, details, len);
                 for header in headers(unit_id, tx_id) {
-                    std::hint::black_box(requested(&mut writer, header, &details));
+                    core::hint::black_box(requested(&mut writer, header, details));
                 }
             }
             reply(unit_id, tx_id, function, start, count, values, len);
@@ -449,7 +451,7 @@ fn writers_with_unknown_input() {
                 .filter(|header| header.destination() == FrameDestination::UnitId(unit_id));
             for header in unicast {
                 let reply = answered(&mut writer, &mut handler, header, function, values);
-                std::hint::black_box(reply);
+                core::hint::black_box(reply);
             }
             let field = FunctionField::Exception(function);
             written(unit_id, tx_id, field, &ExceptionCode::from(*exception), len);
@@ -464,15 +466,15 @@ fn writers_with_unknown_input() {
 /// the silence an RTU channel keeps around a frame, for any baud rate
 #[cfg(feature = "serial")]
 #[no_panic::no_panic]
-fn silence(baud_rate: u32) -> std::time::Duration {
-    crate::serial::timing::rtu_silence(baud_rate)
+fn silence(baud_rate: u32) -> Duration {
+    crate::common::timing::rtu_silence(baud_rate)
 }
 
 #[cfg(feature = "serial")]
 #[test]
 fn rtu_timing_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
     if let [b0, b1, b2, b3, ..] = data.as_slice() {
-        std::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
+        core::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
     }
 }

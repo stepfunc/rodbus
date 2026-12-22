@@ -16,10 +16,11 @@ use crate::client::message::{Command, Promises};
 use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
 use crate::client::session::{Action, Client};
+use crate::common::clock::{sleep, TokioClock};
 use crate::common::end::{EndReason, Fault};
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-use crate::common::time::{sleep, MonotonicTime, TokioClock};
+use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::decode::DecodeLevel;
 use crate::error::Shutdown;
@@ -312,13 +313,12 @@ mod tests {
 
     use super::*;
     use crate::client::queue::bounded;
-    use crate::client::test_support::{read_coils, stop, NO_CONNECTION, TIMED_OUT};
+    use crate::client::test_support::{read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
-    use crate::common::test_support::{
-        decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
-    };
+    use crate::common::core_test_support::{mbap, register_value, READ_REGISTER};
+    use crate::common::test_support::{decode_every_layer, localhost_listener, watchdog};
     use crate::decode::AppDecodeLevel;
-    use crate::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
+    use crate::error::{RequestError, RequestErrorDetail, RequestErrorKind};
     use crate::exception::ExceptionCode;
     use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
@@ -485,7 +485,10 @@ mod tests {
     async fn a_read_of_coils_times_out(channel: &Channel, session: &mut Session, tx_id: u16) {
         let request = read_coils(channel, TIMEOUT);
         session.expect(&mbap(tx_id, 1, &READ_COILS)).await;
-        assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
+        assert_eq!(
+            request.await.unwrap().map_err(|err| err.kind()),
+            Err(RequestErrorKind::ResponseTimeout)
+        );
     }
 
     /// A read of coils, sent with `tx_id`, that is answered
@@ -608,10 +611,9 @@ mod tests {
                     &mbap(0, 1, &[0x03, 0x03, 0x12, 0x34]),
                 )
                 .await;
-            let refused = AduParseError::InsufficientBytesForByteCount(3, 2);
             assert_eq!(
-                result.unwrap(),
-                Err(RequestErrorDetail::BadResponse(refused).into())
+                result.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::BadResponse)
             );
 
             // the echo of a write of no registers
@@ -624,8 +626,10 @@ mod tests {
                     &mbap(1, 1, &[0x10, 0x00, 0x10, 0x00, 0x00]),
                 )
                 .await;
-            let refused = AduParseError::ReplyEchoMismatch;
-            assert_eq!(result, Err(RequestErrorDetail::BadResponse(refused).into()));
+            assert_eq!(
+                result.map_err(|err| err.kind()),
+                Err(RequestErrorKind::BadResponse)
+            );
 
             let result = session
                 .exchange(
@@ -636,8 +640,8 @@ mod tests {
                 .await;
             let unknown = ExceptionCode::Unknown(0x7F);
             assert_eq!(
-                result.unwrap(),
-                Err(RequestErrorDetail::Exception(unknown).into())
+                result.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::Exception(unknown))
             );
 
             a_read_of_coils_is_answered(&channel, &mut session, 3).await;
@@ -655,7 +659,10 @@ mod tests {
             let request = read_register_within(&channel, 1, Duration::ZERO);
             // the request fits in the pipe, and the peer takes it before time moves
             session.expect(&mbap(0, 1, &READ_REGISTER)).await;
-            assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
+            assert_eq!(
+                request.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::ResponseTimeout)
+            );
             for tx_id in 1..10 {
                 a_read_of_coils_times_out(&channel, &mut session, tx_id).await;
             }
@@ -687,8 +694,8 @@ mod tests {
             let (ended, _) = session.hang_up().await;
             assert_eq!(ended, SessionEnd::Io(ErrorKind::BrokenPipe));
             assert_eq!(
-                request.await.unwrap(),
-                Err(RequestErrorDetail::Io(ErrorKind::BrokenPipe.into()).into())
+                request.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::Io)
             );
         })
         .await;
@@ -726,28 +733,23 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_bad_header_fails_the_request_and_the_session_with_its_error() {
         watchdog(async {
+            // an unknown protocol id, a length of zero and one too long for a frame
             let refused = [
-                (
-                    [0, 0, 0xCA, 0xFE, 0, 1, 1],
-                    FrameParseError::UnknownProtocolId(0xCAFE),
-                ),
-                ([0, 0, 0, 0, 0, 0, 1], FrameParseError::MbapLengthZero),
-                (
-                    [0, 0, 0, 0, 0, 255, 1],
-                    FrameParseError::FrameLengthTooBig(255, 254),
-                ),
+                [0, 0, 0xCA, 0xFE, 0, 1, 1],
+                [0, 0, 0, 0, 0, 0, 1],
+                [0, 0, 0, 0, 0, 255, 1],
             ];
-            for (header, error) in refused {
+            for header in refused {
                 let (channel, mut session) = Setup::tcp().spawn();
                 let request = read_coils(&channel, TIMEOUT);
                 session.expect(&mbap(0, 1, &READ_COILS)).await;
                 session.send(&header).await;
 
                 assert_eq!(
-                    request.await.unwrap(),
-                    Err(RequestErrorDetail::BadFrame(error).into())
+                    request.await.unwrap().map_err(|err| err.kind()),
+                    Err(RequestErrorKind::BadFrame)
                 );
-                assert_eq!(session.ended().await, SessionEnd::Fault(error.into()));
+                assert!(matches!(session.ended().await, SessionEnd::Fault(_)));
             }
         })
         .await;
@@ -830,7 +832,10 @@ mod tests {
             tokio::time::sleep(WRITING).await;
             session.read::<11>().await;
 
-            assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
+            assert_eq!(
+                request.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::ResponseTimeout)
+            );
             assert_eq!(start.elapsed(), WRITING.checked_add(TIMEOUT).unwrap());
         })
         .await;
@@ -861,7 +866,10 @@ mod tests {
                 answered.await.unwrap(),
                 Ok(vec![Indexed::new(0x10, 0x1234)])
             );
-            assert_eq!(unanswered.await.unwrap(), Err(TIMED_OUT));
+            assert_eq!(
+                unanswered.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::ResponseTimeout)
+            );
             assert_eq!(last.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x5678)]));
         })
         .await;
@@ -879,10 +887,10 @@ mod tests {
         let stopped_at = Instant::now();
         stop(channel, reason);
         let error = match reason {
-            StopReason::Disable => NO_CONNECTION,
-            StopReason::Shutdown => Shutdown.into(),
+            StopReason::Disable => RequestErrorKind::NoConnection,
+            StopReason::Shutdown => RequestErrorKind::Shutdown,
         };
-        assert_eq!(request.await.unwrap(), Err(error));
+        assert_eq!(request.await.unwrap().map_err(|err| err.kind()), Err(error));
         let (ended, _) = session.task.await.unwrap();
         assert_eq!(ended, SessionEnd::Stopped(reason));
         assert_eq!(stopped_at.elapsed(), Duration::ZERO);
@@ -1069,8 +1077,11 @@ mod tests {
             let (channel, mut client_loop) = Setup::tcp().build();
             let task = tokio::spawn(async move { client_loop.wait_to_retry(Duration::MAX).await });
             assert_eq!(
-                read_register(&channel, 1).await.unwrap(),
-                Err(NO_CONNECTION)
+                read_register(&channel, 1)
+                    .await
+                    .unwrap()
+                    .map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
             );
             drop(channel);
             assert_eq!(task.await.unwrap(), Err(StopReason::Shutdown));
@@ -1088,16 +1099,22 @@ mod tests {
                 (waited, client_loop)
             });
             assert_eq!(
-                read_register(&channel, 1).await.unwrap(),
-                Err(NO_CONNECTION)
+                read_register(&channel, 1)
+                    .await
+                    .unwrap()
+                    .map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
             );
 
             let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
             channel.set_decode_level(level).await.unwrap();
             // the loop takes the setting and still waits, so it fails the next request too
             assert_eq!(
-                read_register(&channel, 1).await.unwrap(),
-                Err(NO_CONNECTION)
+                read_register(&channel, 1)
+                    .await
+                    .unwrap()
+                    .map_err(|err| err.kind()),
+                Err(RequestErrorKind::NoConnection)
             );
 
             drop(channel);
