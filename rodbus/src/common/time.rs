@@ -28,6 +28,11 @@ impl MonotonicTime {
     }
 }
 
+/// The longest a [`TokioClock`] sleeps, about 30 years: Tokio can't represent every time a session
+/// can wait for, such as the end of a request's response timeout of [`Duration::MAX`]. A session
+/// that wakes this early finds nothing due and waits again
+const MAX_DELAY: Duration = Duration::from_secs(946_080_000);
+
 /// Tokio's clock, read as the time elapsed since it was created
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TokioClock {
@@ -48,26 +53,26 @@ impl TokioClock {
     }
 
     /// The Tokio instant of `time`, if it can be represented
+    #[cfg(feature = "serial")]
     pub(crate) fn instant(&self, time: MonotonicTime) -> Option<tokio::time::Instant> {
         self.epoch.checked_add(time.0)
     }
 
-    /// Wait until `time`, or not at all for a time past what Tokio can represent
+    /// Wait until `time`, or for [`MAX_DELAY`] if it's further ahead than that. A time already
+    /// reached returns at once, without a sleep: Tokio rounds a sleep up to its next millisecond,
+    /// so a session waiting until the time it was polled at would wait a tick
     pub(crate) async fn sleep_until(&self, time: MonotonicTime) {
-        if let Some(instant) = self.instant(time) {
-            tokio::time::sleep_until(instant).await;
+        let delay = time.0.saturating_sub(self.now().0).min(MAX_DELAY);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
     }
 
-    /// Wait until `deadline`, or forever without one. A deadline already reached returns at once,
-    /// without a sleep: Tokio rounds a sleep up to its next millisecond, so a session waiting
-    /// until the time it was polled at would wait a tick
+    /// Wait until `deadline`, as [`Self::sleep_until`] does, or forever without one
     pub(crate) async fn wait(&self, deadline: Option<MonotonicTime>) {
-        let Some(deadline) = deadline else {
-            return std::future::pending().await;
-        };
-        if deadline > self.now() {
-            self.sleep_until(deadline).await;
+        match deadline {
+            Some(deadline) => self.sleep_until(deadline).await,
+            None => std::future::pending().await,
         }
     }
 }
@@ -87,5 +92,30 @@ mod tests {
 
         clock.wait(Some(clock.now())).await;
         assert_eq!(tokio::time::Instant::now(), now);
+    }
+
+    // catches a time too far ahead for Tokio that isn't waited for at all, which would time out a
+    // request with a huge timeout at once, and one given to Tokio as it is
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_a_time_too_far_ahead_to_represent_lasts_the_longest_delay() {
+        let clock = TokioClock::new();
+        let started = tokio::time::Instant::now();
+
+        clock
+            .wait(Some(MonotonicTime::from_elapsed(Duration::MAX)))
+            .await;
+        assert_eq!(started.elapsed(), MAX_DELAY);
+    }
+
+    // catches a longest delay counted from the clock's start rather than from now, which would cut
+    // short every wait on a clock older than that
+    #[tokio::test(start_paused = true)]
+    async fn a_clock_older_than_the_longest_delay_still_waits_until_a_deadline() {
+        let clock = TokioClock::new();
+        tokio::time::advance(MAX_DELAY.saturating_mul(2)).await;
+        let deadline = MonotonicTime(clock.now().0.saturating_add(Duration::from_secs(5)));
+
+        clock.wait(Some(deadline)).await;
+        assert_eq!(clock.now(), deadline);
     }
 }
