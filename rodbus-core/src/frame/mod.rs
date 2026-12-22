@@ -18,6 +18,10 @@ mod mbap_harness;
 #[cfg(test)]
 mod mbap_model;
 pub(crate) mod rtu;
+#[cfg(test)]
+mod rtu_harness;
+#[cfg(test)]
+mod rtu_model;
 pub(crate) mod timing;
 #[cfg(test)]
 mod timing_model;
