@@ -7,8 +7,8 @@
 //! The client core over its harness, and its tokens driven by hand: what each poll offers, when,
 //! and which requests it completes
 
-use std::num::NonZeroUsize;
-use std::time::Duration;
+use ::core::num::NonZeroUsize;
+use ::core::time::Duration;
 
 use super::*;
 use crate::common::core_harness::{at, fill};
@@ -606,7 +606,7 @@ mod rtu {
     /// is written then
     fn assert_broadcast_completes<T, F>(make: F, pdu: &[u8], wrote: T)
     where
-        T: std::fmt::Debug + PartialEq + 'static,
+        T: ::core::fmt::Debug + PartialEq + 'static,
         F: FnOnce(UnitId, Duration, Results<T>) -> Request<Recorded>,
     {
         let writes = Results::new();

@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use alloc::vec::Vec;
+
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, InvalidRange};
 
@@ -150,8 +152,8 @@ pub(crate) struct RegisterIteratorDisplay<'a> {
     level: AppDecodeLevel,
 }
 
-impl std::fmt::Display for UnitId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for UnitId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#04X}", self.value)
     }
 }
@@ -213,8 +215,8 @@ impl<'a> BitIteratorDisplay<'a> {
     }
 }
 
-impl std::fmt::Display for BitIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for BitIteratorDisplay<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{}", self.iterator.range)?;
 
         if self.level.data_values() {
@@ -278,8 +280,8 @@ impl<'a> RegisterIteratorDisplay<'a> {
     }
 }
 
-impl std::fmt::Display for RegisterIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for RegisterIteratorDisplay<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{}", self.iterator.range)?;
 
         if self.level.data_values() {
@@ -370,7 +372,7 @@ impl AddressRange {
     }
 
     /// Converts to std::ops::Range
-    pub fn to_std_range(self) -> std::ops::Range<usize> {
+    pub fn to_std_range(self) -> core::ops::Range<usize> {
         let start = usize::from(self.start);
         start..start.saturating_add(usize::from(self.count))
     }
@@ -440,8 +442,8 @@ impl AddressRange {
     }
 }
 
-impl std::fmt::Display for AddressRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for AddressRange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "start: {:#06X} qty: {}", self.start, self.count)
     }
 }
@@ -474,7 +476,7 @@ impl AddressIterator {
     }
 
     /// The addresses not yielded yet, if there are any: those before the last, and the last
-    fn remaining(self) -> Option<(std::ops::Range<u16>, u16)> {
+    fn remaining(self) -> Option<(core::ops::Range<u16>, u16)> {
         self.remaining
             .map(|Addresses { next, last }| (next..last, last))
     }
@@ -508,8 +510,8 @@ impl<T> Indexed<T> {
     }
 }
 
-impl std::fmt::Display for Indexed<bool> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Indexed<bool> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
             "idx: {:#06X} value: {}",
@@ -519,8 +521,8 @@ impl std::fmt::Display for Indexed<bool> {
     }
 }
 
-impl std::fmt::Display for Indexed<u16> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Indexed<u16> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "idx: {:#06X} value: {:#06X}", self.index, self.value)
     }
 }
@@ -561,7 +563,7 @@ impl Default for UnitId {
 /// Generators and models for property tests
 #[cfg(test)]
 pub(crate) mod strategies {
-    use std::ops::RangeInclusive;
+    use core::ops::RangeInclusive;
 
     use proptest::prelude::*;
 
@@ -636,7 +638,7 @@ mod tests {
         write_registers: Result<(AddressRange, u8), InvalidRange>,
         parsed: Result<AddressRange, AduParseError>,
         unparsed_bytes: usize,
-        std_range: std::ops::Range<usize>,
+        std_range: core::ops::Range<usize>,
         addresses: Vec<u16>,
         after_the_last: [Option<u16>; 2],
     }
@@ -850,7 +852,7 @@ mod tests {
     /// zero
     fn check_iteration<T, I>(mut values: I, expected: &[Indexed<T>])
     where
-        T: Copy + PartialEq + std::fmt::Debug,
+        T: Copy + PartialEq + core::fmt::Debug,
         I: ExactSizeIterator<Item = Indexed<T>> + Clone,
     {
         assert_eq!(values.clone().collect::<Vec<_>>(), expected);
@@ -991,7 +993,7 @@ mod tests {
         /// A range of a count from `counts`, and as many random bytes as its values need at
         /// `bits_per_value` each
         fn ranges_and_bytes(
-            counts: std::ops::RangeInclusive<u16>,
+            counts: core::ops::RangeInclusive<u16>,
             bits_per_value: usize,
         ) -> impl Strategy<Value = (AddressRange, Vec<u8>)> {
             strategies::ranges(counts).prop_flat_map(move |range| {

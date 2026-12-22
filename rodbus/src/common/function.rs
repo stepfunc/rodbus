@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::fmt::{Display, Formatter};
+use core::fmt::{Display, Formatter};
 
 mod constants {
     pub(crate) const READ_COILS: u8 = 1;
@@ -44,7 +44,7 @@ pub(crate) enum FunctionCode {
 }
 
 impl Display for FunctionCode {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), core::fmt::Error> {
         write!(f, "{} ({:#04X})", self.name(), self.get_value())
     }
 }

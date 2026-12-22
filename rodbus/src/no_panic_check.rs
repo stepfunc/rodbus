@@ -26,7 +26,7 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
-use std::time::Duration;
+use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
 
@@ -67,7 +67,7 @@ fn read_frames(parser: &mut FrameParser, buffer: &mut ReadBuffer) -> usize {
     loop {
         match parser.parse(buffer) {
             Ok(Some((frame, frame_type))) => {
-                std::hint::black_box((frame.header, frame.payload(), frame_type));
+                core::hint::black_box((frame.header, frame.payload(), frame_type));
                 frames = frames.saturating_add(1);
             }
             Ok(None) | Err(_) => return frames,
@@ -82,8 +82,8 @@ fn frames(mut parser: FrameParser, mut data: &[u8]) {
         let (chunk, next) = rest
             .split_at_checked(usize::from(*length))
             .unwrap_or((rest, &[]));
-        std::hint::black_box(fill(&mut buffer, chunk));
-        std::hint::black_box(read_frames(&mut parser, &mut buffer));
+        core::hint::black_box(fill(&mut buffer, chunk));
+        core::hint::black_box(read_frames(&mut parser, &mut buffer));
         data = next;
     }
 }
@@ -94,7 +94,7 @@ fn request(function: FunctionCode, pdu: &[u8]) -> bool {
     let mut cursor = ReadCursor::new(pdu);
     match Request::parse(function, &mut cursor) {
         Ok(request) => {
-            std::hint::black_box(request.get_function());
+            core::hint::black_box(request.get_function());
             true
         }
         Err(_) => false,
@@ -111,14 +111,14 @@ fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
     let mut cursor = ReadCursor::new(pdu);
     if let Ok(bits) = BitIterator::parse_counted(range, &mut cursor) {
         for bit in bits {
-            std::hint::black_box(bit);
+            core::hint::black_box(bit);
             values = values.saturating_add(1);
         }
     }
     let mut cursor = ReadCursor::new(pdu);
     if let Ok(registers) = RegisterIterator::parse_counted(range, &mut cursor) {
         for register in registers {
-            std::hint::black_box(register);
+            core::hint::black_box(register);
             values = values.saturating_add(1);
         }
     }
@@ -139,7 +139,7 @@ fn write_response(pdu: &[u8]) -> bool {
 
 #[test]
 fn parsers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
 
     frames(FrameParser::Tcp(MbapParser::new()), &data);
     #[cfg(feature = "serial")]
@@ -154,12 +154,12 @@ fn parsers_with_unknown_input() {
 
     if let [function, start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
         if let Some(function) = FunctionCode::get(*function) {
-            std::hint::black_box(request(function, pdu));
+            core::hint::black_box(request(function, pdu));
         }
         let start = u16::from_be_bytes([*start_0, *start_1]);
         let count = u16::from_be_bytes([*count_0, *count_1]);
-        std::hint::black_box(read_response(start, count, pdu));
-        std::hint::black_box(write_response(pdu));
+        core::hint::black_box(read_response(start, count, pdu));
+        core::hint::black_box(write_response(pdu));
     }
 }
 
@@ -176,7 +176,7 @@ fn framed<T: Serialize>(
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
         Ok(info) => {
-            std::hint::black_box(info.pdu_body);
+            core::hint::black_box(info.pdu_body);
             cursor.position()
         }
         Err(_) => 0,
@@ -203,7 +203,7 @@ fn written<T: Serialize>(
     len: usize,
 ) {
     for header in headers(unit_id, tx_id) {
-        std::hint::black_box(framed(header, function, body, len));
+        core::hint::black_box(framed(header, function, body, len));
     }
 }
 
@@ -416,7 +416,7 @@ fn reply(
 
 #[test]
 fn writers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
     let [len_0, len_1, unit, tx_0, tx_1, function, exception, start_0, start_1, count_0, count_1, values @ ..] =
         data.as_slice()
     else {
@@ -436,7 +436,7 @@ fn writers_with_unknown_input() {
                 let field = FunctionField::Valid(details.function());
                 written(unit_id, tx_id, field, details, len);
                 for header in headers(unit_id, tx_id) {
-                    std::hint::black_box(requested(&mut writer, header, details));
+                    core::hint::black_box(requested(&mut writer, header, details));
                 }
             }
             reply(unit_id, tx_id, function, start, count, values, len);
@@ -449,7 +449,7 @@ fn writers_with_unknown_input() {
                 .filter(|header| header.destination() == FrameDestination::UnitId(unit_id));
             for header in unicast {
                 let reply = answered(&mut writer, &mut handler, header, function, values);
-                std::hint::black_box(reply);
+                core::hint::black_box(reply);
             }
             let field = FunctionField::Exception(function);
             written(unit_id, tx_id, field, &ExceptionCode::from(*exception), len);
@@ -471,8 +471,8 @@ fn silence(baud_rate: u32) -> Duration {
 #[cfg(feature = "serial")]
 #[test]
 fn rtu_timing_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = core::hint::black_box(input());
     if let [b0, b1, b2, b3, ..] = data.as_slice() {
-        std::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
+        core::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
     }
 }

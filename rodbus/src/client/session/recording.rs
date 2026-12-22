@@ -6,8 +6,8 @@
 
 //! Completions that record the results of requests, for the tests of the core
 
-use std::cell::Cell;
-use std::rc::Rc;
+use alloc::rc::Rc;
+use core::cell::Cell;
 
 use crate::client::session::{Complete, Completions};
 use crate::error::RequestError;

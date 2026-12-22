@@ -6,8 +6,8 @@
 
 //! The responses the client accepts and refuses, and what each completes its request with
 
-use std::borrow::Cow;
-use std::time::Duration;
+use ::core::time::Duration;
+use alloc::borrow::Cow;
 
 use super::*;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
@@ -296,7 +296,7 @@ fn responses_are_validated_before_the_request_completes() {
 /// Specification V1.1b3 6.1-6.6, 6.11, 6.12 and the exception response of 7, then corrupted,
 /// with the error each corruption must fail with decided by the model, not the parser
 mod properties {
-    use std::collections::BTreeSet;
+    use alloc::collections::BTreeSet;
 
     use proptest::prelude::*;
     use proptest::strategy::{Union, ValueTree};

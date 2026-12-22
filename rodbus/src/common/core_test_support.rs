@@ -7,10 +7,10 @@
 //! Test support shared by the framing, the session cores and the I/O code: PDUs and frames, reads
 //! into a reader, and the watchdog's thread. None of it needs a runtime
 
+use core::time::Duration;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::common::frame::{Frame, FramedReader};
 use crate::common::time::MonotonicTime;

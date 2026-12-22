@@ -19,11 +19,11 @@ use scursor::{ReadCursor, WriteCursor};
 
 /// Writes the value of type `T` that `payload` holds when `level` shows data headers, and nothing
 /// if the payload doesn't parse as one
-fn log_parsed<T: Parse + std::fmt::Display>(
+fn log_parsed<T: Parse + core::fmt::Display>(
     payload: &[u8],
     level: crate::decode::AppDecodeLevel,
-    f: &mut std::fmt::Formatter,
-) -> std::fmt::Result {
+    f: &mut core::fmt::Formatter,
+) -> core::fmt::Result {
     if level.data_headers() {
         if let Ok(value) = T::parse(&mut ReadCursor::new(payload)) {
             write!(f, "{value}")?;
@@ -46,8 +46,8 @@ impl Loggable for AddressRange {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -72,8 +72,8 @@ impl Loggable for Indexed<bool> {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -91,8 +91,8 @@ impl Loggable for Indexed<u16> {
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         log_parsed::<Self>(payload, level, f)
     }
 }
@@ -150,8 +150,8 @@ where
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         if level.data_headers() {
             let mut cursor = ReadCursor::new(payload);
 
@@ -193,8 +193,8 @@ where
         &self,
         payload: &[u8],
         level: crate::decode::AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         if level.data_headers() {
             let mut cursor = ReadCursor::new(payload);
 
@@ -263,7 +263,7 @@ mod tests {
 
     /// A value the client writes, a coil or a register: the client's requests to write it, a
     /// test-built layout of its bytes, and what the server's parser decodes from a request
-    trait Written: Copy + PartialEq + std::fmt::Debug {
+    trait Written: Copy + PartialEq + core::fmt::Debug {
         /// The most values one request writes (MODBUS Application Protocol Specification V1.1b3
         /// 6.11, 6.12)
         const LIMIT: u16;
@@ -575,7 +575,7 @@ mod tests {
 
     /// The byte count of `packed`, then `packed`
     fn counted(packed: Vec<u8>) -> Vec<u8> {
-        std::iter::once(u8::try_from(packed.len()).unwrap())
+        core::iter::once(u8::try_from(packed.len()).unwrap())
             .chain(packed)
             .collect()
     }
@@ -662,7 +662,7 @@ mod tests {
             .unwrap()
             .of_read_bits()
             .unwrap();
-        let asked = std::cell::Cell::new(Vec::new());
+        let asked = core::cell::Cell::new(Vec::new());
         let writer = BitWriter::new(range, |address| {
             let mut log = asked.take();
             log.push(address);
@@ -725,7 +725,7 @@ mod tests {
             .unwrap()
             .of_read_registers()
             .unwrap();
-        let asked = std::cell::Cell::new(Vec::new());
+        let asked = core::cell::Cell::new(Vec::new());
         let writer = RegisterWriter::new(range, |address| {
             let mut log = asked.take();
             log.push(address);

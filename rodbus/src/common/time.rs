@@ -7,7 +7,7 @@
 //! Time for the sessions, which read no clock: the protocol logic takes a [`MonotonicTime`] as an
 //! argument and returns deadlines
 
-use std::time::Duration;
+use core::time::Duration;
 
 /// A point in time, as the time elapsed since an epoch the I/O code chooses; the default is the
 /// epoch

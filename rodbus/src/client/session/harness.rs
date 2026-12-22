@@ -8,8 +8,8 @@
 //! request at once, takes a queued request when a wait has room for one, and moves its clock only
 //! when a test advances it
 
-use std::collections::VecDeque;
-use std::time::Duration;
+use alloc::collections::VecDeque;
+use core::time::Duration;
 
 use crate::client::session::{Action, Client, Recorded, Request, Results};
 use crate::common::core_harness::{fill, Outcome, Pace};
@@ -105,7 +105,7 @@ impl Harness {
 
     /// The bytes the core wrote since the last call
     pub(crate) fn take_written(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.session.written)
+        core::mem::take(&mut self.session.written)
     }
 
     /// Why the core closed the session, if it did

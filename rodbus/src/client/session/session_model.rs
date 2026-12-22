@@ -14,8 +14,8 @@
 //!
 //! A session the model expects to be open after the last step must answer one more request.
 
-use std::num::NonZeroUsize;
-use std::time::Duration;
+use ::core::num::NonZeroUsize;
+use ::core::time::Duration;
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -470,7 +470,7 @@ fn assert_generator_reaches<M>(
 {
     let mut runner = TestRunner::deterministic();
     let strategy = (max_timeouts, steps(link));
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = alloc::collections::BTreeSet::new();
     let mut reached = vec![];
     for _ in 0..128 {
         let (max_timeouts, steps) = strategy.new_tree(&mut runner).unwrap().current();

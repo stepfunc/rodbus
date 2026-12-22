@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use alloc::vec::Vec;
+
 use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Serialize};
@@ -13,7 +15,6 @@ use crate::error::{InvalidRange, InvalidRequest};
 use crate::types::{AddressIterator, AddressRange, Indexed, LimitedRange};
 
 use scursor::{ReadCursor, WriteCursor};
-use std::convert::TryFrom;
 
 /// Collection of values and starting address
 ///
@@ -28,7 +29,7 @@ pub struct WriteMultiple<T> {
 
 pub(crate) struct WriteMultipleIterator<'a, T> {
     addresses: AddressIterator,
-    values: std::slice::Iter<'a, T>,
+    values: core::slice::Iter<'a, T>,
 }
 
 impl<T> WriteMultiple<T> {

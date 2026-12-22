@@ -6,7 +6,7 @@
 
 //! Timing on a serial line: the silence between RTU frames
 
-use std::time::Duration;
+use core::time::Duration;
 
 use crate::common::time::MonotonicTime;
 

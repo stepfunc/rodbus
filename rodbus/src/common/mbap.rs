@@ -176,8 +176,8 @@ impl<'a> MbapDisplay<'a> {
     }
 }
 
-impl<'a> std::fmt::Display for MbapDisplay<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl<'a> core::fmt::Display for MbapDisplay<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(
             f,
             "tx_id: {} unit: {} len: {}",
@@ -336,7 +336,7 @@ mod tests {
             fn pdu(&self) -> Vec<u8> {
                 match &self.pdu {
                     None => Vec::new(),
-                    Some((function, body)) => std::iter::once(*function)
+                    Some((function, body)) => core::iter::once(*function)
                         .chain(body.iter().copied())
                         .collect(),
                 }
@@ -511,7 +511,7 @@ mod tests {
                     // all but the last byte of the PDU, then the last byte
                     if let Some((last, rest)) = pdu.split_last() {
                         chunks.push(rest);
-                        chunks.push(std::slice::from_ref(last));
+                        chunks.push(core::slice::from_ref(last));
                     }
                     let [tx_high, tx_low, _, _, _, _, unit] = header;
                     let frame = Outcome::Frame {
@@ -527,7 +527,7 @@ mod tests {
             }
 
             // the reader starts over after the frame
-            check_reads_frames(&mut reader, std::slice::from_ref(next), &[usize::MAX]);
+            check_reads_frames(&mut reader, core::slice::from_ref(next), &[usize::MAX]);
         }
 
         /// Reading the stream in chunks gives what reading it at once does, each frame or error

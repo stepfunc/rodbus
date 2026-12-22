@@ -7,7 +7,7 @@
 //! The units a server session serves, as its core reaches them: to look one up, authorize a
 //! request to it and run the request on its handler
 
-use std::fmt::{Display, Formatter};
+use core::fmt::{Display, Formatter};
 
 use crate::common::function::FunctionCode;
 use crate::server::{Authorization, RequestHandler};
@@ -72,7 +72,7 @@ impl RequestKind {
 
 /// The name of the request's function, such as `ReadCoils`
 impl Display for RequestKind {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:?}", self.function())
     }
 }

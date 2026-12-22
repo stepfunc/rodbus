@@ -40,7 +40,7 @@
 //! a time and may find a frame among the rest, which this model doesn't predict (the reader's
 //! properties and the core's own tests cover that).
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use proptest::prelude::*;
@@ -824,7 +824,7 @@ fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
 /// How long an RTU case waits after each request: longer than any reply and its gap take on the
 /// line at any baud rate (the largest is under 10 s at 300 baud)
 #[cfg(feature = "serial")]
-const RTU_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+const RTU_PAUSE: ::core::time::Duration = ::core::time::Duration::from_secs(60);
 
 /// Runs a session of `case`, and returns what it did
 fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
@@ -866,8 +866,8 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
         }
     }
 
-    let calls = std::mem::take(&mut *calls.lock().unwrap());
-    let checks = std::mem::take(&mut *checks.lock().unwrap());
+    let calls = ::core::mem::take(&mut *calls.lock().unwrap());
+    let checks = ::core::mem::take(&mut *checks.lock().unwrap());
     Seen {
         replies: harness.take_written(),
         calls,

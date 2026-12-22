@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::time::Duration;
+use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
 
@@ -330,8 +330,8 @@ impl<S: Completions> Loggable for RequestDetails<S> {
         &self,
         _payload: &[u8],
         level: AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
+        f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
         write!(f, "{}", RequestDetailsDisplay::new(level, self))
     }
 }
@@ -347,8 +347,8 @@ impl<'a, S: Completions> RequestDetailsDisplay<'a, S> {
     }
 }
 
-impl<S: Completions> std::fmt::Display for RequestDetailsDisplay<'_, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<S: Completions> core::fmt::Display for RequestDetailsDisplay<'_, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.level.data_headers() {
             match self.request {
                 RequestDetails::ReadCoils(details) => {

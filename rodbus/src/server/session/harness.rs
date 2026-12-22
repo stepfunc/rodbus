@@ -9,7 +9,7 @@
 //! a test advances it
 
 #[cfg(feature = "serial")]
-use std::time::Duration;
+use core::time::Duration;
 
 use crate::common::core_harness::{fill, Outcome, Pace};
 use crate::common::time::MonotonicTime;
@@ -61,7 +61,7 @@ impl<U: Units> Harness<U> {
 
     /// The bytes the core wrote since the last call
     pub(crate) fn take_written(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.session.written)
+        core::mem::take(&mut self.session.written)
     }
 }
 

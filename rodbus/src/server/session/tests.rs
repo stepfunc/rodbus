@@ -184,7 +184,7 @@ fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
 /// Over RTU: the line's silence ends partial requests, never whole ones
 #[cfg(feature = "serial")]
 mod rtu {
-    use std::time::Duration;
+    use ::core::time::Duration;
 
     use super::*;
     use crate::common::core_harness::plus;

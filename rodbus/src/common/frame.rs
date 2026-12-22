@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::fmt::Write;
-use std::ops::Range;
+use core::fmt::Write;
+use core::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
@@ -100,8 +100,8 @@ impl Default for TxId {
     }
 }
 
-impl std::fmt::Display for TxId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for TxId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{:#04X}", self.value)
     }
 }
@@ -115,8 +115,8 @@ pub(crate) enum FrameDestination {
     Broadcast,
 }
 
-impl std::fmt::Display for FrameDestination {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for FrameDestination {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnitId(unit_id) => write!(f, "{unit_id}"),
             #[cfg(feature = "serial")]
@@ -378,8 +378,8 @@ pub(crate) enum FunctionField {
     UnknownFunction(u8),
 }
 
-impl std::fmt::Display for FunctionField {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for FunctionField {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         let value = self.get_value();
         match self {
             FunctionField::Valid(x) => {
@@ -587,7 +587,7 @@ impl FramedReader {
 const BYTES_PER_DECODE_LINE: usize = 18;
 
 /// Write `bytes` in hex, on lines of their own of [`BYTES_PER_DECODE_LINE`] each
-pub(crate) fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
+pub(crate) fn format_bytes(f: &mut core::fmt::Formatter, bytes: &[u8]) -> core::fmt::Result {
     let (lines, last) = bytes.as_chunks::<BYTES_PER_DECODE_LINE>();
     // the bytes after the whole lines, if there are any, make a shorter last line
     let last = (!last.is_empty()).then_some(last);
@@ -673,8 +673,8 @@ mod tests {
             &self,
             _bytes: &[u8],
             _level: crate::decode::AppDecodeLevel,
-            _f: &mut std::fmt::Formatter,
-        ) -> std::fmt::Result {
+            _f: &mut core::fmt::Formatter,
+        ) -> core::fmt::Result {
             Ok(())
         }
     }

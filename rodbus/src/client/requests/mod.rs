@@ -10,7 +10,7 @@ pub(crate) mod read_registers;
 pub(crate) mod write_multiple;
 pub(crate) mod write_single;
 
-use std::fmt::Display;
+use core::fmt::Display;
 
 use scursor::ReadCursor;
 

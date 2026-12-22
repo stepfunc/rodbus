@@ -17,8 +17,8 @@ use crate::decode::FrameDecodeLevel;
 use crate::error::{FrameParseError, InternalError};
 use crate::types::UnitId;
 
-use std::num::NonZeroUsize;
-use std::time::Duration;
+use core::num::NonZeroUsize;
+use core::time::Duration;
 
 use scursor::WriteCursor;
 
@@ -57,8 +57,8 @@ pub(crate) enum DiscardReason {
     RequestSent,
 }
 
-impl std::fmt::Display for DiscardReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for DiscardReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             Self::BadFrame(err) => err.fmt(f),
             Self::Silence => f.write_str("The line went silent before the frame was complete"),
@@ -478,8 +478,8 @@ impl<'a> RtuDisplay<'a> {
     }
 }
 
-impl<'a> std::fmt::Display for RtuDisplay<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl<'a> core::fmt::Display for RtuDisplay<'a> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(
             f,
             "dest: {} crc: {:#06X} (payload len = {})",
@@ -779,7 +779,7 @@ mod tests {
 
     fn read_response(function: u8, byte_count: u8) -> Vec<u8> {
         let mut frame = vec![UNIT_ID, function, byte_count];
-        frame.extend(std::iter::repeat_n(0xA5, byte_count.into()));
+        frame.extend(core::iter::repeat_n(0xA5, byte_count.into()));
         with_crc(&frame)
     }
 
@@ -791,7 +791,7 @@ mod tests {
     /// Framing doesn't check the quantity against the byte count
     fn write_request(function: u8, byte_count: u8) -> Vec<u8> {
         let mut frame = vec![UNIT_ID, function, 0x00, 0x10, 0x07, 0xB8, byte_count];
-        frame.extend(std::iter::repeat_n(0xA5, byte_count.into()));
+        frame.extend(core::iter::repeat_n(0xA5, byte_count.into()));
         with_crc(&frame)
     }
 
@@ -848,7 +848,7 @@ mod tests {
     }
 
     fn bytes_of(stream: &[u8]) -> Vec<&[u8]> {
-        stream.iter().map(std::slice::from_ref).collect()
+        stream.iter().map(core::slice::from_ref).collect()
     }
 
     /// The frames `reader` reads once `bytes` arrive at `now`; an RTU reader never fails
