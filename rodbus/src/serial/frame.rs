@@ -1371,7 +1371,7 @@ mod tests {
     impl Serialize for FailingMessage {
         fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
             cursor.write_u8(0xAA)?;
-            Err(FormatError::Internal(InternalError::BadByteCount(7)))
+            Err(FormatError::Internal(InternalError::BadSeekOperation))
         }
     }
 
@@ -1469,7 +1469,7 @@ mod tests {
         );
         assert_eq!(
             result.err(),
-            Some(FormatError::Internal(InternalError::BadByteCount(7)))
+            Some(FormatError::Internal(InternalError::BadSeekOperation))
         );
     }
 

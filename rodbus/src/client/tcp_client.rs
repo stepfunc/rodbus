@@ -33,8 +33,8 @@ use crate::ChannelLoggingMode;
 ///
 /// [`Channel::enable`] returns at once, not once the client is connected, and a request made before
 /// the client is connected can fail with
-/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the client is
-/// connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
+/// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). To know when the
+/// client is connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
 pub struct TcpClient {
     host: HostAddr,
     pub(crate) config: TcpClientConfig,
@@ -117,8 +117,8 @@ impl TcpClient {
     /// The channel is created disabled, and the task connects once it runs and
     /// [`Channel::enable`] was called. That call doesn't wait for the connection: a request made
     /// before the [`listener`](Self::listener) is told [`ClientState::Connected`] can fail with
-    /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
-    /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
+    /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
+    /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = self.config.connection.span(&self.host);
         self.with_span(span)

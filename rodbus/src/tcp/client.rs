@@ -398,9 +398,10 @@ mod tests {
     use crate::client::test_support::{read_coils, stop, Completions};
     use crate::client::{RequestParam, TcpClient};
     use crate::common::test_support::assert_default_retry;
+    use crate::error::RequestErrorDetail;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{DecodeLevel, RequestError, RetryStrategy, UnitId};
+    use crate::{DecodeLevel, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
     use std::num::NonZeroUsize;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -725,7 +726,10 @@ mod tests {
                     let mut request = [0u8; 12];
                     peer.read_exact(&mut request).await.unwrap();
                     let sent = tokio::time::Instant::now();
-                    assert_eq!(coils.await.unwrap(), Err(RequestError::ResponseTimeout));
+                    assert_eq!(
+                        coils.await.unwrap(),
+                        Err(RequestErrorDetail::ResponseTimeout.into())
+                    );
                     assert_eq!(sent.elapsed(), TIMEOUT);
                 }
                 Ending::DisabledAndReenabled => self.channel.disable(),
@@ -956,7 +960,7 @@ mod tests {
         let shutdown_at = tokio::time::Instant::now();
         shutdown(&channel);
 
-        assert_eq!(coils.await.unwrap(), Err(RequestError::Shutdown));
+        assert_eq!(coils.await.unwrap(), Err(Shutdown.into()));
         task.await.unwrap();
         // neither the request's timeout nor any other timer ended the task
         assert_eq!(shutdown_at.elapsed(), Duration::ZERO);
@@ -1066,8 +1070,14 @@ mod tests {
 
             let disabled_at = tokio::time::Instant::now();
             channel.disable();
-            assert_eq!(in_flight.await.unwrap(), Err(RequestError::NoConnection));
-            assert_eq!(queued.await.unwrap(), Err(RequestError::NoConnection));
+            assert_eq!(
+                in_flight.await.unwrap(),
+                Err(RequestErrorDetail::NoConnection.into())
+            );
+            assert_eq!(
+                queued.await.unwrap(),
+                Err(RequestErrorDetail::NoConnection.into())
+            );
             assert_eq!(disabled_at.elapsed(), Duration::ZERO);
             // the connection closed without the queued request
             assert_eq!(peer.read(&mut [0u8; 1]).await.unwrap(), 0);
@@ -1265,11 +1275,11 @@ mod tests {
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();
             assert_eq!(states.recv().await, Some(ClientState::Shutdown));
-            assert_eq!(completions.take(), [Err(RequestError::Shutdown)]);
+            assert_eq!(completions.take(), [Err(Shutdown.into())]);
 
             // requests fail before the terminal listener is allowed to complete
             for handle in queued {
-                assert_eq!(handle.await.unwrap(), Err(RequestError::Shutdown));
+                assert_eq!(handle.await.unwrap(), Err(Shutdown.into()));
             }
             assert!(!task.is_finished());
             release_tx.send(()).unwrap();
@@ -1282,7 +1292,7 @@ mod tests {
             channel.shutdown();
             assert_eq!(
                 read_coils(&channel, NEVER).await.unwrap(),
-                Err(RequestError::Shutdown)
+                Err(Shutdown.into())
             );
         })
         .await;
@@ -1361,12 +1371,7 @@ mod tests {
                 while states.recv().await.unwrap() != ClientState::Connected {}
 
                 let result = read_coils(&channel, NEVER).await.unwrap();
-                assert_eq!(
-                    result,
-                    Err(RequestError::Exception(
-                        crate::ExceptionCode::IllegalFunction
-                    ))
-                );
+                assert_eq!(result, Err(crate::ExceptionCode::IllegalFunction.into()));
             })
             .await;
         }
@@ -1397,7 +1402,7 @@ mod tests {
 
                 let result = read_coils(&stalled.channel, NEVER).await.unwrap();
 
-                assert_eq!(result, Err(RequestError::NoConnection));
+                assert_eq!(result, Err(RequestErrorDetail::NoConnection.into()));
                 assert_eq!(requested_at.elapsed(), Duration::ZERO);
 
                 // the one attempt ends when it would have without the request

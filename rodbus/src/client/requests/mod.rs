@@ -38,7 +38,7 @@ where
     T: Parse + PartialEq + Display,
     P: Complete<Result<T, RequestError>>,
 {
-    let checked = check_echo(cursor, &sent);
+    let checked = check_echo(cursor, &sent).map_err(RequestError::from);
 
     if checked.is_ok() {
         if decode.data_headers() {
@@ -58,11 +58,11 @@ where
 /// The response's length is checked first, as the server checks a request's length before its
 /// values, then the values the [`Parse`] impl checks, then the comparison. An echo that decodes to something
 /// no request sends, such as a range of no values, is a mismatch like any other.
-fn check_echo<T: Parse + PartialEq>(mut cursor: ReadCursor, sent: &T) -> Result<(), RequestError> {
+fn check_echo<T: Parse + PartialEq>(mut cursor: ReadCursor, sent: &T) -> Result<(), AduParseError> {
     let mut echo = ReadCursor::new(cursor.read_bytes(ECHO_LENGTH)?);
     cursor.expect_empty()?;
     if T::parse(&mut echo)? != *sent {
-        return Err(AduParseError::ReplyEchoMismatch.into());
+        return Err(AduParseError::ReplyEchoMismatch);
     }
     Ok(())
 }

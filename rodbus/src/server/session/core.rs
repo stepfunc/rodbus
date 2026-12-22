@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use scursor::ReadCursor;
+use thiserror::Error;
 
 use crate::common::frame::{
     ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader,
@@ -119,7 +120,7 @@ impl Server {
                     Step::Input
                 }
                 Ok(None) => Step::Read(self.reader.silent_at()),
-                Err(err) => Step::Close(err),
+                Err(err) => Step::Close(err.into()),
             },
         }
     }
@@ -169,10 +170,15 @@ impl Input<'_> {
     /// (every unit's, for a broadcast write) and stage the reply, if it gets one
     ///
     /// A reply that can't be formatted ends the session.
-    pub(crate) fn handle<U: Units>(self, units: &mut U) -> Result<(), FormatError> {
-        self.into_core().handle(units)
+    pub(crate) fn handle<U: Units>(self, units: &mut U) -> Result<(), ReplyError> {
+        self.into_core().handle(units).map_err(ReplyError)
     }
 }
+
+/// A reply couldn't be formatted, which is a fault of the library
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub(crate) struct ReplyError(FormatError);
 
 /// Answer the request in `frame` from `units`, formatting the reply into `writer`; returns its
 /// length, or `None` if nothing replies

@@ -243,7 +243,7 @@ mod tests {
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;
-    use crate::UnitId;
+    use crate::{Shutdown, UnitId};
 
     /// An [`FfiChannelError`] in a form the tests can compare
     #[derive(Debug, PartialEq)]
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(queued.take(), []);
 
         drop(rx);
-        assert_eq!(queued.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(queued.take(), [Err(Shutdown.into())]);
     }
 
     /// A request made by a method of [`FfiChannel`]

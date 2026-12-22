@@ -17,7 +17,7 @@ use crate::client::session::Completions;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Loggable, Serialize};
 use crate::decode::AppDecodeLevel;
-use crate::error::{AduParseError, RequestError};
+use crate::error::{AduParseError, RequestError, RequestErrorDetail};
 use crate::exception::ExceptionCode;
 use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 
@@ -94,8 +94,9 @@ impl<S: Completions> Request<S> {
             RequestDetails::WriteMultipleCoils(x) if broadcast => x.complete_unanswered(),
             RequestDetails::WriteMultipleRegisters(x) if broadcast => x.complete_unanswered(),
             details => {
-                details.fail(RequestError::ResponseTimeout);
-                return Err(RequestError::ResponseTimeout);
+                let error = RequestErrorDetail::ResponseTimeout.into();
+                details.fail(error);
+                return Err(error);
             }
         }
         Ok(())
@@ -111,7 +112,8 @@ impl<S: Completions> Request<S> {
         let mut cursor = ReadCursor::new(payload);
         let function = cursor
             .read_u8()
-            .inspect_err(|_| tracing::debug!("unable to read function code"))?;
+            .inspect_err(|_| tracing::debug!("unable to read function code"))
+            .map_err(AduParseError::from)?;
 
         if function != expected.get_value() {
             return Err(Self::get_error_for(function, expected, cursor));
@@ -134,13 +136,13 @@ impl<S: Completions> Request<S> {
                             exception,
                             u8::from(exception)
                         );
-                        RequestError::Exception(exception)
+                        exception.into()
                     } else {
                         tracing::debug!("invalid modbus exception");
-                        RequestError::BadResponse(AduParseError::TrailingBytes(cursor.remaining()))
+                        AduParseError::TrailingBytes(cursor.remaining()).into()
                     }
                 }
-                Err(err) => err.into(),
+                Err(err) => AduParseError::from(err).into(),
             }
         } else {
             tracing::debug!(
@@ -148,11 +150,12 @@ impl<S: Completions> Request<S> {
                 function,
                 expected_function.get_value()
             );
-            RequestError::BadResponse(AduParseError::UnknownResponseFunction(
+            AduParseError::UnknownResponseFunction(
                 function,
                 expected_function.get_value(),
                 expected_function.as_error(),
-            ))
+            )
+            .into()
         }
     }
 }

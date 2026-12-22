@@ -68,8 +68,7 @@ impl<T> Sender<T> {
         if self.control.is_shutdown() {
             return Err(Shutdown);
         }
-        self.inner.send(value).await?;
-        Ok(())
+        self.inner.send(value).await.map_err(|_| Shutdown)
     }
 
     /// Queue the value `build` makes if there is room now, calling `build` only then
@@ -101,8 +100,8 @@ impl<T> Sender<T> {
     ) -> Result<R, RequestError> {
         tokio::select! {
             biased;
-            result = reply => result?,
-            () = self.inner.closed() => Err(RequestError::Shutdown),
+            result = reply => result.unwrap_or(Err(Shutdown.into())),
+            () = self.inner.closed() => Err(Shutdown.into()),
         }
     }
 }
@@ -182,7 +181,7 @@ mod tests {
             drop(rx);
             let (reply, caller) = oneshot::channel();
             permit.send(reply);
-            assert_eq!(tx.reply(caller).await, Err(RequestError::Shutdown));
+            assert_eq!(tx.reply(caller).await, Err(Shutdown.into()));
         })
         .await;
     }

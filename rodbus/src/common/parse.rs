@@ -14,7 +14,7 @@ use scursor::ReadCursor;
 /// [`Parse`], and a range in a response is a write's echo, which is valid only if it equals the
 /// request's (validated) range, so an invalid one is an echo mismatch, not a bad request
 impl Parse for AddressRange {
-    fn parse(cursor: &mut ReadCursor) -> Result<Self, RequestError> {
+    fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError> {
         Ok(AddressRange {
             start: cursor.read_u16_be()?,
             count: cursor.read_u16_be()?,
@@ -23,7 +23,7 @@ impl Parse for AddressRange {
 }
 
 impl Parse for Indexed<bool> {
-    fn parse(cursor: &mut ReadCursor) -> Result<Self, RequestError> {
+    fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError> {
         Ok(Indexed::new(
             cursor.read_u16_be()?,
             coil_from_u16(cursor.read_u16_be()?)?,
@@ -32,7 +32,7 @@ impl Parse for Indexed<bool> {
 }
 
 impl Parse for Indexed<u16> {
-    fn parse(cursor: &mut ReadCursor) -> Result<Self, RequestError> {
+    fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError> {
         Ok(Indexed::new(cursor.read_u16_be()?, cursor.read_u16_be()?))
     }
 }
@@ -49,7 +49,7 @@ mod coils {
     fn parse_fails_for_unknown_coil_value() {
         let mut cursor = ReadCursor::new(&[0x00, 0x01, 0xAB, 0xCD]);
         let result = Indexed::<bool>::parse(&mut cursor);
-        assert_eq!(result, Err(AduParseError::UnknownCoilState(0xABCD).into()))
+        assert_eq!(result, Err(AduParseError::UnknownCoilState(0xABCD)))
     }
 
     #[test]

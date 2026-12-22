@@ -21,7 +21,7 @@ use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::{Harness, Server};
-use crate::server::task::{AuthorizationType, ReadError, SessionEnd, SessionTask, SessionUnits};
+use crate::server::task::{AuthorizationType, SessionEnd, SessionTask, SessionUnits};
 use crate::server::ServerHandle;
 use crate::UnitId;
 
@@ -80,11 +80,11 @@ async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
         let (first_ended, second_ended) = task.await.unwrap();
         assert_eq!(
             first_ended,
-            SessionEnd::Read(ReadError::Io(std::io::ErrorKind::UnexpectedEof))
+            SessionEnd::Read(std::io::ErrorKind::UnexpectedEof)
         );
         assert_eq!(
             second_ended,
-            SessionEnd::Read(ReadError::Io(std::io::ErrorKind::UnexpectedEof))
+            SessionEnd::Read(std::io::ErrorKind::UnexpectedEof)
         );
     })
     .await;

@@ -268,13 +268,13 @@ impl From<AduParseError> for Rejection {
 
 impl From<scursor::ReadError> for Rejection {
     fn from(err: scursor::ReadError) -> Self {
-        AduParseError::too_short(err).into()
+        AduParseError::from(err).into()
     }
 }
 
 impl From<scursor::TrailingBytes> for Rejection {
     fn from(err: scursor::TrailingBytes) -> Self {
-        AduParseError::too_long(err).into()
+        AduParseError::from(err).into()
     }
 }
 

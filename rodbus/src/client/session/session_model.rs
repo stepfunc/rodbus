@@ -24,8 +24,9 @@ use proptest::test_runner::TestRunner;
 use super::*;
 #[cfg(feature = "serial")]
 use crate::common::core_harness::at;
+use crate::common::end::Fault;
 use crate::common::test_support::{frame, register_value, Link, READ_REGISTER};
-use crate::error::{AduParseError, FrameParseError, RequestError};
+use crate::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
 use crate::exception::ExceptionCode;
 #[cfg(feature = "serial")]
 use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600};
@@ -168,29 +169,34 @@ impl Model {
         let tx_id = self.next_tx_id;
         self.next_tx_id = tx_id.wrapping_add(1);
         let outcome = match reply {
-            Reply::Garbage if self.link != Link::Tcp => Err(RequestError::ResponseTimeout),
+            Reply::Garbage if self.link != Link::Tcp => {
+                Err(RequestErrorDetail::ResponseTimeout.into())
+            }
             Reply::Garbage => {
                 return Expected {
                     tx_id,
                     outcome: None,
-                    closes: Some(Fault::BadFrame(UNKNOWN_PROTOCOL)),
+                    closes: Some(Fault::from(UNKNOWN_PROTOCOL)),
                 };
             }
-            _ if self.is_broadcast(unit) => Err(RequestError::ResponseTimeout),
-            Reply::Silence | Reply::LateAfterTimeout(..) => Err(RequestError::ResponseTimeout),
+            _ if self.is_broadcast(unit) => Err(RequestErrorDetail::ResponseTimeout.into()),
+            Reply::Silence | Reply::LateAfterTimeout(..) => {
+                Err(RequestErrorDetail::ResponseTimeout.into())
+            }
             Reply::Answer(value)
             | Reply::OtherUnitThenAnswer { value, .. }
             | Reply::OtherTxThenAnswer { value, .. } => holds(value),
-            Reply::Exception(_, exception) => Err(RequestError::Exception(exception)),
-            Reply::WrongFunction => Err(RequestError::BadResponse(
+            Reply::Exception(_, exception) => Err(exception.into()),
+            Reply::WrongFunction => Err(RequestErrorDetail::BadResponse(
                 AduParseError::UnknownResponseFunction(0x01, 0x03, 0x83),
-            )),
+            )
+            .into()),
         };
-        let closes = if outcome == Err(RequestError::ResponseTimeout) {
+        let closes = if outcome == Err(RequestErrorDetail::ResponseTimeout.into()) {
             self.timeouts = self.timeouts.saturating_add(1);
             self.max_timeouts
                 .filter(|max| self.timeouts >= max.get())
-                .map(|max| Fault::MaxTimeouts(max.get()))
+                .map(|max| Fault::max_timeouts(max.get()))
         } else {
             self.timeouts = 0;
             None
@@ -312,7 +318,7 @@ impl Run {
         // the reply came as the request was written, so the line is busy with the request until
         // then; a timeout outlasts both that and the gap
         self.delay = self.sending.saturating_add(self.gap);
-        if outcome == Some(Err(RequestError::ResponseTimeout)) {
+        if outcome == Some(Err(RequestErrorDetail::ResponseTimeout.into())) {
             self.quiet_for(self.sending.saturating_add(TIMEOUT));
             self.delay = Duration::ZERO;
         }
@@ -504,11 +510,11 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
         ],
         &[
             None,
-            Some(Fault::MaxTimeouts(1)),
-            Some(Fault::MaxTimeouts(2)),
-            Some(Fault::MaxTimeouts(3)),
-            Some(Fault::MaxTimeouts(4)),
-            Some(Fault::BadFrame(UNKNOWN_PROTOCOL)),
+            Some(Fault::max_timeouts(1)),
+            Some(Fault::max_timeouts(2)),
+            Some(Fault::max_timeouts(3)),
+            Some(Fault::max_timeouts(4)),
+            Some(Fault::from(UNKNOWN_PROTOCOL)),
         ],
     );
 }

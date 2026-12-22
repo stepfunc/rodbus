@@ -6,9 +6,9 @@
 
 //! What a poll of the server core returns
 
+use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Transmit, Wait};
-use crate::error::FrameParseError;
 use crate::server::session::Server;
 
 /// What [`Server::poll`] returns: the one thing for the I/O loop to do before it polls again
@@ -35,7 +35,7 @@ pub(crate) enum Action<'a> {
     /// A malformed frame ends the session
     Close {
         /// what was wrong with the frame
-        fault: FrameParseError,
+        fault: Fault,
     },
 }
 
@@ -68,5 +68,5 @@ pub(super) enum Step {
     /// read nothing until the deadline
     Until(MonotonicTime),
     /// a malformed frame ends the session
-    Close(FrameParseError),
+    Close(Fault),
 }

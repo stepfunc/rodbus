@@ -13,10 +13,11 @@ use std::time::Duration;
 use super::*;
 use crate::client::message::{Promises, Request};
 use crate::common::core_harness::{at, fill};
+use crate::common::end::{EndReason, Fault};
 use crate::common::test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
-use crate::error::{AduParseError, FrameParseError, RequestError};
+use crate::error::{AduParseError, FrameParseError, RequestErrorDetail};
 use crate::exception::ExceptionCode;
 use crate::types::UnitId;
 
@@ -134,7 +135,10 @@ fn a_queued_request_is_written_as_soon_as_the_one_before_it_times_out() {
     assert_eq!(harness.take_written(), []);
 
     harness.advance(INSTANT);
-    assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+    assert_eq!(
+        reads.take(),
+        [Err(RequestErrorDetail::ResponseTimeout.into())]
+    );
     assert_eq!(harness.take_written(), mbap(1, 2, &READ_REGISTER));
 }
 
@@ -255,7 +259,10 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
     assert_eq!(poll(&mut client, at(1000)), IDLE);
-    assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+    assert_eq!(
+        reads.take(),
+        [Err(RequestErrorDetail::ResponseTimeout.into())]
+    );
 
     let late = mbap(0, 1, &register_value(0x1111));
     // the whole header and part of the PDU
@@ -276,18 +283,18 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
     let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2)));
-    let timed_out = || Err(RequestError::ResponseTimeout);
+    let timed_out = || Err(RequestErrorDetail::ResponseTimeout.into());
 
     // an exception is an answer, and so is a response the request refuses: here one that counts
     // three bytes of values and holds two
-    let exception = RequestError::Exception(ExceptionCode::IllegalDataAddress);
+    let exception = ExceptionCode::IllegalDataAddress.into();
     let refused = AduParseError::InsufficientBytesForByteCount(3, 2);
     let answers = [
         (vec![0x03, 0x02, 0x11, 0x11], holds(0x1111)),
         (vec![0x83, 0x02], Err(exception)),
         (
             vec![0x03, 0x03, 0x11, 0x11],
-            Err(RequestError::BadResponse(refused)),
+            Err(RequestErrorDetail::BadResponse(refused).into()),
         ),
     ];
     for (tx_id, (answer, result)) in [1, 3, 5].into_iter().zip(answers) {
@@ -309,7 +316,7 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     harness.receive(&mbap(7, 2, &register_value(0x1111)));
     harness.advance(TIMEOUT);
     assert_eq!(reads.take(), [timed_out(), timed_out()]);
-    assert_eq!(harness.closed(), Some(Fault::MaxTimeouts(2)));
+    assert_eq!(harness.closed(), Some(Fault::max_timeouts(2)));
 }
 
 // catches a poll that closes the session before it completes the requests answered ahead of the
@@ -327,7 +334,7 @@ fn an_answer_ahead_of_a_bad_header_completes_before_the_session_closes() {
     feed(&mut client, &bytes, at(0), at(0));
     assert_eq!(
         poll(&mut client, at(0)),
-        Polled::Close(Fault::BadFrame(FrameParseError::UnknownProtocolId(1)))
+        Polled::Close(Fault::from(FrameParseError::UnknownProtocolId(1)))
     );
     assert_eq!(reads.take(), [holds(0x1111)]);
 }
@@ -339,7 +346,7 @@ fn a_bad_header_read_while_idle_closes_the_session() {
     harness.receive(&[0x00, 0x00, 0xCA, 0xFE, 0x00, 0x01, 0x01]);
     assert_eq!(
         harness.closed(),
-        Some(Fault::BadFrame(FrameParseError::UnknownProtocolId(0xCAFE)))
+        Some(Fault::from(FrameParseError::UnknownProtocolId(0xCAFE)))
     );
 }
 
@@ -362,29 +369,34 @@ fn a_bad_header_read_with_a_request_closes_the_session_before_the_request_is_off
         );
         send(&mut client, read(&reads, 1));
 
-        let closed = Polled::Close(Fault::BadFrame(fault));
+        let closed = Polled::Close(Fault::from(fault));
         assert_eq!(poll(&mut client, at(0)), closed);
         assert_eq!(reads.take(), []);
-        client.end(fault.into());
-        assert_eq!(reads.take(), [Err(RequestError::BadFrame(fault))]);
+        client.end(EndReason::Fault(fault.into()));
+        assert_eq!(
+            reads.take(),
+            [Err(RequestErrorDetail::BadFrame(fault).into())]
+        );
     }
 }
 
 // catches an end that drops the request it finds, which reports a shutdown, or misses one
 #[test]
 fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
-    let error = RequestError::Io(std::io::ErrorKind::BrokenPipe);
+    let fault = std::io::ErrorKind::BrokenPipe.into();
+    let reason = EndReason::Io(fault);
+    let error = RequestErrorDetail::Io(fault).into();
     let reads = Reads::new();
 
     let mut staged = Client::tcp(None);
     send(&mut staged, read(&reads, 1));
-    staged.end(error);
+    staged.end(reason);
     assert_eq!(reads.take(), [Err(error)]);
 
     let mut sent = Client::tcp(None);
     send(&mut sent, read(&reads, 1));
     write(&mut sent, at(0), at(0));
-    sent.end(error);
+    sent.end(reason);
     assert_eq!(reads.take(), [Err(error)]);
 }
 
@@ -441,7 +453,10 @@ mod rtu {
         send(&mut client, read(reads, 1));
         write(&mut client, at(100), at(100));
         assert_eq!(poll(&mut client, at(5000)), IDLE);
-        assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+        assert_eq!(
+            reads.take(),
+            [Err(RequestErrorDetail::ResponseTimeout.into())]
+        );
 
         feed(&mut client, late, at(5000), at(5090));
         send(&mut client, read(reads, 1));
@@ -553,7 +568,10 @@ mod rtu {
         let sent = plus(at(200), SENDING);
         assert_eq!(poll(&mut client, at(200)), waits_until(plus(sent, timeout)));
         assert_eq!(poll(&mut client, plus(sent, timeout)), IDLE);
-        assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+        assert_eq!(
+            reads.take(),
+            [Err(RequestErrorDetail::ResponseTimeout.into())]
+        );
 
         send(&mut client, read(&reads, 1));
         assert_offered_t3_5_after(&mut client, sent, rtu(1, &READ_REGISTER));
@@ -669,7 +687,10 @@ mod rtu {
             let mut harness = Harness::new(client);
             harness.send(write_register(&writes, unit));
             harness.advance(Duration::from_secs(2));
-            assert_eq!(writes.take(), [Err(RequestError::ResponseTimeout)]);
+            assert_eq!(
+                writes.take(),
+                [Err(RequestErrorDetail::ResponseTimeout.into())]
+            );
         }
     }
 
@@ -691,7 +712,10 @@ mod rtu {
                 assert_eq!(poll(&mut client, at(600)), waits_until(times_out));
             }
             assert_eq!(poll(&mut client, times_out), IDLE);
-            assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+            assert_eq!(
+                reads.take(),
+                [Err(RequestErrorDetail::ResponseTimeout.into())]
+            );
         }
     }
 }

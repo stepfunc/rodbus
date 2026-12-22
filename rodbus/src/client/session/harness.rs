@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use crate::client::message::{Promises, Request, RequestDetails};
 use crate::client::requests::read_registers;
-use crate::client::session::{Action, Client, Fault};
+use crate::client::session::{Action, Client};
 use crate::client::test_support::Completions;
 use crate::common::core_harness::{fill, Outcome, Pace};
+use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::Wait;
 use crate::error::RequestError;
