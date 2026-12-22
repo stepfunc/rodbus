@@ -1803,44 +1803,50 @@ mod authorized_cases {
         },
     ];
 
+    /// Runs each request in one session that denies the functions `denied`: each is authorized by
+    /// its kind, and a denied one gets illegal function and reaches no handler
+    fn check_denying(denied: &'static [FunctionCode]) {
+        let is_denied = |request: &&Authorized| denied.contains(&request.asked.function());
+        let exchanges: Vec<Exchange> = AUTHORIZED
+            .iter()
+            .map(|request| {
+                let function = request.request.first().copied().unwrap();
+                let denial = [function | 0x80, 0x01];
+                let reply = if is_denied(&request) {
+                    &denial[..]
+                } else {
+                    request.reply
+                };
+                answered(1, request.request, reply)
+            })
+            .collect();
+        let (seen, kinds) = fixed(Link::Tcp, Auth::Denying(denied), &[1], &exchanges);
+        let checks = AUTHORIZED.map(|request| (1, request.asked));
+        assert_eq!(seen.checks, checks);
+        let calls: Vec<(u8, Call)> = AUTHORIZED
+            .iter()
+            .filter(|request| !is_denied(request))
+            .flat_map(|request| request.calls.iter().map(|call| (1, *call)))
+            .collect();
+        assert_eq!(seen.calls, calls);
+        let expected: Vec<Kind> = AUTHORIZED
+            .iter()
+            .map(|request| {
+                if is_denied(&request) {
+                    Kind::Denied
+                } else {
+                    request.kind
+                }
+            })
+            .collect();
+        assert_eq!(kinds, expected);
+    }
+
     #[test]
     fn each_request_is_authorized_by_its_kind_and_a_denied_one_gets_illegal_function() {
         // each function is denied in one session and allowed in the other
         for denied in [DENIED[1], DENIED[2]] {
-            let is_denied = |request: &&Authorized| denied.contains(&request.asked.function());
-            let exchanges: Vec<Exchange> = AUTHORIZED
-                .iter()
-                .map(|request| {
-                    let function = request.request.first().copied().unwrap();
-                    let denial = [function | 0x80, 0x01];
-                    let reply = if is_denied(&request) {
-                        &denial[..]
-                    } else {
-                        request.reply
-                    };
-                    answered(1, request.request, reply)
-                })
-                .collect();
-            let (seen, kinds) = fixed(Link::Tcp, Auth::Denying(denied), &[1], &exchanges);
-            let checks = AUTHORIZED.map(|request| (1, request.asked));
-            assert_eq!(seen.checks, checks);
-            let calls: Vec<(u8, Call)> = AUTHORIZED
-                .iter()
-                .filter(|request| !is_denied(request))
-                .flat_map(|request| request.calls.iter().map(|call| (1, *call)))
-                .collect();
-            assert_eq!(seen.calls, calls);
-            let expected: Vec<Kind> = AUTHORIZED
-                .iter()
-                .map(|request| {
-                    if is_denied(&request) {
-                        Kind::Denied
-                    } else {
-                        request.kind
-                    }
-                })
-                .collect();
-            assert_eq!(kinds, expected);
+            check_denying(denied);
         }
     }
 }

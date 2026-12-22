@@ -175,3 +175,7 @@ disallowed-types = [
 
 # the most code lines a library function may have, not counting blank lines and comments
 too-many-lines-threshold = 50
+
+# how deep blocks may nest, in the library and in its tests: a block past this is flattened with an
+# early return, a `let` or a named helper
+excessive-nesting-threshold = 4
