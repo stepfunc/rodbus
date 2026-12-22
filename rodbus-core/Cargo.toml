@@ -1,0 +1,23 @@
+[package]
+name = "rodbus-core"
+version = "1.0.0-M1"
+description = "Sans-I/O Modbus client and server sessions for any runtime, including no_std"
+readme = "README.md"
+
+# inherit from workspace
+authors.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["std"]
+
+[features]

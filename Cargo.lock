@@ -1154,6 +1154,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rodbus-core"
+version = "1.0.0-M1"
+
+[[package]]
 name = "rodbus-ffi"
 version = "2.0.0-M1"
 dependencies = [

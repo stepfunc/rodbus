@@ -3,6 +3,7 @@ resolver = "2"
 
 members = [
   "rodbus",
+  "rodbus-core",
   "rodbus-client",
   # example binaries
   "examples/client",
