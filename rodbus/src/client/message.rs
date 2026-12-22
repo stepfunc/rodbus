@@ -21,6 +21,7 @@ pub(crate) enum Command {
 pub(crate) type Request = session::Request<Promises>;
 
 /// What a [`Request`] asks for
+#[cfg(test)]
 pub(crate) type RequestDetails = session::RequestDetails<Promises>;
 
 /// The promises that complete the requests of both front ends

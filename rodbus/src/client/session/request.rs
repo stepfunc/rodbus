@@ -23,9 +23,15 @@ use crate::exception::ExceptionCode;
 use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 
 /// One request, and where its result goes
+///
+/// Each is made from the unit it's for, its response timeout, its validated input and the sink that
+/// completes it. Whoever makes one validates first, so an input that's refused reaches no sink.
+///
+/// The response timeout starts once the request was sent. A zero one, whose deadline would already
+/// be due then, is replaced by one millisecond.
 pub(crate) struct Request<S: Completions> {
-    pub(crate) id: UnitId,
-    /// Never zero: set only by [`Request::new`]
+    pub(super) id: UnitId,
+    /// never zero
     timeout: Duration,
     pub(crate) details: RequestDetails<S>,
 }
@@ -43,11 +49,9 @@ pub(crate) enum RequestDetails<S: Completions> {
 }
 
 impl<S: Completions> Request<S> {
-    /// The response timeout that replaces a zero one, whose deadline would already be due when
-    /// the request is sent
+    /// The response timeout that replaces a zero one
     const ZERO_TIMEOUT_REPLACEMENT: Duration = Duration::from_millis(1);
 
-    /// A request with `timeout`, or [`Self::ZERO_TIMEOUT_REPLACEMENT`] if `timeout` is zero
     pub(crate) fn new(id: UnitId, timeout: Duration, details: RequestDetails<S>) -> Self {
         let timeout = if timeout.is_zero() {
             Self::ZERO_TIMEOUT_REPLACEMENT
@@ -61,8 +65,97 @@ impl<S: Completions> Request<S> {
         }
     }
 
+    /// A read of coils
+    pub(crate) fn read_coils(
+        unit: UnitId,
+        timeout: Duration,
+        range: ReadBitsRange,
+        sink: S::Bits,
+    ) -> Self {
+        let details = RequestDetails::ReadCoils(ReadRequest::new(range, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A read of discrete inputs
+    pub(crate) fn read_discrete_inputs(
+        unit: UnitId,
+        timeout: Duration,
+        range: ReadBitsRange,
+        sink: S::Bits,
+    ) -> Self {
+        let details = RequestDetails::ReadDiscreteInputs(ReadRequest::new(range, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A read of holding registers
+    pub(crate) fn read_holding_registers(
+        unit: UnitId,
+        timeout: Duration,
+        range: ReadRegistersRange,
+        sink: S::Registers,
+    ) -> Self {
+        let details = RequestDetails::ReadHoldingRegisters(ReadRequest::new(range, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A read of input registers
+    pub(crate) fn read_input_registers(
+        unit: UnitId,
+        timeout: Duration,
+        range: ReadRegistersRange,
+        sink: S::Registers,
+    ) -> Self {
+        let details = RequestDetails::ReadInputRegisters(ReadRequest::new(range, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A write of one coil
+    pub(crate) fn write_single_coil(
+        unit: UnitId,
+        timeout: Duration,
+        coil: Indexed<bool>,
+        sink: S::Sink<Indexed<bool>>,
+    ) -> Self {
+        let details = RequestDetails::WriteSingleCoil(SingleWrite::new(coil, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A write of one register
+    pub(crate) fn write_single_register(
+        unit: UnitId,
+        timeout: Duration,
+        register: Indexed<u16>,
+        sink: S::Sink<Indexed<u16>>,
+    ) -> Self {
+        let details = RequestDetails::WriteSingleRegister(SingleWrite::new(register, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A write of consecutive coils
+    pub(crate) fn write_multiple_coils(
+        unit: UnitId,
+        timeout: Duration,
+        write: LimitedWrite<bool>,
+        sink: S::Sink<AddressRange>,
+    ) -> Self {
+        let details = RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(write, sink));
+        Self::new(unit, timeout, details)
+    }
+
+    /// A write of consecutive registers
+    pub(crate) fn write_multiple_registers(
+        unit: UnitId,
+        timeout: Duration,
+        write: LimitedWrite<u16>,
+        sink: S::Sink<AddressRange>,
+    ) -> Self {
+        let details =
+            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(write, sink));
+        Self::new(unit, timeout, details)
+    }
+
     /// The response timeout, which starts once the request was sent
-    pub(crate) fn timeout(&self) -> Duration {
+    pub(super) fn timeout(&self) -> Duration {
         self.timeout
     }
 
@@ -88,7 +181,7 @@ impl<S: Completions> Request<S> {
     ///
     /// Nothing answers a `broadcast`, so a write sent as one succeeds instead, with what a response
     /// would have given. A read has no result without a response.
-    pub(crate) fn expire(self, broadcast: bool) -> Result<(), RequestError> {
+    pub(super) fn expire(self, broadcast: bool) -> Result<(), RequestError> {
         match self.details {
             RequestDetails::WriteSingleCoil(x) if broadcast => x.complete_unanswered(),
             RequestDetails::WriteSingleRegister(x) if broadcast => x.complete_unanswered(),
@@ -164,47 +257,6 @@ impl<S: Completions> Request<S> {
             )
             .into()
         }
-    }
-}
-
-/// Each request, made from its validated parameters and the sink that completes it
-impl<S: Completions> RequestDetails<S> {
-    pub(crate) fn read_coils(range: ReadBitsRange, sink: S::Bits) -> Self {
-        Self::ReadCoils(ReadRequest::new(range, sink))
-    }
-
-    pub(crate) fn read_discrete_inputs(range: ReadBitsRange, sink: S::Bits) -> Self {
-        Self::ReadDiscreteInputs(ReadRequest::new(range, sink))
-    }
-
-    pub(crate) fn read_holding_registers(range: ReadRegistersRange, sink: S::Registers) -> Self {
-        Self::ReadHoldingRegisters(ReadRequest::new(range, sink))
-    }
-
-    pub(crate) fn read_input_registers(range: ReadRegistersRange, sink: S::Registers) -> Self {
-        Self::ReadInputRegisters(ReadRequest::new(range, sink))
-    }
-
-    pub(crate) fn write_single_coil(value: Indexed<bool>, sink: S::Sink<Indexed<bool>>) -> Self {
-        Self::WriteSingleCoil(SingleWrite::new(value, sink))
-    }
-
-    pub(crate) fn write_single_register(value: Indexed<u16>, sink: S::Sink<Indexed<u16>>) -> Self {
-        Self::WriteSingleRegister(SingleWrite::new(value, sink))
-    }
-
-    pub(crate) fn write_multiple_coils(
-        write: LimitedWrite<bool>,
-        sink: S::Sink<AddressRange>,
-    ) -> Self {
-        Self::WriteMultipleCoils(MultipleWriteRequest::new(write, sink))
-    }
-
-    pub(crate) fn write_multiple_registers(
-        write: LimitedWrite<u16>,
-        sink: S::Sink<AddressRange>,
-    ) -> Self {
-        Self::WriteMultipleRegisters(MultipleWriteRequest::new(write, sink))
     }
 }
 

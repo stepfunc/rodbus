@@ -4,8 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::channel::wrap;
-use crate::client::message::{Command, Promise, RequestDetails};
+use std::time::Duration;
+
+use tokio::sync::mpsc::error::TrySendError;
+
+use crate::client::message::{Command, Promise, Request};
 use crate::client::queue::Sender;
 use crate::client::requests::read_bits;
 use crate::client::requests::read_registers;
@@ -13,8 +16,8 @@ use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
 use crate::{
     AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
+    UnitId,
 };
-use tokio::sync::mpsc::error::TrySendError;
 
 /// Callback-based, non-async session used only in combination with the FFI library.
 ///
@@ -76,9 +79,8 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_bits(), |range| {
-            RequestDetails::read_coils(range, read_bits::Promise::new(callback))
-        })
+        let promise = || read_bits::Promise::new(callback);
+        self.queue(param, range.of_read_bits(), promise, Request::read_coils)
     }
 
     /// Read discrete inputs from the server
@@ -94,9 +96,13 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_bits(), |range| {
-            RequestDetails::read_discrete_inputs(range, read_bits::Promise::new(callback))
-        })
+        let promise = || read_bits::Promise::new(callback);
+        self.queue(
+            param,
+            range.of_read_bits(),
+            promise,
+            Request::read_discrete_inputs,
+        )
     }
 
     /// Read holding registers from the server
@@ -112,9 +118,13 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_registers(), |range| {
-            RequestDetails::read_holding_registers(range, read_registers::Promise::new(callback))
-        })
+        let promise = || read_registers::Promise::new(callback);
+        self.queue(
+            param,
+            range.of_read_registers(),
+            promise,
+            Request::read_holding_registers,
+        )
     }
 
     /// Read input registers from the server
@@ -130,9 +140,13 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, range.of_read_registers(), |range| {
-            RequestDetails::read_input_registers(range, read_registers::Promise::new(callback))
-        })
+        let promise = || read_registers::Promise::new(callback);
+        self.queue(
+            param,
+            range.of_read_registers(),
+            promise,
+            Request::read_input_registers,
+        )
     }
 
     /// Write a single coil to the server
@@ -145,10 +159,8 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(|| {
-            let details = RequestDetails::write_single_coil(value, Promise::new(callback));
-            wrap(param, details)
-        })
+        let promise = || Promise::new(callback);
+        self.queue(param, Ok(value), promise, Request::write_single_coil)
     }
 
     /// Write a single register to the server
@@ -161,10 +173,8 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(|| {
-            let details = RequestDetails::write_single_register(value, Promise::new(callback));
-            wrap(param, details)
-        })
+        let promise = || Promise::new(callback);
+        self.queue(param, Ok(value), promise, Request::write_single_register)
     }
 
     /// Write multiple contiguous registers to the server
@@ -177,9 +187,13 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, LimitedWrite::registers(value), |write| {
-            RequestDetails::write_multiple_registers(write, Promise::new(callback))
-        })
+        let promise = || Promise::new(callback);
+        self.queue(
+            param,
+            LimitedWrite::registers(value),
+            promise,
+            Request::write_multiple_registers,
+        )
     }
 
     /// Write multiple contiguous coils to the server
@@ -192,20 +206,33 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        self.queue(param, LimitedWrite::coils(value), |write| {
-            RequestDetails::write_multiple_coils(write, Promise::new(callback))
-        })
+        let promise = || Promise::new(callback);
+        self.queue(
+            param,
+            LimitedWrite::coils(value),
+            promise,
+            Request::write_multiple_coils,
+        )
     }
 
-    /// Queue a read or a write of multiple values once its range is valid, as [`Self::send`] does
-    fn queue<R>(
+    /// Queue the request `make` makes from `param`, its validated `input` and a promise, as
+    /// [`Self::send`] does. `promise` makes the promise only once there is room for the request
+    fn queue<I, P, B, F>(
         &mut self,
         param: RequestParam,
-        range: Result<R, InvalidRange>,
-        request: impl FnOnce(R) -> RequestDetails,
-    ) -> Result<(), FfiChannelError> {
-        let range = range?;
-        self.send(|| wrap(param, request(range)))
+        input: Result<I, InvalidRange>,
+        promise: B,
+        make: F,
+    ) -> Result<(), FfiChannelError>
+    where
+        B: FnOnce() -> P,
+        F: FnOnce(UnitId, Duration, I, P) -> Request,
+    {
+        let input = input?;
+        self.send(|| {
+            let request = make(param.id, param.response_timeout, input, promise());
+            Command::Request(request)
+        })
     }
 
     /// Queue the command `build` makes. A callback only becomes a promise, which completes it
@@ -226,17 +253,14 @@ impl From<InvalidRange> for FfiChannelError {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::client::message::Request;
     use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;
-    use crate::{Shutdown, UnitId};
+    use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare
     #[derive(Debug, PartialEq)]
@@ -493,7 +517,7 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         for (call, expected) in cases {
             assert_eq!(outcome(call(&mut channel)), Ok(()), "{expected:02X?}");
-            assert_eq!(pdu(&next_request(&mut rx)), expected);
+            assert_eq!(pdu(next_request(&mut rx)), expected);
         }
     }
 
@@ -592,17 +616,9 @@ mod tests {
             )),
             Ok(())
         );
-        let request = next_request(&mut rx);
-        assert_eq!(
-            request.handle_response(&[0x0F, 0x00, 0x00, 0x07, 0xB0], AppDecodeLevel::Nothing),
-            Ok(())
-        );
+        test_support::answer(next_request(&mut rx), &[0x0F, 0x00, 0x00, 0x07, 0xB0]);
         assert_eq!(coils.take(), [Ok(AddressRange::try_from(0, 1968).unwrap())]);
-        let request = next_request(&mut rx);
-        assert_eq!(
-            request.handle_response(&[0x10, 0x00, 0x00, 0x00, 0x7B], AppDecodeLevel::Nothing),
-            Ok(())
-        );
+        test_support::answer(next_request(&mut rx), &[0x10, 0x00, 0x00, 0x00, 0x7B]);
         assert_eq!(
             registers.take(),
             [Ok(AddressRange::try_from(0, 123).unwrap())]

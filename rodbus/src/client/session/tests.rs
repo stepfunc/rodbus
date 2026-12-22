@@ -399,7 +399,7 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 #[cfg(feature = "serial")]
 mod rtu {
     use super::*;
-    use crate::client::message::{Promise, RequestDetails};
+    use crate::client::message::Promise;
     use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
     use crate::client::test_support::Completions as Results;
     use crate::common::core_harness::plus;
@@ -417,8 +417,8 @@ mod rtu {
     /// A write of 0x1234 to the holding register at 0x10 of `unit`, whose result goes to `writes`
     fn write_register(writes: &Results<Indexed<u16>>, unit: u8) -> Request {
         let promise = Promise::new(writes.callback());
-        let details = RequestDetails::write_single_register(Indexed::new(0x10, 0x1234), promise);
-        Request::new(UnitId::new(unit), TIMEOUT, details)
+        let register = Indexed::new(0x10, 0x1234);
+        Request::write_single_register(UnitId::new(unit), TIMEOUT, register, promise)
     }
 
     /// A session on a port that opened at the epoch
@@ -604,18 +604,18 @@ mod rtu {
         assert_eq!(poll(&mut client, at(1100)), waits_until(times_out));
     }
 
-    /// Broadcast the write `details` makes, which is sent as `pdu`, and check that it completes with
+    /// Broadcast the write `make` makes, which is sent as `pdu`, and check that it completes with
     /// `wrote` once its timeout passed since the end of its transmission, and that the next request
     /// is written then
-    fn assert_broadcast_completes<T, F>(details: F, pdu: &[u8], wrote: T)
+    fn assert_broadcast_completes<T, F>(make: F, pdu: &[u8], wrote: T)
     where
         T: std::fmt::Debug + PartialEq + Send + 'static,
-        F: FnOnce(Promise<T>) -> RequestDetails,
+        F: FnOnce(UnitId, Duration, Promise<T>) -> Request,
     {
         let writes = Results::new();
         let mut harness = Harness::new(rtu_client());
-        let details = details(Promise::new(writes.callback()));
-        harness.send(Request::new(UnitId::broadcast(), TIMEOUT, details));
+        let promise = Promise::new(writes.callback());
+        harness.send(make(UnitId::broadcast(), TIMEOUT, promise));
         harness.send(read(&Reads::new(), 1));
         harness.advance(T3_5);
         let broadcast = rtu(0, pdu);
@@ -640,27 +640,31 @@ mod rtu {
     fn a_broadcast_write_completes_with_what_it_wrote_once_its_timeout_passed() {
         let coil = Indexed::new(0x10, true);
         assert_broadcast_completes(
-            |promise| RequestDetails::write_single_coil(coil, promise),
+            |unit, timeout, promise| Request::write_single_coil(unit, timeout, coil, promise),
             &[0x05, 0x00, 0x10, 0xFF, 0x00],
             coil,
         );
         let register = Indexed::new(0x10, 0x1234);
         assert_broadcast_completes(
-            |promise| RequestDetails::write_single_register(register, promise),
+            |unit, timeout, promise| {
+                Request::write_single_register(unit, timeout, register, promise)
+            },
             &[0x06, 0x00, 0x10, 0x12, 0x34],
             register,
         );
         let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
         let coils = LimitedWrite::coils(coils).unwrap();
         assert_broadcast_completes(
-            |promise| RequestDetails::write_multiple_coils(coils, promise),
+            |unit, timeout, promise| Request::write_multiple_coils(unit, timeout, coils, promise),
             &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01],
             AddressRange::try_from(0x10, 2).unwrap(),
         );
         let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
         let registers = LimitedWrite::registers(registers).unwrap();
         assert_broadcast_completes(
-            |promise| RequestDetails::write_multiple_registers(registers, promise),
+            |unit, timeout, promise| {
+                Request::write_multiple_registers(unit, timeout, registers, promise)
+            },
             &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34],
             AddressRange::try_from(0x10, 1).unwrap(),
         );

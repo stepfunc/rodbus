@@ -393,10 +393,9 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::channel::wrap;
-    use crate::client::message::{Promise, RequestDetails};
+    use crate::client::message::{Command, Promise, Request};
     use crate::client::test_support::{read_coils, stop, Completions, NO_CONNECTION, TIMED_OUT};
-    use crate::client::{RequestParam, TcpClient};
+    use crate::client::TcpClient;
     use crate::common::test_support::assert_default_retry;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
@@ -1167,10 +1166,14 @@ mod tests {
                     .await;
                 let handle = client.channel.clone();
                 let promise = Promise::new(move |_| stop(&handle, reason));
-                let details =
-                    RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
-                let param = RequestParam::new(UnitId::new(1), NEVER);
-                client.channel.tx.send(wrap(param, details)).await.unwrap();
+                let coil = crate::Indexed::new(7, true);
+                let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+                client
+                    .channel
+                    .tx
+                    .send(Command::Request(request))
+                    .await
+                    .unwrap();
                 peer.read_exact(&mut [0u8; 12]).await.unwrap();
 
                 drop(peer);
@@ -1258,9 +1261,9 @@ mod tests {
             assert!(peer.read(&mut buffer).await.unwrap() > 0);
             let completions = Completions::new();
             let promise = Promise::new(completions.callback());
-            let details = RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
-            let param = RequestParam::new(UnitId::new(1), NEVER);
-            channel.tx.send(wrap(param, details)).await.unwrap();
+            let coil = crate::Indexed::new(7, true);
+            let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+            channel.tx.send(Command::Request(request)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();

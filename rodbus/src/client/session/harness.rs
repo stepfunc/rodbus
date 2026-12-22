@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::client::message::{Promises, Request, RequestDetails};
+use crate::client::message::{Promises, Request};
 use crate::client::requests::read_registers;
 use crate::client::session::{Action, Client};
 use crate::client::test_support::Completions;
@@ -40,10 +40,11 @@ pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
 pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request {
     let range = AddressRange::try_from(0x10, 1).unwrap();
     let promise = read_registers::Promise::new(reads.registers());
-    Request::new(
+    Request::read_holding_registers(
         UnitId::new(unit),
         timeout,
-        RequestDetails::read_holding_registers(range.of_read_registers().unwrap(), promise),
+        range.of_read_registers().unwrap(),
+        promise,
     )
 }
 
