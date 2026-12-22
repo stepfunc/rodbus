@@ -135,6 +135,15 @@ impl Connections {
         }
     }
 
+    /// End every handshake still running, and wait until its connection is closed
+    async fn end(self) {
+        match self {
+            Self::Plain => {}
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(handshakes) => handshakes.end().await,
+        }
+    }
+
     /// The session to start for the connection from `addr` now, if any: plain TCP starts it, and
     /// TLS starts its handshake instead, or refuses it if too many are running
     fn accept<S: Socket>(&mut self, socket: S, addr: SocketAddr) -> Option<Admission> {
@@ -170,7 +179,8 @@ where
             mut sessions,
             ..
         } = *self;
-        drop((acceptor, connections));
+        drop(acceptor);
+        connections.end().await;
         // the stop has reached every session, evicted ones included
         sessions.tasks.shutdown().await;
     }
@@ -845,15 +855,15 @@ mod tests {
         assert_eq!(stopped, (1, Vec::new()));
     }
 
-    // catches a server that ends while a session is still in a handler, and one that keeps its
-    // listener open until the handler returns
+    // catches a server that ends while a session is still in a handler, even one it evicted, and
+    // a server that keeps its listener open until the handler returns
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stopped_server_closes_its_listener_and_ends_once_a_running_handler_returns() {
         watchdog(async {
             let (handler, mut hold) = HeldReads::new();
             let (listener, mut peers) = FaultyListener::new(&[]);
             let (handle, task) = spawn_server_for(
-                in_memory(),
+                in_memory().max_sessions(ONE),
                 listener,
                 ServerHandlerMap::single(UnitId::new(1), handler.wrap()),
             );
@@ -861,6 +871,9 @@ mod tests {
             peers.accepts(addr).await;
             peer.write_all(&read_one_coil(1)).await.unwrap();
             hold.started.recv().await.unwrap();
+            // evicts the session in the handler, and ends at once itself
+            let (_newer, addr) = peers.connect();
+            peers.accepts(addr).await;
 
             handle.shutdown();
             // the listener's end of the channel closes with it

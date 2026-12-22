@@ -85,7 +85,9 @@ impl<T: RequestHandler> ServerTask<T> {
     /// [`ServerHandle::shutdown`] is called.
     ///
     /// It completes once every session has ended, so no handler is running or called after it. A
-    /// handler that is running when the server is stopped delays it until that handler returns.
+    /// handler that is running when the server is stopped delays it until that handler returns, and
+    /// so does a session waiting to lock its handler, so don't hold a handler's lock while waiting
+    /// for the task.
     pub fn run(self) -> impl Future<Output = ()> + Send {
         self.inner.run().instrument(self.span)
     }
