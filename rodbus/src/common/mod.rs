@@ -12,6 +12,8 @@ pub(crate) mod buffer;
 pub(crate) mod cancellation;
 pub(crate) mod deadline;
 pub(crate) mod frame;
+pub(crate) mod io;
+pub(crate) mod line;
 mod parse;
 pub(crate) mod phys;
 mod serialize;

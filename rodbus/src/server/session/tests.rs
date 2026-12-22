@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::*;
 use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Action, Read, Wait};
+use crate::common::token::{Read, Wait};
 use crate::error::FrameParseError;
 use crate::exception::ExceptionCode;
 use crate::server::{Authorization, RequestHandler};
@@ -71,8 +71,8 @@ enum Polled {
     Close(FrameParseError),
 }
 
-impl From<Action<'_, Server>> for Polled {
-    fn from(action: Action<'_, Server>) -> Self {
+impl From<Action<'_>> for Polled {
+    fn from(action: Action<'_>) -> Self {
         match action {
             Action::Transmit { tx } => Polled::Transmit(tx.chunk().to_vec()),
             Action::Input { .. } => Polled::Input,

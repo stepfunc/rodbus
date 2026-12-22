@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use crate::common::test_support::{arm, copy_into, Finished};
 use crate::common::time::MonotonicTime;
-use crate::common::token::{Action, Read, Wait};
-use crate::server::session::{Server, Units};
+use crate::common::token::{Read, Wait};
+use crate::server::session::{Action, Server, Units};
 
 /// How many polls one instant may take before the harness fails the test as a core that makes no
 /// progress: every poll that reads, handles a request or writes a reply counts, and so does one
