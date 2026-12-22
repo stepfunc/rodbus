@@ -156,10 +156,10 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus-core --features std
-      - name: Check that the no_std crate doesn't depend on Tokio, even to test
+      - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
-          tree=$(cargo tree -p rodbus-core --all-features --target all -e normal,dev --prefix none)
+          tree=$(cargo tree -p rodbus-core --all-features --target all --prefix none)
           if grep -E '^tokio' <<< "$tree"; then
             echo "rodbus-core depends on Tokio" >&2
             exit 1
