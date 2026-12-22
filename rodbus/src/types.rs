@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::vec::Vec;
-
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, InvalidRange};
 
@@ -269,25 +267,6 @@ impl<'a> RegisterIterator<'a> {
             addresses: range.iter(),
         })
     }
-
-    /// Collect into a Vec using `as_chunks` to avoid per-element bounds checking
-    pub(crate) fn collect_vec(self) -> Vec<Indexed<u16>> {
-        let (chunks, _) = self.bytes.as_chunks::<2>();
-        let mut result = Vec::with_capacity(chunks.len());
-        if let Some((before_last, last)) = self.addresses.remaining() {
-            // both sides know their length, so these values are written without per-element checks
-            result.extend(
-                before_last
-                    .zip(chunks)
-                    .map(|(address, &chunk)| Indexed::new(address, u16::from_be_bytes(chunk))),
-            );
-            // the chunk after those just taken, unless they ran out first
-            if let Some(&chunk) = chunks.get(result.len()) {
-                result.push(Indexed::new(last, u16::from_be_bytes(chunk)));
-            }
-        }
-        result
-    }
 }
 
 impl<'a> RegisterIteratorDisplay<'a> {
@@ -467,12 +446,6 @@ impl AddressIterator {
                 last: start.saturating_add(after_start),
             }),
         }
-    }
-
-    /// The addresses not yielded yet, if there are any: those before the last, and the last
-    fn remaining(self) -> Option<(core::ops::Range<u16>, u16)> {
-        self.remaining
-            .map(|Addresses { next, last }| (next..last, last))
     }
 }
 
@@ -886,8 +859,7 @@ mod tests {
         });
     }
 
-    /// The registers of `range` parsed from exactly the `bytes` they need are `expected`, both
-    /// iterated and collected into a `Vec`
+    /// The registers of `range` parsed from exactly the `bytes` they need are `expected`
     fn check_registers(range: AddressRange, bytes: &[u8], expected: &[Indexed<u16>]) {
         check_register_values(range, bytes, expected);
         check_length_errors(bytes, |cursor| {
@@ -895,19 +867,11 @@ mod tests {
         });
     }
 
-    /// The registers of `range` parsed from `bytes` are `expected` when iterated, and collected
-    /// into a `Vec` after any number of them were taken, the rest
+    /// The registers of `range` parsed from `bytes` are `expected`
     fn check_register_values(range: AddressRange, bytes: &[u8], expected: &[Indexed<u16>]) {
         let mut cursor = ReadCursor::new(bytes);
         let registers = RegisterIterator::parse_all(range, &mut cursor).unwrap();
         check_iteration(registers, expected);
-        for taken in 0..=expected.len() {
-            let mut rest = registers;
-            for value in &expected[..taken] {
-                assert_eq!(rest.next(), Some(*value));
-            }
-            assert_eq!(rest.collect_vec(), &expected[taken..]);
-        }
     }
 
     #[test]

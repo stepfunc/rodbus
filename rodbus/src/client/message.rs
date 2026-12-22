@@ -118,32 +118,20 @@ where
     }
 }
 
-/// The type of the values a [`ReadPromise`] delivers: how a callback borrows them, and how the Rust
-/// API's oneshot owns them
+/// The type of the values a [`ReadPromise`] delivers
 pub(crate) trait ReadValues: Sized {
     /// The values, borrowed from the frame that holds them
-    type Iter<'a>;
-
-    /// The values for the oneshot
-    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self>>;
+    type Iter<'a>: Iterator<Item = Indexed<Self>>;
 }
 
 /// A coil or a discrete input
 impl ReadValues for bool {
     type Iter<'a> = BitIterator<'a>;
-
-    fn collect(iter: BitIterator) -> Vec<Indexed<bool>> {
-        iter.collect()
-    }
 }
 
 /// A holding or an input register
 impl ReadValues for u16 {
     type Iter<'a> = RegisterIterator<'a>;
-
-    fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
-        iter.collect_vec()
-    }
 }
 
 /// The promise of a read of coils or discrete inputs
@@ -202,7 +190,7 @@ impl<V: ReadValues> ReadPromise<V> {
         if let Some(inner) = self.inner.take() {
             match inner {
                 ReadPromiseInner::Oneshot(tx) => {
-                    tx.send(result.map(V::collect)).ok();
+                    tx.send(result.map(Iterator::collect)).ok();
                 }
                 ReadPromiseInner::Boxed(callback) => callback(result),
             }
