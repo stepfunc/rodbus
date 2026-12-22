@@ -4,16 +4,30 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Links the frame readers, the request parsers, the response parsers, the server's answer to a
-//! request, the formatting of requests and the framing of what is sent into the test binary with
-//! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
-//! is checked for every input. The link fails if the optimizer can't remove every path to a panic
-//! from one of them.
+//! Links the functions marked `no_panic`, here and in the crate, into the test binary with input the
+//! compiler can't know, so that each is checked for every input. The link fails if the optimizer
+//! can't remove every path to a panic from one of them.
 //!
-//! Generic code is checked for each type the crate uses it with. Where the crate calls code it
-//! doesn't own, the harness passes a stand-in: `InputHandler`, a `RequestHandler` that reads the
-//! input. Formatting through `tracing` can't be checked, so the check links the crate without a
-//! logging feature, and every log statement compiles to nothing.
+//! A clean link proves that none of these can panic:
+//!
+//! - a server session over TCP, or over RTU at any baud rate: making one, then any step of its I/O
+//!   loop from any state and at any time. A step is a poll and what it asks for: writing a reply,
+//!   reading, or handling a request, from its parsing and authorization to the formatted reply,
+//!   broadcasts included
+//! - the frame readers, the request and response parsers, the answer to a request, the formatting
+//!   of requests and replies, also into a buffer that is too small, and the RTU silence, each on its
+//!   own
+//!
+//! These are outside the check:
+//!
+//! - the application's handlers and authorizer and whatever locks a handler, which `InputHandler`
+//!   and `InputUnit` stand in for
+//! - logging, since formatting through `tracing` can't be checked: the check links the crate
+//!   without a logging feature, so every log statement compiles to nothing
+//! - a client's session, apart from the parsing and formatting above
+//! - everything in `rodbus`: its I/O loops, connections, TLS and serial ports
+//!
+//! Generic code is checked for each type the crate uses it with.
 //!
 //! Built by the `no-panic` CI job with `--cfg rodbus_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The job links
@@ -39,6 +53,7 @@ use crate::app::types::{
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::client::{self, Recorded, RequestDetails, Results};
 use crate::decode::DecodeLevel;
+use crate::driver::{MonotonicTime, Read, Wait};
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::mbap::MbapParser;
@@ -48,7 +63,10 @@ use crate::frame::{
 };
 use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
-use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
+use crate::server::{
+    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
+    WriteRegisters,
+};
 
 fn input() -> Vec<u8> {
     match std::env::var_os("RODBUS_NO_PANIC_INPUT") {
@@ -466,5 +484,134 @@ fn rtu_timing_with_unknown_input() {
     let data = core::hint::black_box(input());
     if let [b0, b1, b2, b3, ..] = data.as_slice() {
         core::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
+    }
+}
+
+/// the one unit a session serves, whose authorizer allows or denies its requests as the input says
+struct InputUnit {
+    id: UnitId,
+    handler: InputHandler,
+    authorization: Authorization,
+}
+
+impl Units for InputUnit {
+    type Handler = InputHandler;
+
+    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = InputHandler> + '_> {
+        (id == self.id).then_some(self)
+    }
+
+    fn with_each<F: FnMut(&mut InputHandler)>(&mut self, mut f: F) {
+        f(&mut self.handler)
+    }
+}
+
+impl Unit for &mut InputUnit {
+    type Handler = InputHandler;
+
+    fn authorize(&self, request: RequestKind) -> Authorization {
+        core::hint::black_box(request);
+        self.authorization
+    }
+
+    fn with_handler<R, F: FnOnce(&mut InputHandler) -> R>(self, f: F) -> R {
+        f(&mut self.handler)
+    }
+}
+
+/// a read of as much of `chunk` as the session has space for, which completes at `now`
+fn read_chunk(mut read: Read<'_, Server>, chunk: &[u8], now: MonotonicTime) {
+    let mut count: usize = 0;
+    for (to, from) in read.space().iter_mut().zip(chunk) {
+        *to = *from;
+        count = count.saturating_add(1);
+    }
+    read.received(count, now);
+}
+
+/// a session for each transport, which log at `level`
+#[no_panic::no_panic]
+fn servers(baud_rate: u32, level: DecodeLevel) -> [Server; 2] {
+    let mut servers = [Server::tcp(), Server::rtu(baud_rate)];
+    for server in &mut servers {
+        server.set_decode_level(level);
+    }
+    servers
+}
+
+/// one step of a server's I/O loop: a poll at `polled`, then what it asks for, done at `done`
+#[no_panic::no_panic]
+fn session_step(
+    server: &mut Server,
+    units: &mut InputUnit,
+    chunk: &[u8],
+    polled: MonotonicTime,
+    done: MonotonicTime,
+) {
+    match server.poll(polled) {
+        Action::Transmit { tx } => {
+            core::hint::black_box(tx.chunk());
+            tx.written(done);
+        }
+        Action::Input { input } => {
+            core::hint::black_box(input.handle(units).is_ok());
+        }
+        Action::Wait {
+            wait: Wait::Read { read, deadline },
+        } => {
+            core::hint::black_box(deadline);
+            read_chunk(read, chunk, done);
+        }
+        Action::Wait {
+            wait: Wait::Until { deadline },
+        } => {
+            core::hint::black_box(deadline);
+        }
+        Action::Close { fault } => {
+            core::hint::black_box(&fault);
+        }
+    }
+}
+
+/// a session that reads input-sized chunks of the input, at times from the input
+fn session(mut server: Server, mut units: InputUnit, mut data: &[u8]) {
+    use core::hint::black_box;
+
+    while let [polled, done, length, rest @ ..] = data {
+        let (chunk, next) = rest
+            .split_at_checked(usize::from(*length))
+            .unwrap_or((rest, &[]));
+        let time = |ms: u8| MonotonicTime::from_elapsed(Duration::from_millis(u64::from(ms)));
+        // the step is checked for any arguments, not only for the short reads and times made here
+        session_step(
+            black_box(&mut server),
+            black_box(&mut units),
+            black_box(chunk),
+            black_box(time(*polled)),
+            black_box(time(*done)),
+        );
+        data = next;
+    }
+}
+
+#[test]
+fn server_session_with_unknown_input() {
+    let data = core::hint::black_box(input());
+    let [b0, b1, b2, b3, unit, allow, values @ ..] = data.as_slice() else {
+        return;
+    };
+    let baud_rate = u32::from_be_bytes([*b0, *b1, *b2, *b3]);
+    for server in servers(baud_rate, decode_level()) {
+        let units = InputUnit {
+            id: UnitId::new(*unit),
+            handler: InputHandler {
+                values: values.to_vec(),
+            },
+            authorization: match allow {
+                0 => Authorization::Deny,
+                _ => Authorization::Allow,
+            },
+        };
+        session(server, units, values);
     }
 }
