@@ -40,8 +40,8 @@ use crate::retry::{default_retry_strategy, RetryStrategy};
 ///
 /// [`Channel::enable`] returns at once, not once the port is open, and a request made before the
 /// port is open can fail with
-/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the port is
-/// open, set a [`listener`](Self::listener) and wait for [`PortState::Open`].
+/// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). To know when the port
+/// is open, set a [`listener`](Self::listener) and wait for [`PortState::Open`].
 pub struct RtuClient {
     path: String,
     settings: SerialSettings,
@@ -110,8 +110,8 @@ impl RtuClient {
     /// The channel is created disabled, and the task opens the port once it runs and
     /// [`Channel::enable`] was called. That call doesn't wait for the port: a request made before
     /// the [`listener`](Self::listener) is told [`PortState::Open`] can fail with
-    /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
-    /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
+    /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
+    /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path);
         self.with_span(span)
@@ -271,9 +271,11 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::connection::run_connection;
+    use crate::client::test_support::NO_CONNECTION;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
-    use crate::{AddressRange, Indexed, RequestError, UnitId};
+    use crate::error::Shutdown;
+    use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
     use crate::serial::test_util::{
@@ -381,7 +383,7 @@ mod tests {
             // bounded by the retry delay, so a request left queued fails here rather than hanging
             let result = tokio::time::timeout(DELAY, request).await;
 
-            assert_eq!(result, Ok(Err(RequestError::NoConnection)));
+            assert_eq!(result, Ok(Err(NO_CONNECTION)));
             assert_eq!(waiting_since.elapsed(), Duration::ZERO);
         })
         .await;
@@ -553,7 +555,7 @@ mod tests {
             assert_eq!(states.recv().await, Some(PortState::Shutdown));
             // requests fail before the terminal notification is allowed to complete
             for request in queued {
-                assert_eq!(request.await, Err(RequestError::Shutdown));
+                assert_eq!(request.await, Err(Shutdown.into()));
             }
             assert!(!task.is_finished());
             release_tx.send(()).unwrap();

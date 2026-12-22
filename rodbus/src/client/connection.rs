@@ -95,6 +95,6 @@ async fn open_and_run<C: Connection>(connection: &mut C) -> Result<(), StopReaso
 async fn run_session(client: &mut ClientLoop, mut phys: PhysLayer) -> Result<(), StopReason> {
     match client.run(&mut phys).await {
         SessionEnd::Stopped(reason) => Err(reason),
-        SessionEnd::Failed(_) => client.stop().map_or(Ok(()), Err),
+        SessionEnd::Io(_) | SessionEnd::Fault(_) => client.stop().map_or(Ok(()), Err),
     }
 }

@@ -42,8 +42,8 @@ impl From<WriteError> for FormatError {
 impl From<FormatError> for RequestError {
     fn from(err: FormatError) -> Self {
         match err {
-            FormatError::Exception(ex) => Self::Exception(ex),
-            FormatError::Internal(err) => Self::Internal(err),
+            FormatError::Exception(ex) => ex.into(),
+            FormatError::Internal(err) => RequestErrorDetail::Internal(err).into(),
         }
     }
 }
@@ -80,7 +80,7 @@ impl std::fmt::Display for LoggableDisplay<'_, '_> {
 }
 
 pub(crate) trait Parse: Sized {
-    fn parse(cursor: &mut ReadCursor) -> Result<Self, RequestError>;
+    fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError>;
 }
 
 impl Loggable for ExceptionCode {

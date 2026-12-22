@@ -99,11 +99,11 @@ pub struct RequestParam {
     ///
     /// It starts once the request was sent, which on a serial port is after the delay between
     /// frames and the time the request takes on the line, estimated from the baud rate. A response
-    /// that doesn't arrive in time is [`RequestError::ResponseTimeout`].
+    /// that doesn't arrive in time is [`RequestErrorKind::ResponseTimeout`].
     ///
     /// Sending has a limit of its own: a request that can't be written within 30 seconds fails with
-    /// [`RequestError::Io`] of kind [`std::io::ErrorKind::TimedOut`], and the connection (or serial
-    /// port) is closed and reopened, whatever the channel's limit on consecutive response timeouts.
+    /// [`RequestErrorKind::Io`], and the connection (or serial port) is closed and reopened,
+    /// whatever the channel's limit on consecutive response timeouts.
     ///
     /// A zero timeout is replaced by one millisecond; any other duration is used as given.
     pub response_timeout: Duration,
@@ -123,9 +123,9 @@ impl Channel {
     /// Enable communications
     ///
     /// A channel is created disabled: it doesn't connect (or open its serial port) until this is
-    /// called, and until then its requests fail with [`RequestError::NoConnection`]. One that is
-    /// still queued at this call can be sent instead. This returns at once, without waiting for the
-    /// connection. It has no effect on a channel that is enabled already or shut down.
+    /// called, and until then its requests fail with [`RequestErrorKind::NoConnection`]. One that
+    /// is still queued at this call can be sent instead. This returns at once, without waiting for
+    /// the connection. It has no effect on a channel that is enabled already or shut down.
     pub fn enable(&self) {
         self.tx.control().enable();
     }
@@ -133,10 +133,10 @@ impl Channel {
     /// Disable communications
     ///
     /// This returns at once. The task then closes its connection (or serial port), or abandons its
-    /// attempt to open one, without finishing what it was doing. Requests that are queued or waiting
-    /// for a response fail with [`RequestError::NoConnection`], and the server may still execute one
-    /// that was sent. To let them finish, await them before you call this. It has no effect on a
-    /// channel that is disabled already or shut down.
+    /// attempt to open one, without finishing what it was doing. Requests that are queued or
+    /// waiting for a response fail with [`RequestErrorKind::NoConnection`], and the server may
+    /// still execute one that was sent. To let them finish, await them before you call this. It has
+    /// no effect on a channel that is disabled already or shut down.
     ///
     /// Don't enable the channel again right after this. A request that was still queued can then be
     /// sent on the next connection, and on a serial port a late response to a request that was cut
@@ -148,8 +148,8 @@ impl Channel {
     /// Begin shutting down the channel task, even if one or more [`Channel`] handles are still alive
     ///
     /// This returns at once. Requests that are queued or waiting for a response fail with
-    /// [`RequestError::Shutdown`], as does every later one. A write that was already transmitted may
-    /// still be applied by the server, so its outcome is indeterminate.
+    /// [`RequestErrorKind::Shutdown`], as does every later one. A write that was already
+    /// transmitted may still be applied by the server, so its outcome is indeterminate.
     ///
     /// The task reports the terminal state to its listener before completing. It awaits every
     /// update it makes, so a [`Listener`](crate::client::Listener) that never completes one keeps
@@ -290,8 +290,7 @@ impl Channel {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.tx
             .send(wrap(param, details(input, P::from(tx))))
-            .await
-            .map_err(|Shutdown| RequestError::Shutdown)?;
+            .await?;
         self.tx.reply(rx).await
     }
 }
@@ -434,7 +433,7 @@ mod tests {
             drop(rx);
             assert_eq!(
                 channel.read_coils(param(), range(0, 1)).await,
-                Err(RequestError::Shutdown)
+                Err(Shutdown.into())
             );
         })
         .await;
@@ -448,25 +447,23 @@ mod tests {
                 channel.read_coils(param(), range(0, 1)),
                 drop_next_request(&mut rx)
             );
-            assert_eq!(result, Err(RequestError::Shutdown));
+            assert_eq!(result, Err(Shutdown.into()));
             let (result, ()) = tokio::join!(
                 channel.read_holding_registers(param(), range(0, 1)),
                 drop_next_request(&mut rx)
             );
-            assert_eq!(result, Err(RequestError::Shutdown));
+            assert_eq!(result, Err(Shutdown.into()));
             let (result, ()) = tokio::join!(
                 channel.write_single_coil(param(), Indexed::new(0, true)),
                 drop_next_request(&mut rx)
             );
-            assert_eq!(result, Err(RequestError::Shutdown));
+            assert_eq!(result, Err(Shutdown.into()));
         })
         .await;
     }
 
     fn too_many(count: u16, limit: u16) -> RequestError {
-        RequestError::BadRequest(InvalidRequest::BadRange(
-            InvalidRange::CountTooLargeForType(count, limit),
-        ))
+        InvalidRange::CountTooLargeForType(count, limit).into()
     }
 
     // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12

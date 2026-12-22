@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn format_reply_returns_a_body_error_that_isnt_an_exception() {
-        let error = FormatError::Internal(crate::error::InternalError::BadByteCount(256));
+        let error = FormatError::Internal(crate::error::InternalError::BadSeekOperation);
         let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
         assert_eq!(
             format_failing_reply(&mut FrameWriter::new(), header, error),

@@ -10,7 +10,7 @@ use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::AppDecodeLevel;
-use crate::error::{AduParseError, RequestError};
+use crate::error::{AduParseError, RequestError, Shutdown};
 use crate::types::{AddressRange, Indexed};
 
 use scursor::{ReadCursor, WriteCursor};
@@ -65,7 +65,7 @@ pub(crate) struct Promise<K: ReadKind> {
 
 impl<K: ReadKind> Drop for Promise<K> {
     fn drop(&mut self) {
-        self.deliver(Err(RequestError::Shutdown));
+        self.deliver(Err(Shutdown.into()));
     }
 }
 

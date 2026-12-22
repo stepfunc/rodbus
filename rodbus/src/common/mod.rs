@@ -11,6 +11,7 @@ pub(crate) mod bits;
 pub(crate) mod buffer;
 #[cfg(test)]
 pub(crate) mod core_harness;
+pub(crate) mod end;
 pub(crate) mod frame;
 pub(crate) mod io;
 pub(crate) mod line;

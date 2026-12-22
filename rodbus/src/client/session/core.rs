@@ -6,14 +6,15 @@
 
 use std::num::NonZeroUsize;
 
-use crate::client::session::action::{Action, Fault, Step};
+use crate::client::session::action::{Action, Step};
 use crate::client::session::{Completions, Request};
+use crate::common::end::{EndReason, Fault};
 use crate::common::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
 use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Core, Read, Transmit, Wait};
 use crate::decode::DecodeLevel;
-use crate::error::RequestError;
+use crate::error::RequestErrorDetail;
 #[cfg(feature = "serial")]
 use crate::serial::timing::InterFrameGap;
 
@@ -119,7 +120,7 @@ impl<S: Completions> Client<S> {
                 });
             }
             Err(err) => {
-                fail(request, err.into());
+                request.fail_in_session(err.into());
                 self.timeouts.reset();
             }
         }
@@ -157,11 +158,7 @@ impl<S: Completions> Client<S> {
     /// is for, so a whole late one is dropped here, before the next request counts as sent, and what
     /// was read of a partial one once the request was written.
     fn step(&mut self, now: MonotonicTime) -> Result<Step, Fault> {
-        while let Some(frame) = self
-            .reader
-            .next(now, self.decode)
-            .map_err(Fault::BadFrame)?
-        {
+        while let Some(frame) = self.reader.next(now, self.decode)? {
             self.receive(&frame);
         }
         self.expire(now)?;
@@ -221,13 +218,14 @@ impl<S: Completions> Client<S> {
         }
     }
 
-    /// End the session, completing the request that has no answer yet, if there is one, with
-    /// `error`
-    pub(crate) fn end(self, error: RequestError) {
+    /// End the session for `reason`, which the request that has no answer yet, if there is one,
+    /// fails with
+    pub(crate) fn end(self, reason: EndReason) {
+        let error = RequestErrorDetail::from(reason).into();
         let sent = self.sent.map(|sent| sent.request);
         let staged = self.staged.map(|staged| staged.request);
         for request in sent.into_iter().chain(staged) {
-            fail(request, error);
+            request.fail_in_session(error);
         }
     }
 }
@@ -281,12 +279,6 @@ impl<S: Completions> Read<'_, Client<S>> {
     }
 }
 
-/// Fail `request` with `error`
-fn fail<S: Completions>(request: Request<S>, error: RequestError) {
-    tracing::warn!("request error: {error}");
-    request.fail(error);
-}
-
 /// The consecutive response timeouts of a session, against the limit that ends it
 enum TimeoutCounter {
     Unlimited,
@@ -314,7 +306,7 @@ impl TimeoutCounter {
             Self::Limited { current, max } => {
                 *current = current.saturating_add(1);
                 if *current >= max.get() {
-                    Err(Fault::MaxTimeouts(max.get()))
+                    Err(Fault::max_timeouts(max.get()))
                 } else {
                     Ok(())
                 }

@@ -166,7 +166,7 @@ impl std::fmt::Display for UnitId {
 /// [`AduParseError::InsufficientBytesForByteCount`] keeps its meaning: the count and the bytes
 /// actually present disagree.
 fn read_byte_count(cursor: &mut ReadCursor) -> Result<(), AduParseError> {
-    let advertised = usize::from(cursor.read_u8().map_err(AduParseError::too_short)?);
+    let advertised = usize::from(cursor.read_u8()?);
     let remaining = cursor.remaining();
     if advertised != remaining {
         return Err(AduParseError::InsufficientBytesForByteCount(
@@ -178,8 +178,8 @@ fn read_byte_count(cursor: &mut ReadCursor) -> Result<(), AduParseError> {
 
 /// The `len` bytes left in `cursor`, which must be all of them
 fn read_exactly<'a>(cursor: &mut ReadCursor<'a>, len: usize) -> Result<&'a [u8], AduParseError> {
-    let bytes = cursor.read_bytes(len).map_err(AduParseError::too_short)?;
-    cursor.expect_empty().map_err(AduParseError::too_long)?;
+    let bytes = cursor.read_bytes(len)?;
+    cursor.expect_empty()?;
     Ok(bytes)
 }
 
@@ -725,7 +725,7 @@ mod tests {
         read_registers: Result<(AddressRange, u8), InvalidRange>,
         write_coils: Result<(AddressRange, u8), InvalidRange>,
         write_registers: Result<(AddressRange, u8), InvalidRange>,
-        parsed: Result<AddressRange, RequestError>,
+        parsed: Result<AddressRange, AduParseError>,
         unparsed_bytes: usize,
         std_range: std::ops::Range<usize>,
         addresses: Vec<u16>,

@@ -36,16 +36,17 @@ impl From<ffi::DecodeLevel> for rodbus::DecodeLevel {
 
 impl From<rodbus::RequestError> for ffi::RequestError {
     fn from(err: rodbus::RequestError) -> Self {
-        match err {
-            rodbus::RequestError::Internal(_) => ffi::RequestError::InternalError,
-            rodbus::RequestError::NoConnection => ffi::RequestError::NoConnection,
-            rodbus::RequestError::BadFrame(_) => ffi::RequestError::BadFraming,
-            rodbus::RequestError::Shutdown => ffi::RequestError::Shutdown,
-            rodbus::RequestError::ResponseTimeout => ffi::RequestError::ResponseTimeout,
-            rodbus::RequestError::BadRequest(_) => ffi::RequestError::BadRequest,
-            rodbus::RequestError::Exception(ex) => ex.into(),
-            rodbus::RequestError::Io(_) => ffi::RequestError::IoError,
-            rodbus::RequestError::BadResponse(_) => ffi::RequestError::BadResponse,
+        match err.kind() {
+            rodbus::RequestErrorKind::NoConnection => ffi::RequestError::NoConnection,
+            rodbus::RequestErrorKind::BadFrame => ffi::RequestError::BadFraming,
+            rodbus::RequestErrorKind::Shutdown => ffi::RequestError::Shutdown,
+            rodbus::RequestErrorKind::ResponseTimeout => ffi::RequestError::ResponseTimeout,
+            rodbus::RequestErrorKind::BadRequest => ffi::RequestError::BadRequest,
+            rodbus::RequestErrorKind::Exception(ex) => ex.into(),
+            rodbus::RequestErrorKind::Io => ffi::RequestError::IoError,
+            rodbus::RequestErrorKind::BadResponse => ffi::RequestError::BadResponse,
+            // an internal error, or a kind added since
+            _ => ffi::RequestError::InternalError,
         }
     }
 }

@@ -7,9 +7,9 @@
 //! What a poll of the client core returns
 
 use crate::client::session::{Client, Completions};
+use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Transmit, Wait};
-use crate::error::FrameParseError;
 
 /// What [`Client::poll`] returns: the one thing for the I/O loop to do before it polls again
 #[must_use]
@@ -31,15 +31,6 @@ pub(crate) enum Action<'a, S: Completions> {
         /// why
         fault: Fault,
     },
-}
-
-/// What ends a session from inside the core
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Fault {
-    /// The bytes received aren't a valid TCP frame; an RTU session drops such bytes instead
-    BadFrame(FrameParseError),
-    /// This many requests in a row timed out, the session's limit
-    MaxTimeouts(usize),
 }
 
 /// What the core decided at a poll, unless a [`Fault`] ends the session

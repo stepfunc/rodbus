@@ -22,7 +22,7 @@ use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::Server;
 #[cfg(feature = "enable-tls")]
 use crate::server::task::AuthorizationType;
-use crate::server::task::{ReadError, SessionEnd, SessionTask};
+use crate::server::task::{SessionEnd, SessionTask};
 #[cfg(feature = "enable-tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 #[cfg(feature = "enable-tls")]
@@ -227,7 +227,7 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
         assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
         assert_eq!(
             task.await.unwrap(),
-            SessionEnd::Read(ReadError::BadFrame(FrameParseError::UnknownProtocolId(1)))
+            SessionEnd::Fault(FrameParseError::UnknownProtocolId(1).into())
         );
     })
     .await;

@@ -10,16 +10,16 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
+use crate::common::end::Fault;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::common::time::{MonotonicTime, TokioClock};
 use crate::common::token::{Read, Transmit, Wait};
-use crate::common::traits::FormatError;
 use crate::decode::PhysDecodeLevel;
-use crate::error::*;
+use crate::error::Shutdown;
 use crate::server::control::ServerObserver;
 use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
-use crate::server::session::{Action, RequestKind, Server, Unit, Units};
+use crate::server::session::{Action, ReplyError, RequestKind, Server, Unit, Units};
 use crate::server::Authorization;
 use crate::{DecodeLevel, UnitId};
 
@@ -148,7 +148,7 @@ where
             Action::Wait {
                 wait: Wait::Until(deadline),
             } => self.wait_until(clock, deadline).await,
-            Action::Close { fault } => Err(SessionEnd::Read(ReadError::BadFrame(fault))),
+            Action::Close { fault } => Err(SessionEnd::Fault(fault)),
         }
     }
 
@@ -187,7 +187,7 @@ where
             biased;
             changed = self.control.changed() => changed.map_err(SessionEnd::from),
             result = read_into(io, decode.physical, clock, read) => {
-                result.map_err(|err| SessionEnd::Read(err.into()))
+                result.map_err(|err| SessionEnd::Read(err.kind()))
             }
             () = clock.wait(deadline) => Ok(()),
         }
@@ -214,27 +214,14 @@ pub(crate) enum SessionEnd {
     /// The session was stopped: by the server's handle, or by the server, which evicted it or
     /// ended
     Shutdown,
-    /// Reading a request failed
-    Read(ReadError),
+    /// The core closed the session
+    Fault(Fault),
+    /// Reading from the I/O failed, or the I/O reached its end
+    Read(std::io::ErrorKind),
     /// Writing a reply failed
     Write(std::io::ErrorKind),
     /// A reply couldn't be formatted
-    Reply(FormatError),
-}
-
-/// Why reading a request failed
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ReadError {
-    /// Reading from the I/O failed, or the I/O reached its end
-    Io(std::io::ErrorKind),
-    /// The bytes received aren't a valid TCP frame; an RTU session drops such bytes instead
-    BadFrame(FrameParseError),
-}
-
-impl From<std::io::Error> for ReadError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err.kind())
-    }
+    Reply(ReplyError),
 }
 
 impl From<Shutdown> for SessionEnd {
@@ -247,10 +234,8 @@ impl std::fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Read(ReadError::Io(kind)) | Self::Write(kind) => {
-                std::io::Error::from(*kind).fmt(f)
-            }
-            Self::Read(ReadError::BadFrame(err)) => err.fmt(f),
+            Self::Fault(fault) => fault.fmt(f),
+            Self::Read(kind) | Self::Write(kind) => kind.fmt(f),
             Self::Reply(err) => err.fmt(f),
         }
     }

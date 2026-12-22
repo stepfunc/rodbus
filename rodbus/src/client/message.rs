@@ -6,7 +6,7 @@
 
 use crate::client::requests::{read_bits, read_registers};
 use crate::client::session::{self, Complete, Completions};
-use crate::error::RequestError;
+use crate::error::{RequestError, Shutdown};
 use crate::DecodeLevel;
 
 pub(crate) enum Command {
@@ -117,7 +117,7 @@ where
     T: 'static,
 {
     fn drop(&mut self) {
-        self.deliver(Err(RequestError::Shutdown));
+        self.deliver(Err(Shutdown.into()));
     }
 }
 
@@ -131,8 +131,9 @@ mod test {
     };
     use crate::client::requests::write_single::SingleWrite;
     use crate::client::test_support::Completions;
+    use crate::error::{AduParseError, RequestError, RequestErrorDetail, Shutdown};
     use crate::types::{ReadBitsRange, ReadRegistersRange};
-    use crate::{AddressRange, AduParseError, AppDecodeLevel, Indexed, RequestError, UnitId};
+    use crate::{AddressRange, AppDecodeLevel, Indexed, UnitId};
     use std::borrow::Cow;
     use std::time::Duration;
 
@@ -146,7 +147,7 @@ mod test {
             range.of_read_bits().unwrap(),
             promise,
         )));
-        assert_eq!(bits.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(bits.take(), [Err(Shutdown.into())]);
 
         let registers = Completions::new();
         let promise = read_registers::Promise::new(registers.registers());
@@ -154,7 +155,7 @@ mod test {
             range.of_read_registers().unwrap(),
             promise,
         )));
-        assert_eq!(registers.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(registers.take(), [Err(Shutdown.into())]);
 
         let coil = Completions::new();
         let promise = Promise::new(coil.callback());
@@ -162,7 +163,7 @@ mod test {
             Indexed::new(0, true),
             promise,
         )));
-        assert_eq!(coil.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(coil.take(), [Err(Shutdown.into())]);
     }
 
     /// The request a response answers
@@ -411,7 +412,7 @@ mod test {
     }
 
     fn rejected(err: AduParseError) -> Outcome {
-        Outcome::Rejected(RequestError::BadResponse(err))
+        Outcome::Rejected(RequestErrorDetail::BadResponse(err).into())
     }
 
     fn range(start: u16, count: u16) -> Outcome {
@@ -994,7 +995,7 @@ mod test {
                     answered.exception_function(),
                 ),
                 Corruption::Exception { code, trailing } if trailing.is_empty() => {
-                    return RequestError::Exception(ExceptionCode::from(*code));
+                    return RequestErrorDetail::Exception(ExceptionCode::from(*code)).into();
                 }
                 Corruption::Exception { trailing, .. } => {
                     AduParseError::TrailingBytes(trailing.len())
@@ -1019,7 +1020,7 @@ mod test {
                 Corruption::Shorten(_) => AduParseError::InsufficientBytes,
                 Corruption::Lengthen(bytes) => AduParseError::TrailingBytes(bytes.len()),
             };
-            RequestError::BadResponse(error)
+            RequestErrorDetail::BadResponse(error).into()
         }
 
         /// Requests of `kind`, their correct responses, and a corruption of each
@@ -1234,24 +1235,26 @@ mod test {
         }
 
         fn failure(err: RequestError) -> Failure {
-            match err {
-                RequestError::Exception(_) => Failure::Exception,
-                RequestError::BadResponse(AduParseError::InsufficientBytes) => {
+            match err.0 {
+                RequestErrorDetail::Exception(_) => Failure::Exception,
+                RequestErrorDetail::BadResponse(AduParseError::InsufficientBytes) => {
                     Failure::InsufficientBytes
                 }
-                RequestError::BadResponse(AduParseError::InsufficientBytesForByteCount(..)) => {
-                    Failure::ByteCount
-                }
-                RequestError::BadResponse(AduParseError::TrailingBytes(_)) => {
+                RequestErrorDetail::BadResponse(AduParseError::InsufficientBytesForByteCount(
+                    ..,
+                )) => Failure::ByteCount,
+                RequestErrorDetail::BadResponse(AduParseError::TrailingBytes(_)) => {
                     Failure::TrailingBytes
                 }
-                RequestError::BadResponse(AduParseError::UnknownResponseFunction(..)) => {
+                RequestErrorDetail::BadResponse(AduParseError::UnknownResponseFunction(..)) => {
                     Failure::Function
                 }
-                RequestError::BadResponse(AduParseError::ReplyEchoMismatch) => {
+                RequestErrorDetail::BadResponse(AduParseError::ReplyEchoMismatch) => {
                     Failure::EchoMismatch
                 }
-                RequestError::BadResponse(AduParseError::UnknownCoilState(_)) => Failure::CoilState,
+                RequestErrorDetail::BadResponse(AduParseError::UnknownCoilState(_)) => {
+                    Failure::CoilState
+                }
                 other => panic!("the model expects no {other:?}"),
             }
         }

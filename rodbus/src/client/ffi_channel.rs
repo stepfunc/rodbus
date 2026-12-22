@@ -211,23 +211,16 @@ impl FfiChannel {
     /// Queue the command `build` makes. A callback only becomes a promise, which completes it
     /// however the request ends, inside `build`, so a refused request never calls it.
     fn send<F: FnOnce() -> Command>(&mut self, build: F) -> Result<(), FfiChannelError> {
-        self.tx.try_send_with(build)?;
-        Ok(())
+        self.tx.try_send_with(build).map_err(|err| match err {
+            TrySendError::Full(()) => FfiChannelError::ChannelFull,
+            TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
+        })
     }
 }
 
 impl From<InvalidRange> for FfiChannelError {
     fn from(err: InvalidRange) -> FfiChannelError {
         Self::BadRange(err)
-    }
-}
-
-impl<T> From<TrySendError<T>> for FfiChannelError {
-    fn from(err: TrySendError<T>) -> FfiChannelError {
-        match err {
-            TrySendError::Full(_) => FfiChannelError::ChannelFull,
-            TrySendError::Closed(_) => FfiChannelError::ChannelClosed,
-        }
     }
 }
 
@@ -243,7 +236,7 @@ mod tests {
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;
-    use crate::UnitId;
+    use crate::{Shutdown, UnitId};
 
     /// An [`FfiChannelError`] in a form the tests can compare
     #[derive(Debug, PartialEq)]
@@ -438,7 +431,7 @@ mod tests {
         assert_eq!(queued.take(), []);
 
         drop(rx);
-        assert_eq!(queued.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(queued.take(), [Err(Shutdown.into())]);
     }
 
     /// A request made by a method of [`FfiChannel`]

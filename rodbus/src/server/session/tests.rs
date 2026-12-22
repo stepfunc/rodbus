@@ -9,10 +9,10 @@
 
 use super::*;
 use crate::common::core_harness::{at, fill};
+use crate::common::end::Fault;
 use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
-use crate::error::FrameParseError;
 use crate::exception::ExceptionCode;
 use crate::server::{Authorization, RequestHandler};
 use crate::types::{Indexed, UnitId};
@@ -67,7 +67,7 @@ enum Polled {
     Input,
     Read(Option<MonotonicTime>),
     Until(MonotonicTime),
-    Close(FrameParseError),
+    Close(Fault),
 }
 
 impl From<Action<'_>> for Polled {

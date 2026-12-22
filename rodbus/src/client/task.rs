@@ -15,13 +15,14 @@ use tokio::task::coop::consume_budget;
 use crate::client::message::{Command, Promises};
 use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
-use crate::client::session::{Action, Client, Fault};
+use crate::client::session::{Action, Client};
+use crate::common::end::{EndReason, Fault};
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::common::time::{sleep, MonotonicTime, TokioClock};
 use crate::common::token::{Read, Wait};
 use crate::decode::DecodeLevel;
-use crate::error::{FrameParseError, RequestError, Shutdown};
+use crate::error::Shutdown;
 
 /// How a session ends: the channel stopped it, or it failed
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,9 +30,12 @@ pub(crate) enum SessionEnd {
     /// The channel was disabled or shut down. The transport closes the port or connection without
     /// a retry delay, then waits to be enabled or ends
     Stopped(StopReason),
-    /// The transport closes the port or connection, then waits the retry strategy's
-    /// `after_disconnect` delay, failing requests meanwhile, before opening it again
-    Failed(SessionFailure),
+    /// Reading or writing failed, or the stream ended. The transport closes the port or connection,
+    /// then waits the retry strategy's `after_disconnect` delay, failing requests meanwhile, before
+    /// opening it again
+    Io(ErrorKind),
+    /// The core closed the session. The transport retries as after [`Self::Io`]
+    Fault(Fault),
 }
 
 impl std::fmt::Display for SessionEnd {
@@ -39,52 +43,31 @@ impl std::fmt::Display for SessionEnd {
         match self {
             SessionEnd::Stopped(StopReason::Disable) => f.write_str("Channel was disabled"),
             SessionEnd::Stopped(StopReason::Shutdown) => f.write_str("Shutdown was requested"),
-            SessionEnd::Failed(SessionFailure::Io(err)) => write!(f, "I/O error: {err}"),
-            SessionEnd::Failed(SessionFailure::BadFrame(_)) => {
-                f.write_str("Parser encountered a bad frame")
-            }
-            SessionEnd::Failed(SessionFailure::MaxTimeouts(max)) => {
-                write!(f, "Maximum number ({max}) of consecutive timeouts reached")
-            }
+            SessionEnd::Io(err) => write!(f, "I/O error: {err}"),
+            SessionEnd::Fault(fault) => write!(f, "{fault}"),
         }
     }
 }
 
-/// Why a session failed
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum SessionFailure {
-    /// the stream errors
-    Io(ErrorKind),
-    /// unrecoverable framing issue
-    BadFrame(FrameParseError),
-    /// maximum number of consecutive response timeouts reached
-    MaxTimeouts(usize),
-}
-
 impl From<std::io::Error> for SessionEnd {
     fn from(err: std::io::Error) -> Self {
-        Self::Failed(SessionFailure::Io(err.kind()))
+        Self::Io(err.kind())
     }
 }
 
 impl From<Fault> for SessionEnd {
     fn from(fault: Fault) -> Self {
-        Self::Failed(match fault {
-            Fault::BadFrame(err) => SessionFailure::BadFrame(err),
-            Fault::MaxTimeouts(max) => SessionFailure::MaxTimeouts(max),
-        })
+        Self::Fault(fault)
     }
 }
 
-/// What a request without an answer fails with when the session ends
-impl From<SessionEnd> for RequestError {
+impl From<SessionEnd> for EndReason {
     fn from(end: SessionEnd) -> Self {
         match end {
+            SessionEnd::Stopped(StopReason::Disable) => Self::Disabled,
             SessionEnd::Stopped(StopReason::Shutdown) => Self::Shutdown,
-            SessionEnd::Failed(SessionFailure::Io(kind)) => Self::Io(kind),
-            SessionEnd::Failed(SessionFailure::BadFrame(err)) => Self::BadFrame(err),
-            SessionEnd::Stopped(StopReason::Disable)
-            | SessionEnd::Failed(SessionFailure::MaxTimeouts(_)) => Self::NoConnection,
+            SessionEnd::Io(kind) => Self::Io(kind.into()),
+            SessionEnd::Fault(fault) => Self::Fault(fault),
         }
     }
 }
@@ -294,7 +277,7 @@ impl ClientLoop {
             Command::Request(request) => {
                 // commands are only taken while there is room
                 if let Err(request) = client.send(request) {
-                    request.fail(RequestError::NoConnection);
+                    request.fail(EndReason::Disconnected);
                 }
             }
             Command::DecodeLevel(level) => self.set_decode_level(level),
@@ -304,7 +287,7 @@ impl ClientLoop {
     /// Fail a request for want of a connection, or change the decode level
     fn apply_offline(&mut self, command: Command) {
         match command {
-            Command::Request(request) => request.fail(RequestError::NoConnection),
+            Command::Request(request) => request.fail(EndReason::Disconnected),
             Command::DecodeLevel(level) => self.set_decode_level(level),
         }
     }
@@ -329,13 +312,13 @@ mod tests {
 
     use super::*;
     use crate::client::queue::bounded;
-    use crate::client::test_support::{read_coils, stop};
+    use crate::client::test_support::{read_coils, stop, NO_CONNECTION, TIMED_OUT};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
     };
     use crate::decode::AppDecodeLevel;
-    use crate::error::{AduParseError, FrameParseError};
+    use crate::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
     use crate::exception::ExceptionCode;
     use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
@@ -502,7 +485,7 @@ mod tests {
     async fn a_read_of_coils_times_out(channel: &Channel, session: &mut Session, tx_id: u16) {
         let request = read_coils(channel, TIMEOUT);
         session.expect(&mbap(tx_id, 1, &READ_COILS)).await;
-        assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
+        assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
     }
 
     /// A read of coils, sent with `tx_id`, that is answered
@@ -626,7 +609,10 @@ mod tests {
                 )
                 .await;
             let refused = AduParseError::InsufficientBytesForByteCount(3, 2);
-            assert_eq!(result.unwrap(), Err(RequestError::BadResponse(refused)));
+            assert_eq!(
+                result.unwrap(),
+                Err(RequestErrorDetail::BadResponse(refused).into())
+            );
 
             // the echo of a write of no registers
             let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
@@ -639,7 +625,7 @@ mod tests {
                 )
                 .await;
             let refused = AduParseError::ReplyEchoMismatch;
-            assert_eq!(result, Err(RequestError::BadResponse(refused)));
+            assert_eq!(result, Err(RequestErrorDetail::BadResponse(refused).into()));
 
             let result = session
                 .exchange(
@@ -649,7 +635,10 @@ mod tests {
                 )
                 .await;
             let unknown = ExceptionCode::Unknown(0x7F);
-            assert_eq!(result.unwrap(), Err(RequestError::Exception(unknown)));
+            assert_eq!(
+                result.unwrap(),
+                Err(RequestErrorDetail::Exception(unknown).into())
+            );
 
             a_read_of_coils_is_answered(&channel, &mut session, 3).await;
         })
@@ -666,7 +655,7 @@ mod tests {
             let request = read_register_within(&channel, 1, Duration::ZERO);
             // the request fits in the pipe, and the peer takes it before time moves
             session.expect(&mbap(0, 1, &READ_REGISTER)).await;
-            assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
+            assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
             for tx_id in 1..10 {
                 a_read_of_coils_times_out(&channel, &mut session, tx_id).await;
             }
@@ -696,13 +685,10 @@ mod tests {
             // something to read, and fails when the peer goes away
             session.read::<1>().await;
             let (ended, _) = session.hang_up().await;
-            assert_eq!(
-                ended,
-                SessionEnd::Failed(SessionFailure::Io(ErrorKind::BrokenPipe))
-            );
+            assert_eq!(ended, SessionEnd::Io(ErrorKind::BrokenPipe));
             assert_eq!(
                 request.await.unwrap(),
-                Err(RequestError::Io(ErrorKind::BrokenPipe))
+                Err(RequestErrorDetail::Io(ErrorKind::BrokenPipe.into()).into())
             );
         })
         .await;
@@ -727,13 +713,10 @@ mod tests {
 
                 assert_eq!(
                     request.await.unwrap(),
-                    Err(RequestError::Io(ErrorKind::TimedOut))
+                    Err(RequestErrorDetail::Io(ErrorKind::TimedOut.into()).into())
                 );
                 assert_eq!(writing_since.elapsed(), Duration::from_secs(30));
-                assert_eq!(
-                    session.ended().await,
-                    SessionEnd::Failed(SessionFailure::Io(ErrorKind::TimedOut))
-                );
+                assert_eq!(session.ended().await, SessionEnd::Io(ErrorKind::TimedOut));
             }
         })
         .await;
@@ -760,11 +743,11 @@ mod tests {
                 session.expect(&mbap(0, 1, &READ_COILS)).await;
                 session.send(&header).await;
 
-                assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
                 assert_eq!(
-                    session.ended().await,
-                    SessionEnd::Failed(SessionFailure::BadFrame(error))
+                    request.await.unwrap(),
+                    Err(RequestErrorDetail::BadFrame(error).into())
                 );
+                assert_eq!(session.ended().await, SessionEnd::Fault(error.into()));
             }
         })
         .await;
@@ -788,13 +771,10 @@ mod tests {
             first.send(&mbap(2, 1, &COILS_ON_OFF)[..8]).await;
             // the client reads what was written before it sees the end of the connection
             let (ended, client_loop) = first.hang_up().await;
-            assert_eq!(
-                ended,
-                SessionEnd::Failed(SessionFailure::Io(ErrorKind::UnexpectedEof))
-            );
+            assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
             assert_eq!(
                 request.await.unwrap(),
-                Err(RequestError::Io(ErrorKind::UnexpectedEof))
+                Err(RequestErrorDetail::Io(ErrorKind::UnexpectedEof.into()).into())
             );
 
             let mut second = Session::run(client_loop, PIPE);
@@ -814,7 +794,7 @@ mod tests {
             drop(channel);
             assert_eq!(
                 second.ended().await,
-                SessionEnd::Failed(SessionFailure::MaxTimeouts(3))
+                SessionEnd::Fault(Fault::max_timeouts(3))
             );
         })
         .await;
@@ -832,7 +812,7 @@ mod tests {
             assert!(session.task.await.is_err_and(|err| err.is_cancelled()));
 
             // dropping the loop drops the request's promise, which fails it with Shutdown
-            assert_eq!(request.await.unwrap(), Err(RequestError::Shutdown));
+            assert_eq!(request.await.unwrap(), Err(Shutdown.into()));
         })
         .await;
     }
@@ -850,7 +830,7 @@ mod tests {
             tokio::time::sleep(WRITING).await;
             session.read::<11>().await;
 
-            assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
+            assert_eq!(request.await.unwrap(), Err(TIMED_OUT));
             assert_eq!(start.elapsed(), WRITING.checked_add(TIMEOUT).unwrap());
         })
         .await;
@@ -881,10 +861,7 @@ mod tests {
                 answered.await.unwrap(),
                 Ok(vec![Indexed::new(0x10, 0x1234)])
             );
-            assert_eq!(
-                unanswered.await.unwrap(),
-                Err(RequestError::ResponseTimeout)
-            );
+            assert_eq!(unanswered.await.unwrap(), Err(TIMED_OUT));
             assert_eq!(last.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x5678)]));
         })
         .await;
@@ -902,8 +879,8 @@ mod tests {
         let stopped_at = Instant::now();
         stop(channel, reason);
         let error = match reason {
-            StopReason::Disable => RequestError::NoConnection,
-            StopReason::Shutdown => RequestError::Shutdown,
+            StopReason::Disable => NO_CONNECTION,
+            StopReason::Shutdown => Shutdown.into(),
         };
         assert_eq!(request.await.unwrap(), Err(error));
         let (ended, _) = session.task.await.unwrap();
@@ -974,10 +951,7 @@ mod tests {
             // the peer closes the connection while the session is idle
             let (ended, client_loop) = session.hang_up().await;
             assert_eq!(client_loop.decode, level);
-            assert_eq!(
-                ended,
-                SessionEnd::Failed(SessionFailure::Io(ErrorKind::UnexpectedEof))
-            );
+            assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
         })
         .await;
     }
@@ -1079,11 +1053,11 @@ mod tests {
 
             assert_eq!(
                 request.await.unwrap(),
-                Err(RequestError::Io(ErrorKind::ConnectionReset))
+                Err(RequestErrorDetail::Io(ErrorKind::ConnectionReset.into()).into())
             );
             assert_eq!(
                 task.await.unwrap(),
-                SessionEnd::Failed(SessionFailure::Io(ErrorKind::ConnectionReset))
+                SessionEnd::Io(ErrorKind::ConnectionReset)
             );
         })
         .await;
@@ -1096,7 +1070,7 @@ mod tests {
             let task = tokio::spawn(async move { client_loop.wait_to_retry(Duration::MAX).await });
             assert_eq!(
                 read_register(&channel, 1).await.unwrap(),
-                Err(RequestError::NoConnection)
+                Err(NO_CONNECTION)
             );
             drop(channel);
             assert_eq!(task.await.unwrap(), Err(StopReason::Shutdown));
@@ -1115,7 +1089,7 @@ mod tests {
             });
             assert_eq!(
                 read_register(&channel, 1).await.unwrap(),
-                Err(RequestError::NoConnection)
+                Err(NO_CONNECTION)
             );
 
             let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
@@ -1123,7 +1097,7 @@ mod tests {
             // the loop takes the setting and still waits, so it fails the next request too
             assert_eq!(
                 read_register(&channel, 1).await.unwrap(),
-                Err(RequestError::NoConnection)
+                Err(NO_CONNECTION)
             );
 
             drop(channel);
