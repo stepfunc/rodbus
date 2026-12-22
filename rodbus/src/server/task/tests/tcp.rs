@@ -234,8 +234,7 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
     .await;
 }
 
-/// Allows a read of holding registers only while the handler of the unit it's for isn't
-/// locked
+/// Allows a read of holding registers only from unit 2, and only while its handler isn't locked
 #[cfg(feature = "enable-tls")]
 struct AllowsWhileUnlocked(ServerHandlerType<Values>);
 
@@ -243,13 +242,13 @@ struct AllowsWhileUnlocked(ServerHandlerType<Values>);
 impl AuthorizationHandler for AllowsWhileUnlocked {
     fn read_holding_registers(
         &self,
-        _unit_id: UnitId,
+        unit_id: UnitId,
         _range: AddressRange,
         _role: &str,
     ) -> Authorization {
         match self.0.try_lock() {
-            Ok(_) => Authorization::Allow,
-            Err(_) => Authorization::Deny,
+            Ok(_) if unit_id == UnitId::new(2) => Authorization::Allow,
+            _ => Authorization::Deny,
         }
     }
 }
@@ -266,16 +265,16 @@ async fn a_request_is_authorized_before_its_handler_is_locked() {
             std::sync::Arc::new(authorizer),
             "operator".to_string(),
         ));
-        let handlers = ServerHandlerMap::single(UnitId::new(1), handler);
+        let handlers = ServerHandlerMap::single(UnitId::new(2), handler);
         let (mut peer, _) =
             run_session(|control| SessionTask::tcp(std::sync::Arc::new(handlers), auth, control));
 
-        peer.write_all(&mbap(1, 1, &READ_REGISTER)).await.unwrap();
+        peer.write_all(&mbap(1, 2, &READ_REGISTER)).await.unwrap();
         // the session ends once it has answered what it read
         peer.shutdown().await.unwrap();
         let mut written = Vec::new();
         peer.read_to_end(&mut written).await.unwrap();
-        assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
+        assert_eq!(written, mbap(1, 2, &REGISTER_0X10));
     })
     .await;
 }
