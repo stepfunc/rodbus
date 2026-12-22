@@ -1066,8 +1066,8 @@ mod tests {
     #[cfg(feature = "enable-tls")]
     mod tls {
         use super::*;
-        use crate::common::function::FunctionCode;
-        use crate::server::handler::test_util::{Check, Recorder, Target};
+        use crate::server::handler::test_util::{Check, Recorder};
+        use crate::server::session::RequestKind;
         use crate::server::AuthorizationHandler;
         use crate::tcp::accept::test_util::Peers;
         use crate::tcp::tls::test_util::{
@@ -1193,7 +1193,7 @@ mod tests {
         // default handshake limit other than 16
         #[test]
         fn each_tls_setter_replaces_the_mode_and_keeps_the_other_options() {
-            let (authorizer, _checks) = Recorder::denying(&[]);
+            let (authorizer, _checks) = Recorder::denying(|_| false);
             let options = || {
                 in_memory()
                     .filter(admits_one_address())
@@ -1254,9 +1254,10 @@ mod tests {
         /// The check of [`READ_REGISTER`] for the role [`ROLE`]
         fn register_check() -> Check {
             Check {
-                function: FunctionCode::ReadHoldingRegisters,
                 unit: UnitId::new(1),
-                target: Target::Range(AddressRange::try_from(0x10, 1).unwrap()),
+                request: RequestKind::ReadHoldingRegisters(
+                    AddressRange::try_from(0x10, 1).unwrap(),
+                ),
                 role: ROLE.to_string(),
             }
         }
@@ -1264,9 +1265,8 @@ mod tests {
         /// The check of [`READ_COILS`] for the role [`ROLE`]
         fn coils_check() -> Check {
             Check {
-                function: FunctionCode::ReadCoils,
                 unit: UnitId::new(1),
-                target: Target::Range(AddressRange::try_from(7, 2).unwrap()),
+                request: RequestKind::ReadCoils(AddressRange::try_from(7, 2).unwrap()),
                 role: ROLE.to_string(),
             }
         }
@@ -1275,7 +1275,7 @@ mod tests {
         async fn a_client_without_a_role_is_closed_after_its_handshake_and_doesnt_displace_a_session(
         ) {
             watchdog(async {
-                let (authorizer, checks) = Recorder::denying(&[]);
+                let (authorizer, checks) = Recorder::denying(|_| false);
                 let mut server = spawn_authorizing_server(authorizer);
                 let mut client = server.connect_as(operator()).await;
                 assert_eq!(read_register(&mut client).await, REGISTER);
@@ -1313,7 +1313,8 @@ mod tests {
             watchdog(async {
                 for build in [Build::Builder, Build::Function] {
                     let (listener, addr) = localhost_listener().await;
-                    let (authorizer, checks) = Recorder::denying(&[FunctionCode::ReadCoils]);
+                    let (authorizer, checks) =
+                        Recorder::denying(|request| matches!(request, RequestKind::ReadCoils(_)));
                     let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
                     let (_handle, task) = match build {
                         Build::Builder => TcpServer::from_listener(listener)
