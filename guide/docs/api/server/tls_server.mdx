@@ -14,9 +14,9 @@ check the [TLS general information](../tls.mdx) page.
 
 There are two kinds of TLS server:
 
-* `create_tls_with_authz` (`spawn_tls_server_task_with_authz` in Rust) implements Modbus Security: each client certificate
+* `create_tls_with_authz` (`TcpServer::tls_with_authorization` in Rust) implements Modbus Security: each client certificate
   must carry a role, and your [`AuthorizationHandler`](../tls.mdx#modbus-security) decides which requests that role may make.
-* `create_tls` (`spawn_tls_server_task` in Rust) takes no `AuthorizationHandler`, doesn't require the role, and lets any
+* `create_tls` (`TcpServer::tls` in Rust) takes no `AuthorizationHandler`, doesn't require the role, and lets any
   authenticated client perform any Modbus operation.
 
 ## Authorization handler

@@ -201,12 +201,12 @@ mod tests {
     /// and started waiting to retry
     async fn enabled_unopenable_port() -> UnopenablePort {
         let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
-        let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+        let (strategy, retry) = RecordingRetry::boxed();
         let (channel, task) = create_rtu_channel(
             UNOPENABLE,
             SerialSettings::default(),
             16,
-            Box::new(RecordingRetry { calls }),
+            strategy,
             DecodeLevel::nothing(),
             Box::new(StateRecorder { states: states_tx }),
         );
@@ -500,12 +500,12 @@ mod tests {
             }
             let (commands, rx) = crate::channel::bounded(16);
             let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
-            let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+            let (strategy, retry) = RecordingRetry::boxed();
             let task = SerialChannelTask::new(
                 "unused",
                 SerialSettings::default(),
                 rx,
-                Box::new(RecordingRetry { calls }),
+                strategy,
                 DecodeLevel::nothing(),
                 Box::new(PortWatcher {
                     states: states_tx,

@@ -9,8 +9,100 @@ use std::sync::Arc;
 use crate::serial::OpenPort;
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
-use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
-use crate::{DecodeLevel, RetryStrategy, SerialSettings, Shutdown};
+use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
+use crate::{default_retry_strategy, DecodeLevel, RetryStrategy, SerialSettings, Shutdown};
+
+/// A Modbus RTU server on a serial port
+///
+/// Set the options, then create the server's [`task`](Self::task) and run it:
+///
+/// ```no_run
+/// # use rodbus::server::*;
+/// # use rodbus::*;
+/// # struct Handler;
+/// # impl RequestHandler for Handler {}
+/// # fn start() {
+/// let map = ServerHandlerMap::single(UnitId::new(1), Handler.wrap());
+/// let (handle, task) = RtuServer::new("/dev/ttyS0", SerialSettings::default()).task(map);
+/// tokio::spawn(task.run());
+/// // dropping the handle shuts the server down
+/// # }
+/// ```
+pub struct RtuServer {
+    path: String,
+    settings: SerialSettings,
+    retry: Box<dyn RetryStrategy>,
+    decode: DecodeLevel,
+}
+
+impl RtuServer {
+    /// A server on the serial port at `path`, generally `/dev/ttyS0` on Linux and `COM1` on
+    /// Windows, opened with `settings`
+    pub fn new<P: Into<String>>(path: P, settings: SerialSettings) -> Self {
+        Self {
+            path: path.into(),
+            settings,
+            retry: default_retry_strategy(),
+            decode: DecodeLevel::default(),
+        }
+    }
+
+    /// Set when to reopen the port after it can't be opened or fails
+    ///
+    /// Note: defaults to [`default_retry_strategy()`]
+    #[must_use]
+    pub fn retry(mut self, retry: Box<dyn RetryStrategy>) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Set the decode level, which [`ServerHandle::set_decode_level`] changes later
+    ///
+    /// Note: defaults to [`DecodeLevel::default()`]
+    #[must_use]
+    pub fn decode_level(mut self, level: DecodeLevel) -> Self {
+        self.decode = level;
+        self
+    }
+
+    /// Create the server's task for `handlers`, keyed by unit ID
+    ///
+    /// The task opens the port once it runs, and stops when the [`ServerHandle`] is dropped or
+    /// [`ServerHandle::shutdown`] is called.
+    pub fn task<T: RequestHandler>(
+        self,
+        handlers: ServerHandlerMap<T>,
+    ) -> (ServerHandle, ServerTask<T>) {
+        let span = tracing::info_span!("Modbus-Server-RTU", "port" = ?self.path);
+        let (handle, task) = self.build(handlers);
+        (handle, ServerTask::rtu(task, span))
+    }
+
+    /// Create the task serving `handlers`, and its handle
+    pub(crate) fn build<T: RequestHandler>(
+        self,
+        handlers: ServerHandlerMap<T>,
+    ) -> (ServerHandle, RtuServerTask<T>) {
+        let (handle, control) = pair(self.decode);
+        let task = RtuServerTask {
+            port: self.path,
+            retry: self.retry,
+            settings: self.settings,
+            session: SessionTask::rtu(Arc::new(handlers), self.settings.baud_rate, control),
+        };
+        (handle, task)
+    }
+}
+
+impl std::fmt::Debug for RtuServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RtuServer")
+            .field("path", &self.path)
+            .field("settings", &self.settings)
+            .field("decode", &self.decode)
+            .finish_non_exhaustive()
+    }
+}
 
 pub(crate) struct RtuServerTask<T>
 where
@@ -27,30 +119,12 @@ impl<T> RtuServerTask<T>
 where
     T: RequestHandler,
 {
-    /// A task serving `handlers` on the port at `path`, opened with `settings`, and its handle
-    pub(crate) fn new(
-        path: &str,
-        settings: SerialSettings,
-        retry: Box<dyn RetryStrategy>,
-        handlers: ServerHandlerMap<T>,
-        decode: DecodeLevel,
-    ) -> (ServerHandle, Self) {
-        let (handle, control) = pair(decode);
-        let task = Self {
-            port: path.to_string(),
-            retry,
-            settings,
-            session: SessionTask::rtu(Arc::new(handlers), settings.baud_rate, control),
-        };
-        (handle, task)
-    }
-
     /// Run until the handle is dropped or shutdown is requested
     ///
     /// A port isn't opened once the handle has stopped the task, even before the task first runs.
     pub(crate) async fn run(&mut self) {
         loop {
-            if self.session.is_stopped() {
+            if self.session.control.is_stopped() {
                 return;
             }
             match crate::serial::open(&self.port, self.settings) {
@@ -66,7 +140,7 @@ where
                         delay,
                         err
                     );
-                    if let Err(Shutdown) = self.session.sleep_for(delay).await {
+                    if let Err(Shutdown) = self.session.control.sleep_for(delay).await {
                         return;
                     }
                 }
@@ -86,7 +160,7 @@ where
         // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
         let delay = self.retry.after_disconnect();
         tracing::warn!("waiting {:?} to reopen port", delay);
-        self.session.sleep_for(delay).await
+        self.session.control.sleep_for(delay).await
     }
 }
 
@@ -100,34 +174,110 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::common::phys::PhysLayer;
-    use crate::common::test_support::{watchdog, Stop};
+    use crate::common::test_support::{
+        decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
+    };
     use crate::serial::test_util::{
         assert_waited, rtu, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
     };
-    use crate::server::create_rtu_server_task;
-    use crate::UnitId;
+    use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
+    use crate::{DataBits, FlowControl, Parity, StopBits};
 
     use super::*;
-
-    struct DefaultHandler;
-    impl RequestHandler for DefaultHandler {}
 
     /// A server for a port that can't be opened, so every attempt fails and the task falls into
     /// its retry delay, and the calls the task makes on its retry strategy
     fn unopenable_port() -> (
         ServerHandle,
-        crate::server::ServerTask<DefaultHandler>,
+        ServerTask<DefaultHandler>,
         UnboundedReceiver<RetryCall>,
     ) {
-        let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
-        let (handle, task) = create_rtu_server_task(
-            UNOPENABLE,
-            SerialSettings::default(),
-            Box::new(RecordingRetry { calls }),
-            ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-            DecodeLevel::nothing(),
-        );
+        let (strategy, retry) = RecordingRetry::boxed();
+        let (handle, task) = RtuServer::new(UNOPENABLE, SerialSettings::default())
+            .retry(strategy)
+            .task(handlers());
         (handle, task, retry)
+    }
+
+    // catches a builder that drops or replaces the path, the settings or the decode level,
+    // another default level, and another default retry strategy, or one already advanced
+    #[test]
+    fn the_task_has_the_path_settings_and_decode_level_it_was_built_with() {
+        const PATH: &str = "/dev/ttyUSB7";
+        let settings = SerialSettings {
+            baud_rate: 19200,
+            data_bits: DataBits::Seven,
+            flow_control: FlowControl::Hardware,
+            stop_bits: StopBits::Two,
+            parity: Parity::Even,
+        };
+        for (server, level) in [
+            (RtuServer::new(PATH, settings), DecodeLevel::default()),
+            (
+                RtuServer::new(PATH, settings).decode_level(decode_every_layer()),
+                decode_every_layer(),
+            ),
+        ] {
+            let (_handle, mut task) = server.build(handlers());
+            assert_eq!(task.port, PATH);
+            assert_eq!(task.settings, settings);
+            assert_eq!(task.session.control.decode(), level);
+            assert_eq!(
+                task.retry.after_failed_connect(),
+                default_retry_strategy().after_failed_connect()
+            );
+        }
+    }
+
+    /// How a test makes a server with the functions the builders replace
+    #[derive(Clone, Copy, Debug)]
+    enum Function {
+        Spawn,
+        Create,
+    }
+
+    // catches a function that doesn't give the task its retry strategy, and a spawned task that
+    // the returned handle doesn't stop
+    #[tokio::test(start_paused = true)]
+    async fn the_functions_give_the_task_their_retry_strategy_and_the_handle_stops_it() {
+        watchdog(async {
+            for (function, stop) in [
+                (Function::Spawn, Stop::Shutdown),
+                (Function::Create, Stop::DropHandle),
+            ] {
+                let (strategy, mut retry) = RecordingRetry::boxed();
+                let decode = DecodeLevel::nothing();
+                let settings = SerialSettings::default();
+                let handle = match function {
+                    Function::Spawn => {
+                        spawn_rtu_server_task(UNOPENABLE, settings, strategy, handlers(), decode)
+                            .unwrap()
+                    }
+                    Function::Create => {
+                        let (handle, task) = create_rtu_server_task(
+                            UNOPENABLE,
+                            settings,
+                            strategy,
+                            handlers(),
+                            decode,
+                        );
+                        tokio::spawn(task.run());
+                        handle
+                    }
+                };
+                assert_eq!(
+                    retry.recv().await,
+                    Some(RetryCall::AfterFailedConnect),
+                    "{function:?}"
+                );
+
+                let _handle = stop.apply(handle);
+                // the strategy goes with the task, which the paused clock would otherwise move
+                // through the delay to the next attempt
+                assert_eq!(retry.recv().await, None, "{function:?}");
+            }
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -194,18 +344,14 @@ mod tests {
     impl PipePort {
         fn new() -> Self {
             let (port, peer) = tokio::io::duplex(64);
-            let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+            let (strategy, retry) = RecordingRetry::boxed();
             let settings = SerialSettings {
                 baud_rate: BAUD_RATE,
                 ..SerialSettings::default()
             };
-            let (handle, task) = RtuServerTask::new(
-                "unused",
-                settings,
-                Box::new(RecordingRetry { calls }),
-                ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap()),
-                DecodeLevel::nothing(),
-            );
+            let (handle, task) = RtuServer::new("unused", settings)
+                .retry(strategy)
+                .build(handlers());
             Self {
                 task,
                 port: OpenPort::Phys(PhysLayer::new_serial_duplex(port, BAUD_RATE)),

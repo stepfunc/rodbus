@@ -7,6 +7,7 @@
 //! Coarse performance test for Rodbus
 
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -49,8 +50,8 @@ async fn wait_for_connected(rx: &mut tokio::sync::watch::Receiver<ClientState>) 
 #[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Cli {
-    #[clap(short, long, value_parser, default_value_t = 1)]
-    sessions: usize,
+    #[clap(short, long, value_parser, default_value_t = NonZeroUsize::MIN)]
+    sessions: NonZeroUsize,
     #[clap(short = 'c', long, value_parser, default_value_t = 5)]
     seconds: usize,
     #[clap(short, long, value_parser, default_value_t = false)]
@@ -91,22 +92,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let handler = Handler {}.wrap();
 
-    let _handle = spawn_tcp_server_task(
-        args.sessions,
-        addr,
-        ServerHandlerMap::single(UnitId::new(1), handler),
-        AddressFilter::Any,
-        DecodeLevel::new(
-            AppDecodeLevel::Nothing,
-            FrameDecodeLevel::Nothing,
-            PhysDecodeLevel::Nothing,
-        ),
-    )
-    .await?;
+    let (_handle, task) = TcpServer::new(addr)
+        .max_sessions(args.sessions)
+        .bind(ServerHandlerMap::single(UnitId::new(1), handler))
+        .await?;
+    tokio::spawn(task.run());
 
     // now spawn a bunch of clients, waiting for each to connect
     let mut channels: Vec<(Channel, RequestParam)> = Vec::new();
-    for _ in 0..args.sessions {
+    for _ in 0..args.sessions.get() {
         let (tx, mut rx) = tokio::sync::watch::channel(ClientState::Disabled);
         let listener = ConnectListener { tx };
         let channel = spawn_tcp_client_task(

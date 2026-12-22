@@ -6,13 +6,17 @@
 
 use std::future::Future;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::net::TcpListener;
+
 use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
-use crate::server::ServerHandle;
+use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::types::Indexed;
+use crate::UnitId;
 
 /// A decode level other than [`DecodeLevel::nothing`] at every layer, so a level that loses one
 /// of them on its way shows
@@ -191,4 +195,20 @@ impl Stop {
             Self::DropHandle => None,
         }
     }
+}
+
+/// A handler that answers every request with the default exception
+pub(crate) struct DefaultHandler;
+impl RequestHandler for DefaultHandler {}
+
+/// A [`DefaultHandler`] as unit 1
+pub(crate) fn handlers() -> ServerHandlerMap<DefaultHandler> {
+    ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap())
+}
+
+/// A listener on a port of localhost that is free, and its address
+pub(crate) async fn localhost_listener() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    (listener, addr)
 }

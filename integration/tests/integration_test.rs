@@ -126,13 +126,10 @@ async fn test_requests_and_responses() {
         .unwrap();
     let addr = listener.local_addr().unwrap();
 
-    let (_server, task) = create_tcp_server_task(
-        1,
-        listener,
-        ServerHandlerMap::single(UnitId::new(1), handler.clone()),
-        AddressFilter::Any,
-        DecodeLevel::default(),
-    );
+    let (_server, task) = TcpServer::from_listener(listener)
+        .bind(ServerHandlerMap::single(UnitId::new(1), handler.clone()))
+        .await
+        .unwrap();
     tokio::spawn(task.run());
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);

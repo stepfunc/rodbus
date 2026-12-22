@@ -17,8 +17,9 @@ noise or a partial frame it discards bytes until a valid frame starts, logging a
 ## Creating a server
 
 First build a `DeviceMap` for each unit ID to which the server will respond, as for a [TCP server](./tcp_server.mdx).
-Then use the `create_rtu` static method of the `Server` class (`spawn_rtu_server_task` in Rust). It takes the same serial port
-path and settings as an [RTU client](../client/rtu_client.mdx#serial-port), and a `RetryStrategy`.
+Then use the `create_rtu` static method of the `Server` class or, in Rust, create the task of an `RtuServer` and spawn its
+`run()` future. It takes the same serial port path and settings as an [RTU client](../client/rtu_client.mdx#serial-port), and a
+`RetryStrategy`, which is optional in Rust.
 
 The server opens the port in the background. If the port can't be opened, or fails later, for example when a USB-to-serial
 adapter is unplugged, the server reopens it, waiting as the `RetryStrategy` sets.

@@ -30,7 +30,7 @@ where
 {
     units: SessionUnits<T>,
     /// the decode level the handle set, and the session's stop
-    control: ServerObserver,
+    pub(crate) control: ServerObserver,
     framing: Framing,
 }
 
@@ -205,24 +205,6 @@ where
             changed = self.control.changed() => changed.map_err(SessionEnd::from),
             () = clock.wait(Some(deadline)) => Ok(()),
         }
-    }
-
-    /// True once the session is stopped
-    #[cfg(feature = "serial")]
-    pub(crate) fn is_stopped(&self) -> bool {
-        self.control.is_stopped()
-    }
-
-    /// Sleep for `duration`, unless the session is stopped first
-    #[cfg(feature = "serial")]
-    pub(crate) async fn sleep_for(
-        &mut self,
-        duration: std::time::Duration,
-    ) -> Result<(), Shutdown> {
-        self.control
-            .until_stopped(tokio::time::sleep(duration))
-            .await
-            .ok_or(Shutdown)
     }
 }
 

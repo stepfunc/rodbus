@@ -27,8 +27,8 @@ clients. The server doesn't reply to a request for a unit ID that isn't in the m
 ## Creating a server
 
 First build a `DeviceMap` for each unit ID the server must support. Then use the `create_tcp` static method of the `Server`
-class (`spawn_tcp_server_task` in Rust). The server starts listening immediately, and creation fails if it can't bind the port,
-for example when another process already uses it.
+class, which starts listening immediately. In Rust, build a `TcpServer`, `bind` it, and spawn the `run()` future of the task it
+returns. Creating or binding the server fails if it can't bind the port, for example when another process already uses it.
 
 You also choose the local address to listen on, such as:
 
@@ -36,7 +36,8 @@ You also choose the local address to listen on, such as:
 * `0.0.0.0` for all adapters
 * The IP address of a particular adapter
 
-The other arguments are the `AddressFilter`, the maximum number of sessions and the decode level; the API docs describe each one.
+The bindings also take the `AddressFilter`, the maximum number of sessions and the decode level; in Rust these are optional
+`TcpServer` settings. The API docs describe each one.
 The `AddressFilter` limits which client IP addresses may connect; `AddressFilter.any()` allows all of them, and the filter also
 accepts IPv4 wildcards such as `192.168.0.*`.
 

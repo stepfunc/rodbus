@@ -15,7 +15,8 @@ use tokio_rustls::rustls;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::server::session::RequestKind;
 use crate::server::task::AuthorizationType;
-use crate::server::{Authorization, AuthorizationHandler};
+use crate::server::{Authorization, AuthorizationHandler, TcpServer};
+use crate::tcp::server::TcpServerConnectionHandler;
 use crate::tcp::tls::{handshake, CertificateMode, HandshakeError, MinTlsVersion, TlsError};
 use crate::UnitId;
 
@@ -110,6 +111,35 @@ impl TlsServerConfig {
         let layer = S::into_tls_phys(tokio_rustls::TlsStream::from(stream));
 
         Ok((layer, auth_type))
+    }
+}
+
+impl TcpServer {
+    /// Serve "raw" TLS: the client certificate need not contain the Role extension, and any
+    /// authenticated client may perform every operation the handlers allow
+    ///
+    /// Replaces the TLS configuration and any authorization handler set before.
+    #[must_use]
+    pub fn tls(self, config: TlsServerConfig) -> Self {
+        self.connect_with(TcpServerConnectionHandler::Tls(config, None))
+    }
+
+    /// Serve "Secure Modbus" TLS: the client certificate must contain the Role extension, and
+    /// `handler` authorizes each request for that role
+    ///
+    /// Replaces the TLS configuration and any authorization handler set before.
+    #[must_use]
+    pub fn tls_with_authorization(
+        self,
+        config: TlsServerConfig,
+        handler: Arc<dyn AuthorizationHandler>,
+    ) -> Self {
+        self.connect_with(TcpServerConnectionHandler::Tls(config, Some(handler)))
+    }
+
+    fn connect_with(mut self, connection: TcpServerConnectionHandler) -> Self {
+        self.options.connection = connection;
+        self
     }
 }
 

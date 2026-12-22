@@ -12,13 +12,18 @@ pub(crate) mod response;
 pub(crate) mod session;
 mod spawn;
 pub(crate) mod task;
+mod tcp_server;
 pub(crate) mod types;
 
 pub use address_filter::*;
 pub use control::*;
 pub use handler::*;
 pub use spawn::*;
+pub use tcp_server::*;
 pub use types::*;
+
+#[cfg(feature = "serial")]
+pub use crate::serial::server::RtuServer;
 
 // re-export to the public API
 #[cfg(feature = "enable-tls")]

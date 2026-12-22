@@ -55,25 +55,71 @@ impl TcpServerConnectionHandler {
             }
         }
     }
+
+    /// The span a server's task runs in, which names the address it listens on when it's known
+    pub(crate) fn span(&self, listen: Option<SocketAddr>) -> tracing::Span {
+        let listen = listen.map(tracing::field::debug);
+        match self {
+            Self::Tcp => tracing::info_span!("Modbus-Server-TCP", listen),
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(..) => tracing::info_span!("Modbus-Server-TLS", listen),
+        }
+    }
+
+    /// What the connections are: plain, TLS, or TLS with authorization
+    pub(crate) fn mode(&self) -> &'static str {
+        match self {
+            Self::Tcp => "plain",
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(_, None) => "TLS",
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(_, Some(_)) => "TLS with authorization",
+        }
+    }
 }
 
-/// Create a server handle and the task that serves `listener`, which observes the handle
-pub(crate) fn new_server<T: RequestHandler, L: Listen>(
-    max_sessions: usize,
-    listener: L,
-    handlers: ServerHandlerMap<T>,
-    connection_handler: TcpServerConnectionHandler,
-    filter: AddressFilter,
-    decode: DecodeLevel,
-) -> (ServerHandle, ServerTask<T, L>) {
-    let (handle, control) = pair(decode);
-    let task = ServerTask {
-        acceptor: Acceptor::new(listener),
-        connection_handler,
-        filter,
-        sessions: Sessions::new(max_sessions, handlers, control),
-    };
-    (handle, task)
+/// How many sessions a server built without [`TcpServer::max_sessions`] serves together
+///
+/// [`TcpServer::max_sessions`]: crate::server::TcpServer::max_sessions
+const DEFAULT_MAX_SESSIONS: NonZeroUsize = match NonZeroUsize::new(16) {
+    Some(max) => max,
+    None => NonZeroUsize::MIN,
+};
+
+/// What a TCP or TLS server is built from, once it has its listener
+pub(crate) struct TcpOptions {
+    pub(crate) max_sessions: NonZeroUsize,
+    pub(crate) filter: AddressFilter,
+    pub(crate) decode: DecodeLevel,
+    pub(crate) connection: TcpServerConnectionHandler,
+}
+
+impl TcpOptions {
+    /// The defaults of a [`TcpServer`](crate::server::TcpServer): plain TCP from any peer
+    pub(crate) fn new() -> Self {
+        Self {
+            max_sessions: DEFAULT_MAX_SESSIONS,
+            filter: AddressFilter::Any,
+            decode: DecodeLevel::default(),
+            connection: TcpServerConnectionHandler::Tcp,
+        }
+    }
+
+    /// Create a server handle and the task that serves `listener`, which observes the handle
+    pub(crate) fn build<T: RequestHandler, L: Listen>(
+        self,
+        listener: L,
+        handlers: ServerHandlerMap<T>,
+    ) -> (ServerHandle, ServerTask<T, L>) {
+        let (handle, control) = pair(self.decode);
+        let task = ServerTask {
+            acceptor: Acceptor::new(listener),
+            connection_handler: self.connection,
+            filter: self.filter,
+            sessions: Sessions::new(self.max_sessions, handlers, control),
+        };
+        (handle, task)
+    }
 }
 
 pub(crate) struct ServerTask<T: RequestHandler, L = TcpListener> {
@@ -166,11 +212,11 @@ impl<T> Sessions<T>
 where
     T: RequestHandler,
 {
-    fn new(max_sessions: usize, handlers: ServerHandlerMap<T>, control: ServerObserver) -> Self {
-        let max_sessions = NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
-            tracing::warn!("Max sessions to 0, defaulting to 1");
-            NonZeroUsize::MIN
-        });
+    fn new(
+        max_sessions: NonZeroUsize,
+        handlers: ServerHandlerMap<T>,
+        control: ServerObserver,
+    ) -> Self {
         Self {
             handlers: Arc::new(handlers),
             control,
@@ -234,8 +280,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
-    use crate::server::create_tcp_server_task;
+    use crate::common::test_support::{
+        decode_every_layer, handlers, localhost_listener, mbap, watchdog, DefaultHandler, Stop,
+    };
+    use crate::server::{create_tcp_server_task, TcpServer};
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
     };
@@ -256,13 +304,6 @@ mod tests {
     /// [`READ_COILS`] with a protocol identifier other than Modbus, which ends the session
     const UNKNOWN_PROTOCOL: [u8; 12] = [0, 1, 0xCA, 0xFE, 0, 6, 1, 1, 0, 7, 0, 2];
 
-    struct DefaultHandler;
-    impl RequestHandler for DefaultHandler {}
-
-    fn handlers() -> ServerHandlerMap<DefaultHandler> {
-        ServerHandlerMap::single(UnitId::new(1), DefaultHandler.wrap())
-    }
-
     /// Send [`READ_COILS`] and return the response
     async fn read_coils<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S) -> [u8; 9] {
         client.write_all(&READ_COILS).await.unwrap();
@@ -271,36 +312,29 @@ mod tests {
         response
     }
 
-    /// Spawn a plain TCP server on `listener` with one session
+    const ONE: NonZeroUsize = NonZeroUsize::MIN;
+    const TWO: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+
+    /// A server to build over an in-memory listener, which never binds its address
+    fn in_memory() -> TcpServer {
+        TcpServer::new(SocketAddr::from(([127, 0, 0, 1], 502)))
+    }
+
+    /// Spawn a plain TCP server with the default options on `listener`
     fn spawn_server_on(
         listener: FaultyListener,
     ) -> (crate::server::ServerHandle, tokio::task::JoinHandle<()>) {
-        spawn_server_for(
-            1,
-            listener,
-            TcpServerConnectionHandler::Tcp,
-            AddressFilter::Any,
-            handlers(),
-        )
+        spawn_server_for(in_memory(), listener, handlers())
     }
 
-    /// Spawn a server for `handlers` with up to `max_sessions` on `listener` that admits the peers
-    /// `filter` matches, wired by [`new_server`] and run by `ServerTask::run`
+    /// Spawn the server that `server` configures for `handlers` on `listener`, in place of the
+    /// address it would bind, assembled by [`TcpOptions::build`] and run by `ServerTask::run`
     fn spawn_server_for<T: RequestHandler>(
-        max_sessions: usize,
+        server: TcpServer,
         listener: FaultyListener,
-        connection_handler: TcpServerConnectionHandler,
-        filter: AddressFilter,
         handlers: ServerHandlerMap<T>,
     ) -> (crate::server::ServerHandle, tokio::task::JoinHandle<()>) {
-        let (handle, task) = new_server(
-            max_sessions,
-            listener,
-            handlers,
-            connection_handler,
-            filter,
-            DecodeLevel::nothing(),
-        );
+        let (handle, task) = server.options.build(listener, handlers);
         let task = crate::server::ServerTask::memory(task);
         (handle, tokio::spawn(task.run()))
     }
@@ -320,32 +354,26 @@ mod tests {
     #[cfg(not(any(unix, windows)))]
     const EMFILE: Fault = UNKNOWN;
 
-    fn spawn_server() -> (
+    /// Spawn a plain TCP server with the default options, built by [`TcpServer`] on a real
+    /// listener
+    async fn spawn_server() -> (
         crate::server::ServerHandle,
         tokio::task::JoinHandle<()>,
         SocketAddr,
     ) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let listener = TcpListener::from_std(listener).unwrap();
-
-        let (handle, task) = create_tcp_server_task(
-            1,
-            listener,
-            handlers(),
-            AddressFilter::Any,
-            DecodeLevel::nothing(),
-        );
-
+        let (listener, addr) = localhost_listener().await;
+        let (handle, task) = TcpServer::from_listener(listener)
+            .bind(handlers())
+            .await
+            .unwrap();
         (handle, tokio::spawn(task.run()), addr)
     }
 
-    /// The production server over real sockets
+    /// The production server over real sockets: it serves the listener it was given
     #[tokio::test]
     async fn shutdown_terminates_an_established_session_over_tcp() {
         crate::common::test_support::watchdog(async {
-            let (handle, task, addr) = spawn_server();
+            let (handle, task, addr) = spawn_server().await;
 
             let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
             // exchanging a frame proves the session task is running before we shut it down; otherwise
@@ -385,13 +413,8 @@ mod tests {
         watchdog(async {
             for stop in Stop::ALL {
                 let (listener, mut peers) = FaultyListener::new(&[]);
-                let (handle, task) = spawn_server_for(
-                    2,
-                    listener,
-                    TcpServerConnectionHandler::Tcp,
-                    AddressFilter::Any,
-                    handlers(),
-                );
+                let (handle, task) =
+                    spawn_server_for(in_memory().max_sessions(TWO), listener, handlers());
                 let (mut first, _) = peers.connect();
                 assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
                 let (mut second, _) = peers.connect();
@@ -407,17 +430,14 @@ mod tests {
         .await;
     }
 
+    // catches a bad frame that ends the session without freeing its slot, which the next
+    // connection would then take by evicting the first, and a maximum that isn't the one set
     #[tokio::test(start_paused = true)]
     async fn a_session_ended_by_a_bad_frame_frees_its_slot_for_the_next_connection() {
         watchdog(async {
             let (listener, mut peers) = FaultyListener::new(&[]);
-            let (_handle, _task) = spawn_server_for(
-                2,
-                listener,
-                TcpServerConnectionHandler::Tcp,
-                AddressFilter::Any,
-                handlers(),
-            );
+            let (_handle, _task) =
+                spawn_server_for(in_memory().max_sessions(TWO), listener, handlers());
             let (mut first, _) = peers.connect();
             assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
 
@@ -429,6 +449,14 @@ mod tests {
             let (mut next, _) = peers.connect();
             assert_eq!(read_coils(&mut next).await, ILLEGAL_FUNCTION);
             assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+
+            // the server is full, so a third displaces the first
+            let (mut third, _) = peers.connect();
+            assert_eq!(read_coils(&mut third).await, ILLEGAL_FUNCTION);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut first)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+            assert_eq!(read_coils(&mut next).await, ILLEGAL_FUNCTION);
         })
         .await;
     }
@@ -505,21 +533,16 @@ mod tests {
     }
 
     // catches a server that compares addresses before the filter, which would refuse the mapped
-    // form, a filter that is ignored or applied after the oldest session is evicted, and an
-    // accept loop that a refusal ends
+    // form, a filter that is ignored or applied after the oldest session is evicted, an accept
+    // loop that a refusal ends, and a maximum that isn't the one set
     #[tokio::test(start_paused = true)]
     async fn the_filter_admits_its_address_in_either_form_and_closes_a_refused_peer_alone() {
         // how a dual-stack listener, bound to [::], reports an IPv4 peer
         let mapped = IpAddr::V6(ADMITTED.to_ipv6_mapped());
         watchdog(async {
             let (listener, mut peers) = FaultyListener::new(&[]);
-            let (_handle, _task) = spawn_server_for(
-                1,
-                listener,
-                TcpServerConnectionHandler::Tcp,
-                admits_one_address(),
-                handlers(),
-            );
+            let server = in_memory().max_sessions(ONE).filter(admits_one_address());
+            let (_handle, _task) = spawn_server_for(server, listener, handlers());
             let (mut admitted, _) = peers.connect_from(mapped);
             assert_eq!(read_coils(&mut admitted).await, ILLEGAL_FUNCTION);
 
@@ -530,6 +553,99 @@ mod tests {
 
             let (mut native, _) = peers.connect_from(ADMITTED.into());
             assert_eq!(read_coils(&mut native).await, ILLEGAL_FUNCTION);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut admitted)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+        })
+        .await;
+    }
+
+    // catches a default maximum of fewer sessions, which evicts more than the oldest, and of
+    // more, or none, which evicts no one, and a default filter that refuses a peer
+    #[tokio::test(start_paused = true)]
+    async fn a_server_built_with_the_defaults_serves_sixteen_peers_from_any_address_and_the_next_evicts_the_oldest(
+    ) {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (_handle, _task) = spawn_server_for(in_memory(), listener, handlers());
+            let (mut oldest, _) = peers.connect_from(Ipv4Addr::new(10, 0, 0, 1).into());
+            assert_eq!(read_coils(&mut oldest).await, ILLEGAL_FUNCTION);
+            let mut others = Vec::new();
+            for host in 2..=16 {
+                let (mut peer, _) = peers.connect_from(Ipv4Addr::new(10, 0, 0, host).into());
+                assert_eq!(read_coils(&mut peer).await, ILLEGAL_FUNCTION);
+                others.push(peer);
+            }
+
+            let (mut newest, _) = peers.connect_from(REFUSED.into());
+            assert_eq!(read_coils(&mut newest).await, ILLEGAL_FUNCTION);
+            // the paused clock only moves to the timeout once nothing else can run
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut oldest)).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+            for peer in &mut others {
+                assert_eq!(read_coils(peer).await, ILLEGAL_FUNCTION);
+            }
+        })
+        .await;
+    }
+
+    // catches a setter or an assembly that drops the level, and another default
+    #[test]
+    fn the_server_observes_the_decode_level_it_was_built_with() {
+        for (server, level) in [
+            (in_memory(), DecodeLevel::default()),
+            (
+                in_memory().decode_level(decode_every_layer()),
+                decode_every_layer(),
+            ),
+        ] {
+            let (listener, _peers) = FaultyListener::new(&[]);
+            let (_handle, mut task) = server.options.build(listener, handlers());
+            assert_eq!(task.sessions.control.decode(), level);
+        }
+    }
+
+    // catches a server that binds another address than its own, or fails only once it runs
+    #[tokio::test]
+    async fn binding_an_address_in_use_fails() {
+        let (_listener, addr) = localhost_listener().await;
+        let result = TcpServer::new(addr).bind(handlers()).await;
+        assert_eq!(
+            result.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::AddrInUse)
+        );
+    }
+
+    // catches a maximum of zero taken as the builder's default, under which the second client
+    // evicts no one, and a positive maximum that is clamped to one or otherwise changed
+    #[tokio::test]
+    async fn create_tcp_server_task_serves_its_maximum_and_treats_zero_as_one() {
+        watchdog(async {
+            for (max_sessions, served) in [(0, 1), (2, 2)] {
+                let (listener, addr) = localhost_listener().await;
+                let (_handle, task) = create_tcp_server_task(
+                    max_sessions,
+                    listener,
+                    handlers(),
+                    AddressFilter::Any,
+                    DecodeLevel::nothing(),
+                );
+                tokio::spawn(task.run());
+
+                // one more than the server serves
+                let mut clients = Vec::new();
+                for _ in 0..=served {
+                    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                    clients.push(client);
+                }
+                let received =
+                    tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut clients[0])).await;
+                assert_eq!(received.ok(), Some(Vec::new()), "{max_sessions}");
+                for client in &mut clients[1..] {
+                    assert_eq!(read_coils(client).await, ILLEGAL_FUNCTION, "{max_sessions}");
+                }
+            }
         })
         .await;
     }
@@ -538,14 +654,14 @@ mod tests {
     const PIPE: usize = 4;
 
     /// Up to `max_sessions` sessions, and the handle, which keeps them from stopping
-    fn sessions(max_sessions: usize) -> (ServerHandle, Sessions<DefaultHandler>) {
+    fn sessions(max_sessions: NonZeroUsize) -> (ServerHandle, Sessions<DefaultHandler>) {
         sessions_of(max_sessions, handlers())
     }
 
     /// Up to `max_sessions` sessions serving `handlers`, and the handle, which keeps them from
     /// stopping
     fn sessions_of<T: RequestHandler>(
-        max_sessions: usize,
+        max_sessions: NonZeroUsize,
         handlers: ServerHandlerMap<T>,
     ) -> (ServerHandle, Sessions<T>) {
         let (handle, control) = pair(DecodeLevel::nothing());
@@ -573,7 +689,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_session_started_after_a_shutdown_ends_at_once() {
         watchdog(async {
-            let (handle, mut sessions) = sessions(1);
+            let (handle, mut sessions) = sessions(ONE);
             handle.shutdown();
 
             let mut peer = duplex_session(&mut sessions);
@@ -666,8 +782,10 @@ mod tests {
     /// answers them all and ends at once.
     async fn stop_in_a_handler(how: StopInAHandler) -> (usize, Vec<u8>) {
         let (handler, mut hold) = HeldReads::new();
-        let (_handle, mut sessions) =
-            sessions_of(1, ServerHandlerMap::single(UnitId::new(1), handler.wrap()));
+        let (_handle, mut sessions) = sessions_of(
+            ONE,
+            ServerHandlerMap::single(UnitId::new(1), handler.wrap()),
+        );
         // the pipe holds every request and every answer
         let mut peer = duplex_session_of(&mut sessions, 1024);
         peer.write_all(&read_one_coil(1).repeat(8)).await.unwrap();
@@ -727,7 +845,7 @@ mod tests {
             let (free, _) = HeldReads::new();
             let mut handlers = ServerHandlerMap::single(UnitId::new(1), held.wrap());
             handlers.add(UnitId::new(2), free.wrap());
-            let (_handle, mut sessions) = sessions_of(2, handlers);
+            let (_handle, mut sessions) = sessions_of(TWO, handlers);
 
             let mut evicted = duplex_session(&mut sessions);
             evicted.write_all(&read_one_coil(1)).await.unwrap();
@@ -749,19 +867,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_maximum_of_zero_sessions_admits_one() {
-        watchdog(admission::check_sessions(
-            0,
-            &[
-                admission::Op::Open,
-                admission::Op::Open,
-                admission::Op::Open,
-            ],
-        ))
-        .await;
-    }
-
     /// Sessions against a model of admission: the newest session wins, and a close frees a slot
     mod admission {
         use std::collections::VecDeque;
@@ -775,7 +880,7 @@ mod tests {
 
         /// Something that happens to a server's sessions
         #[derive(Clone, Debug)]
-        pub(super) enum Op {
+        enum Op {
             /// A new session starts
             Open,
             /// The live session at this position, oldest first, closes
@@ -792,7 +897,6 @@ mod tests {
 
         /// The sessions a server should have, each represented by its peer
         struct Model {
-            /// zero is treated as one
             max: usize,
             /// oldest first
             live: VecDeque<DuplexStream>,
@@ -801,9 +905,9 @@ mod tests {
         }
 
         impl Model {
-            fn new(max_sessions: usize) -> Self {
+            fn new(max_sessions: NonZeroUsize) -> Self {
                 Self {
-                    max: max_sessions.max(1),
+                    max: max_sessions.get(),
                     live: VecDeque::new(),
                     ended: Vec::new(),
                 }
@@ -848,7 +952,7 @@ mod tests {
         }
 
         /// Apply `ops` to [`Sessions`] over pipes and to the model, and compare them after each
-        pub(super) async fn check_sessions(max_sessions: usize, ops: &[Op]) {
+        async fn check_sessions(max_sessions: NonZeroUsize, ops: &[Op]) {
             let (_handle, mut sessions) = sessions(max_sessions);
             let mut model = Model::new(max_sessions);
             for op in ops {
@@ -874,9 +978,10 @@ mod tests {
 
             #[test]
             fn the_newest_sessions_are_served_until_they_close(
-                max_sessions in 0usize..=4,
+                max_sessions in 1usize..=4,
                 ops in ops(),
             ) {
+                let max_sessions = NonZeroUsize::new(max_sessions).unwrap();
                 run_paused(check_sessions(max_sessions, &ops));
             }
         }
@@ -926,15 +1031,15 @@ mod tests {
         }
 
         /// A TLS server with one session that admits the peers `filter` matches
+        ///
+        /// Both are set before TLS is selected, which keeps them.
         fn spawn_tls_server_with(filter: AddressFilter) -> Server {
             let (listener, peers) = FaultyListener::new(&[]);
-            let (handle, task) = spawn_server_for(
-                1,
-                listener,
-                TcpServerConnectionHandler::Tls(server_config(MinTlsVersion::V1_2), None),
-                filter,
-                handlers(),
-            );
+            let server = in_memory()
+                .max_sessions(ONE)
+                .filter(filter)
+                .tls(server_config(MinTlsVersion::V1_2));
+            let (handle, task) = spawn_server_for(server, listener, handlers());
             Server {
                 handle,
                 task,
@@ -977,17 +1082,59 @@ mod tests {
         /// them from [`Values`]
         fn spawn_authorizing_server(authorizer: Arc<dyn AuthorizationHandler>) -> Server {
             let (listener, peers) = FaultyListener::new(&[]);
+            let server = in_memory()
+                .max_sessions(ONE)
+                .tls_with_authorization(authority_server(), authorizer);
             let (handle, task) = spawn_server_for(
-                1,
+                server,
                 listener,
-                TcpServerConnectionHandler::Tls(authority_server(), Some(authorizer)),
-                AddressFilter::Any,
                 ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
             );
             Server {
                 handle,
                 task,
                 peers,
+            }
+        }
+
+        // catches a TLS setter that keeps the mode selected before it, and one that resets the
+        // filter, the maximum or the decode level set before it
+        #[test]
+        fn each_tls_setter_replaces_the_mode_and_keeps_the_other_options() {
+            let (authorizer, _checks) = Recorder::denying(&[]);
+            let options = || {
+                in_memory()
+                    .filter(admits_one_address())
+                    .max_sessions(TWO)
+                    .decode_level(decode_every_layer())
+            };
+            let raw = || server_config(MinTlsVersion::V1_2);
+            for (server, mode) in [
+                (
+                    options()
+                        .tls(raw())
+                        .tls_with_authorization(authority_server(), authorizer.clone()),
+                    "TLS with authorization",
+                ),
+                (
+                    options()
+                        .tls(raw())
+                        .tls_with_authorization(authority_server(), authorizer.clone())
+                        .tls(raw()),
+                    "TLS",
+                ),
+            ] {
+                let (listener, _peers) = FaultyListener::new(&[]);
+                let (_handle, mut task) = server.options.build(listener, handlers());
+                assert_eq!(task.connection_handler.mode(), mode);
+                // the default filter admits any address
+                assert!(!task.filter.matches(REFUSED.into()), "{mode}");
+                assert_eq!(task.sessions.max_sessions, TWO, "{mode}");
+                assert_eq!(
+                    task.sessions.control.decode(),
+                    decode_every_layer(),
+                    "{mode}"
+                );
             }
         }
 
@@ -1051,31 +1198,52 @@ mod tests {
             .await;
         }
 
-        /// The production constructor over real sockets: it gives the server the authorization,
-        /// which checks each request for the client's role
+        /// How a test builds an authorizing TLS server on a real listener
+        #[derive(Clone, Copy, Debug)]
+        enum Build {
+            Builder,
+            /// `create_tls_server_task_with_authz`
+            Function,
+        }
+
+        // catches a builder or function that doesn't give the server the authorization, which
+        // would then answer the coils
         #[tokio::test]
         async fn the_authorizing_tls_server_checks_requests_for_the_client_role_over_tcp() {
             watchdog(async {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let addr = listener.local_addr().unwrap();
-                let (authorizer, checks) = Recorder::denying(&[FunctionCode::ReadCoils]);
-                let (_handle, task) = crate::server::create_tls_server_task_with_authz(
-                    1,
-                    listener,
-                    ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
-                    authorizer,
-                    authority_server(),
-                    AddressFilter::Any,
-                    DecodeLevel::nothing(),
-                );
-                tokio::spawn(task.run());
+                for build in [Build::Builder, Build::Function] {
+                    let (listener, addr) = localhost_listener().await;
+                    let (authorizer, checks) = Recorder::denying(&[FunctionCode::ReadCoils]);
+                    let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
+                    let (_handle, task) = match build {
+                        Build::Builder => TcpServer::from_listener(listener)
+                            .tls_with_authorization(authority_server(), authorizer)
+                            .bind(handlers)
+                            .await
+                            .unwrap(),
+                        Build::Function => crate::server::create_tls_server_task_with_authz(
+                            1,
+                            listener,
+                            handlers,
+                            authorizer,
+                            authority_server(),
+                            AddressFilter::Any,
+                            DecodeLevel::nothing(),
+                        ),
+                    };
+                    tokio::spawn(task.run());
 
-                let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-                let mut client = handshake_with(operator(), socket).await.unwrap();
-                assert_eq!(read_register(&mut client).await, REGISTER);
-                // Values would answer the coils
-                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-                assert_eq!(*checks.lock().unwrap(), [register_check(), coils_check()]);
+                    let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+                    let mut client = handshake_with(operator(), socket).await.unwrap();
+                    assert_eq!(read_register(&mut client).await, REGISTER, "{build:?}");
+                    // Values would answer the coils
+                    assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION, "{build:?}");
+                    assert_eq!(
+                        *checks.lock().unwrap(),
+                        [register_check(), coils_check()],
+                        "{build:?}"
+                    );
+                }
             })
             .await;
         }

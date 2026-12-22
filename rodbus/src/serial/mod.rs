@@ -98,7 +98,7 @@ impl OpenPort {
 pub(crate) mod test_util {
     use std::time::Duration;
 
-    use tokio::sync::mpsc::UnboundedSender;
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     use crate::RetryStrategy;
 
@@ -153,10 +153,16 @@ pub(crate) mod test_util {
 
     /// Records each call and always returns [`DELAY`]
     pub(crate) struct RecordingRetry {
-        pub(crate) calls: UnboundedSender<RetryCall>,
+        calls: UnboundedSender<RetryCall>,
     }
 
     impl RecordingRetry {
+        /// A strategy that records the calls a task makes on it, and those calls
+        pub(crate) fn boxed() -> (Box<dyn RetryStrategy>, UnboundedReceiver<RetryCall>) {
+            let (calls, retry) = tokio::sync::mpsc::unbounded_channel();
+            (Box::new(Self { calls }), retry)
+        }
+
         fn record(&mut self, call: RetryCall) {
             self.calls.send(call).ok();
         }
