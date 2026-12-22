@@ -356,12 +356,12 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::client::{Channel, RequestParam, WriteMultiple};
+    use crate::client::{Channel, RequestParam};
     use crate::common::test_support::{
         localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
     };
     use crate::decode::AppDecodeLevel;
-    use crate::error::{AduParseError, FrameParseError};
+    use crate::error::FrameParseError;
     use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
 
@@ -588,24 +588,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn framing_errors_kill_the_session_while_idle() {
-        watchdog(async {
-            let (_channel, mut session) = Setup::tcp().spawn();
-            // a non-Modbus protocol id
-            session
-                .send(&[0x00, 0x00, 0xCA, 0xFE, 0x00, 0x01, 0x01])
-                .await;
-            assert_eq!(
-                session.ended().await,
-                SessionEnd::Failed(SessionFailure::BadFrame(
-                    FrameParseError::UnknownProtocolId(0xCAFE)
-                ))
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn transmit_read_coils_when_requested() {
         watchdog(async {
             let (channel, mut session) = Setup::tcp()
@@ -698,19 +680,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_request_with_a_zero_timeout_is_sent_and_the_session_continues() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_register_within(&channel, 1, Duration::ZERO);
-            // the request fits in the pipe, and the peer takes it before time moves
-            session.expect(&mbap(0, 1, &READ_REGISTER)).await;
-            assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-            a_read_of_coils_is_answered(&channel, &mut session).await;
-        })
-        .await;
-    }
-
     // catches a loop that waits for a timer or another frame before it takes a request queued
     // meanwhile, and one that takes it while the request before it is in flight
     #[tokio::test(start_paused = true)]
@@ -762,33 +731,6 @@ mod tests {
                 assert_eq!(
                     session.ended().await,
                     SessionEnd::Failed(SessionFailure::BadFrame(error))
-                );
-            }
-        })
-        .await;
-    }
-
-    // catches a loop that counts any frame it reads as an answer; the session model covers one
-    // read while idle
-    #[tokio::test(start_paused = true)]
-    async fn a_frame_skipped_during_a_request_doesnt_reset_the_consecutive_timeouts() {
-        watchdog(async {
-            // from another transaction, then from another unit
-            for (tx_id, unit) in [(7, 1), (1, 2)] {
-                let (channel, mut session) =
-                    Setup::tcp().max_timeouts(NonZeroUsize::new(2)).spawn();
-                a_read_of_coils_times_out(&channel, &mut session).await;
-
-                let request = read_coils(&channel);
-                session.expect(&mbap(1, 1, &READ_COILS)).await;
-                session.send(&mbap(tx_id, unit, &COILS_ON_OFF)).await;
-                assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-
-                // a session still running ends with a shutdown instead
-                drop(channel);
-                assert_eq!(
-                    session.ended().await,
-                    SessionEnd::Failed(SessionFailure::MaxTimeouts(2))
                 );
             }
         })
@@ -1000,94 +942,6 @@ mod tests {
         a_partial_response_doesnt_reach_the_next_connection(&[
             0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x01, 0x03,
         ])
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tcp_response_with_another_transaction_id_is_skipped() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let start = Instant::now();
-            let request = read_register(&channel, 2);
-            session.expect(&mbap(0, 2, &READ_REGISTER)).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            session.send(&mbap(1, 2, &register_value(0x1111))).await;
-            session.send(&mbap(0, 2, &register_value(0x2222))).await;
-            assert_eq!(request.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x2222)]));
-            assert_eq!(start.elapsed(), Duration::from_millis(100));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tcp_read_response_whose_byte_count_disagrees_with_its_values_fails_the_read() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_register(&channel, 1);
-            let tx_id = session.tcp_request().await;
-            // the one register, counted as three bytes
-            session
-                .send(&mbap(tx_id, 1, &[0x03, 0x03, 0x12, 0x34]))
-                .await;
-            assert_eq!(
-                request.await.unwrap(),
-                Err(RequestError::BadResponse(
-                    AduParseError::InsufficientBytesForByteCount(3, 2)
-                ))
-            );
-            // the session continues
-            a_read_of_coils_is_answered(&channel, &mut session).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tcp_write_echo_of_a_range_no_request_has_is_a_bad_response() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            // no registers, and two from 0xFFFF
-            let echoes = [
-                [0x10, 0x00, 0x10, 0x00, 0x00],
-                [0x10, 0xFF, 0xFF, 0x00, 0x02],
-            ];
-            for (tx_id, echo) in (0..).zip(echoes) {
-                let channel = channel.clone();
-                let request = tokio::spawn(async move {
-                    channel
-                        .write_multiple_registers(
-                            RequestParam::new(UnitId::new(1), TIMEOUT),
-                            WriteMultiple::from(0x10, vec![0x1234, 0x5678]).unwrap(),
-                        )
-                        .await
-                });
-                session
-                    .expect(&mbap(
-                        tx_id,
-                        1,
-                        &[0x10, 0x00, 0x10, 0x00, 0x02, 0x04, 0x12, 0x34, 0x56, 0x78],
-                    ))
-                    .await;
-                session.send(&mbap(tx_id, 1, &echo)).await;
-                assert_eq!(
-                    request.await.unwrap(),
-                    Err(RequestError::BadResponse(AduParseError::ReplyEchoMismatch))
-                );
-            }
-            // the session continues
-            a_read_of_coils_is_answered(&channel, &mut session).await;
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_request_with_a_timeout_too_long_to_represent_is_answered() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_register_within(&channel, 1, Duration::MAX);
-            session.expect(&mbap(0, 1, &READ_REGISTER)).await;
-            session.send(&mbap(0, 1, &register_value(0x1234))).await;
-            assert_eq!(request.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x1234)]));
-        })
         .await;
     }
 

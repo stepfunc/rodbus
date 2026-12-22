@@ -293,6 +293,9 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     harness.receive(&mbap(2, 1, &register_value(0x1111)));
     assert_eq!(harness.closed(), None);
     harness.send(read(&reads, 1));
+    // nor is a frame from another transaction, or from another unit
+    harness.receive(&mbap(7, 1, &register_value(0x1111)));
+    harness.receive(&mbap(3, 2, &register_value(0x1111)));
     harness.advance(TIMEOUT);
     assert_eq!(reads.take(), [timed_out(), timed_out()]);
     assert_eq!(harness.closed(), Some(Fault::MaxTimeouts(2)));
@@ -316,6 +319,17 @@ fn an_answer_ahead_of_a_bad_header_completes_before_the_session_closes() {
         Polled::Close(Fault::BadFrame(FrameParseError::UnknownProtocolId(1)))
     );
     assert_eq!(reads.take(), [holds(0x1111)]);
+}
+
+// catches a header that's refused only while a request waits for its answer
+#[test]
+fn a_bad_header_read_while_idle_closes_the_session() {
+    let mut harness = Harness::new(Client::tcp(None));
+    harness.receive(&[0x00, 0x00, 0xCA, 0xFE, 0x00, 0x01, 0x01]);
+    assert_eq!(
+        harness.closed(),
+        Some(Fault::BadFrame(FrameParseError::UnknownProtocolId(0xCAFE)))
+    );
 }
 
 // catches a poll that offers a staged request before it processes everything read with it, which
@@ -369,12 +383,12 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 mod rtu {
     use super::*;
     use crate::client::message::{Promise, RequestDetails};
+    use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
     use crate::client::test_support::Completions as Results;
     use crate::common::core_harness::plus;
-    use crate::common::frame::{FrameDestination, FrameHeader};
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::serial::timing::MIN_RTU_SILENCE;
-    use crate::types::Indexed;
+    use crate::types::{AddressRange, Indexed};
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]
@@ -407,48 +421,6 @@ mod rtu {
         assert_eq!(poll(client, quiet_from), Polled::Until(gap_ends));
         assert_eq!(poll(client, just_before), Polled::Until(gap_ends));
         assert_eq!(poll(client, gap_ends), Polled::Transmit(request));
-    }
-
-    #[test]
-    fn an_rtu_frame_answers_only_from_the_same_unit() {
-        // a request to a unit, and a frame read from that unit, carry its address
-        let to = |unit| FrameHeader::new_rtu_header(FrameDestination::UnitId(unit));
-        let unit = UnitId::new(2);
-        assert!(answers(to(unit), to(unit)));
-        assert!(!answers(to(UnitId::new(1)), to(unit)));
-        // nothing answers a broadcast: a frame from address 0 is read as a broadcast
-        let broadcast = to(UnitId::broadcast());
-        assert!(!answers(
-            FrameHeader::new_rtu_header(FrameDestination::Broadcast),
-            broadcast
-        ));
-        assert!(!answers(to(UnitId::new(1)), broadcast));
-    }
-
-    // catches a core that neither processes what was read before it offers the staged request nor
-    // drops it once the request is written, so a whole late answer to the last request, read
-    // together with this one, passes for its own. The poll comes once the line has been quiet for
-    // t3.5, when the request may be offered at once
-    #[test]
-    fn a_late_answer_read_as_the_next_request_is_staged_doesnt_answer_it() {
-        let reads = Reads::new();
-        let mut client = rtu_client();
-        send(&mut client, read(&reads, 1));
-        write(&mut client, at(100), at(100));
-        assert_eq!(poll(&mut client, at(5000)), IDLE);
-        assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
-
-        let late = rtu(1, &register_value(0x1111));
-        feed(&mut client, &late, at(5000), at(5000));
-        send(&mut client, read(&reads, 1));
-        write(&mut client, at(6000), at(6000));
-        poll(&mut client, at(6000));
-        assert_eq!(reads.take(), []);
-
-        let answer = rtu(1, &register_value(0x2222));
-        feed(&mut client, &answer, at(6000), at(6100));
-        assert_eq!(poll(&mut client, at(6100)), IDLE);
-        assert_eq!(reads.take(), [holds(0x2222)]);
     }
 
     /// A client whose read from unit 1 timed out, and which read `late` just before it wrote the
@@ -510,6 +482,21 @@ mod rtu {
         let answer = rtu(1, &register_value(0x2222));
         feed(&mut client, &answer, at(5100), at(5110));
         assert_eq!(poll(&mut client, at(5110)), IDLE);
+        assert_eq!(reads.take(), [holds(0x2222)]);
+    }
+
+    // catches a session that closes, or fails its request, on bytes that can't start a frame
+    #[test]
+    fn an_answer_behind_bytes_that_cant_start_a_frame_is_read() {
+        let reads = Reads::new();
+        let mut harness = Harness::new(rtu_client());
+        harness.send(read(&reads, 2));
+        harness.advance(T3_5);
+        // each of these bytes starts a response whose CRC fails, so each is dropped on its own: the
+        // first two read as exception responses (0xA5 has the exception bit set), the last as a
+        // function 0x02 response with byte count 0x03
+        harness.receive(&[0xA5, 0xA5, 0xA5]);
+        harness.receive(&rtu(2, &register_value(0x2222)));
         assert_eq!(reads.take(), [holds(0x2222)]);
     }
 
@@ -600,23 +587,66 @@ mod rtu {
         assert_eq!(poll(&mut client, at(1100)), waits_until(times_out));
     }
 
-    // catches a broadcast write that times out, that completes early or on a frame it reads, or
-    // whose delay isn't counted from the end of its transmission
-    #[test]
-    fn a_broadcast_write_completes_with_what_it_wrote_once_its_timeout_passed() {
+    /// Broadcast the write `details` makes, which is sent as `pdu`, and check that it completes with
+    /// `wrote` once its timeout passed since the end of its transmission, and that the next request
+    /// is written then
+    fn assert_broadcast_completes<T, F>(details: F, pdu: &[u8], wrote: T)
+    where
+        T: std::fmt::Debug + PartialEq + Send + 'static,
+        F: FnOnce(Promise<T>) -> RequestDetails,
+    {
         let writes = Results::new();
         let mut harness = Harness::new(rtu_client());
-        harness.send(write_register(&writes, 0));
+        let details = details(Promise::new(writes.callback()));
+        harness.send(Request::new(UnitId::broadcast(), TIMEOUT, details));
+        harness.send(read(&Reads::new(), 1));
         harness.advance(T3_5);
-        let pdu = [0x06, 0x00, 0x10, 0x12, 0x34];
-        assert_eq!(harness.take_written(), rtu(0, &pdu));
+        let broadcast = rtu(0, pdu);
+        assert_eq!(harness.take_written(), broadcast);
 
-        harness.receive(&[rtu(1, &pdu), rtu(0, &pdu)].concat());
-        let delay = SENDING.checked_add(TIMEOUT).unwrap();
+        // what a unit would answer, from a unit and from address 0
+        let echo = &pdu[..5];
+        harness.receive(&[rtu(1, echo), rtu(0, echo)].concat());
+        let sending = CHAR_TIME.saturating_mul(broadcast.len().try_into().unwrap());
+        let delay = sending.checked_add(TIMEOUT).unwrap();
         harness.advance(delay.checked_sub(INSTANT).unwrap());
         assert_eq!(writes.take(), []);
+        assert_eq!(harness.take_written(), []);
         harness.advance(INSTANT);
-        assert_eq!(writes.take(), [Ok(Indexed::new(0x10, 0x1234))]);
+        assert_eq!(writes.take(), [Ok(wrote)]);
+        assert_eq!(harness.take_written(), rtu(1, &READ_REGISTER));
+    }
+
+    // catches a broadcast write that times out, that completes early or on a frame it reads, whose
+    // delay isn't counted from the end of its transmission, or that holds the next request longer
+    #[test]
+    fn a_broadcast_write_completes_with_what_it_wrote_once_its_timeout_passed() {
+        let coil = Indexed::new(0x10, true);
+        assert_broadcast_completes(
+            |promise| RequestDetails::write_single_coil(coil, promise),
+            &[0x05, 0x00, 0x10, 0xFF, 0x00],
+            coil,
+        );
+        let register = Indexed::new(0x10, 0x1234);
+        assert_broadcast_completes(
+            |promise| RequestDetails::write_single_register(register, promise),
+            &[0x06, 0x00, 0x10, 0x12, 0x34],
+            register,
+        );
+        let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
+        let coils = LimitedWrite::coils(coils).unwrap();
+        assert_broadcast_completes(
+            |promise| RequestDetails::write_multiple_coils(coils, promise),
+            &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01],
+            AddressRange::try_from(0x10, 2).unwrap(),
+        );
+        let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
+        let registers = LimitedWrite::registers(registers).unwrap();
+        assert_broadcast_completes(
+            |promise| RequestDetails::write_multiple_registers(registers, promise),
+            &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34],
+            AddressRange::try_from(0x10, 1).unwrap(),
+        );
     }
 
     // catches a write that completes unanswered though it wasn't a broadcast: one to a unit, or one
@@ -632,23 +662,25 @@ mod rtu {
         }
     }
 
-    // catches a broadcast read that completes as a broadcast write does, with no values to give
+    // catches an answer taken from another unit, or for a broadcast, from any address, a skipped
+    // frame that restarts the timeout, and a broadcast read that completes as a broadcast write
+    // does, with no values to give
     #[test]
-    fn a_broadcast_read_times_out() {
-        let reads = Reads::new();
-        let mut client = rtu_client();
-        send(&mut client, read(&reads, 0));
-        write(&mut client, at(100), at(100));
+    fn a_read_answered_only_from_other_addresses_times_out() {
+        for unit in [2, 0] {
+            let reads = Reads::new();
+            let mut client = rtu_client();
+            send(&mut client, read(&reads, unit));
+            write(&mut client, at(100), at(100));
 
-        let times_out = plus(at(100), SENDING.checked_add(TIMEOUT).unwrap());
-        feed(
-            &mut client,
-            &rtu(0, &register_value(0x1111)),
-            at(100),
-            at(200),
-        );
-        assert_eq!(poll(&mut client, at(200)), waits_until(times_out));
-        assert_eq!(poll(&mut client, times_out), IDLE);
-        assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+            let times_out = plus(at(100), SENDING.checked_add(TIMEOUT).unwrap());
+            for from in [1, 0] {
+                let other = rtu(from, &register_value(0x1111));
+                feed(&mut client, &other, at(100), at(600));
+                assert_eq!(poll(&mut client, at(600)), waits_until(times_out));
+            }
+            assert_eq!(poll(&mut client, times_out), IDLE);
+            assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+        }
     }
 }
