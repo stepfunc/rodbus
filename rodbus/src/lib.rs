@@ -173,6 +173,7 @@ mod serial;
 pub(crate) mod types;
 
 // re-exports
+pub use crate::client::options::*;
 pub use crate::decode::*;
 pub use crate::error::*;
 pub use crate::exception::*;
