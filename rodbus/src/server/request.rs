@@ -156,15 +156,17 @@ impl<'a> Request<'a> {
         cursor: &'a mut ReadCursor,
     ) -> Result<Self, Rejection> {
         match function {
-            FunctionCode::ReadCoils => Ok(Request::ReadCoils(read_range(cursor)?.of_read_bits()?)),
+            FunctionCode::ReadCoils => {
+                Ok(Request::ReadCoils(ReadBitsRange::new(read_range(cursor)?)?))
+            }
             FunctionCode::ReadDiscreteInputs => Ok(Request::ReadDiscreteInputs(
-                read_range(cursor)?.of_read_bits()?,
+                ReadBitsRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::ReadHoldingRegisters => Ok(Request::ReadHoldingRegisters(
-                read_range(cursor)?.of_read_registers()?,
+                ReadRegistersRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::ReadInputRegisters => Ok(Request::ReadInputRegisters(
-                read_range(cursor)?.of_read_registers()?,
+                ReadRegistersRange::new(read_range(cursor)?)?,
             )),
             FunctionCode::WriteSingleCoil => {
                 let index = cursor.read_u16_be()?;

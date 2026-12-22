@@ -78,17 +78,11 @@ where
 }
 
 fn read_bits_range(start: u16, count: u16) -> ReadBitsRange {
-    AddressRange::try_from(start, count)
-        .unwrap()
-        .of_read_bits()
-        .unwrap()
+    ReadBitsRange::new(AddressRange::try_from(start, count).unwrap()).unwrap()
 }
 
 fn read_registers_range(start: u16, count: u16) -> ReadRegistersRange {
-    AddressRange::try_from(start, count)
-        .unwrap()
-        .of_read_registers()
-        .unwrap()
+    ReadRegistersRange::new(AddressRange::try_from(start, count).unwrap()).unwrap()
 }
 
 fn respond(sent: &Sent, payload: &[u8]) -> Outcome {

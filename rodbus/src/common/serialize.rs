@@ -246,6 +246,7 @@ mod tests {
     use crate::error::{AduParseError, InternalError, InvalidRange};
     use crate::server::request::{BadValue, Rejection, Request, WriteRequest};
     use crate::types::strategies::{packed_bits, packed_registers};
+    use crate::types::{ReadBitsRange, ReadRegistersRange};
 
     fn bytes_of(value: &dyn Serialize) -> Vec<u8> {
         let mut buffer = [0u8; 300];
@@ -551,10 +552,10 @@ mod tests {
 
     /// A read of `bits` from `start` serializes to `expected`
     fn check_packed_bits(start: u16, bits: &[bool], expected: &[u8]) {
-        let range = AddressRange::try_from(start, u16::try_from(bits.len()).unwrap())
-            .unwrap()
-            .of_read_bits()
-            .unwrap();
+        let range = ReadBitsRange::new(
+            AddressRange::try_from(start, u16::try_from(bits.len()).unwrap()).unwrap(),
+        )
+        .unwrap();
         let writer = BitWriter::new(range, |address| {
             Ok(bits[usize::from(address.checked_sub(start).unwrap())])
         });
@@ -563,10 +564,10 @@ mod tests {
 
     /// A read of `values` from `start` serializes to `expected`
     fn check_packed_registers(start: u16, values: &[u16], expected: &[u8]) {
-        let range = AddressRange::try_from(start, u16::try_from(values.len()).unwrap())
-            .unwrap()
-            .of_read_registers()
-            .unwrap();
+        let range = ReadRegistersRange::new(
+            AddressRange::try_from(start, u16::try_from(values.len()).unwrap()).unwrap(),
+        )
+        .unwrap();
         let writer = RegisterWriter::new(range, |address| {
             Ok(values[usize::from(address.checked_sub(start).unwrap())])
         });
@@ -658,10 +659,7 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = AddressRange::try_from(START, count)
-            .unwrap()
-            .of_read_bits()
-            .unwrap();
+        let range = ReadBitsRange::new(AddressRange::try_from(START, count).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
         let writer = BitWriter::new(range, |address| {
             let mut log = asked.take();
@@ -721,10 +719,7 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = AddressRange::try_from(START, 3)
-            .unwrap()
-            .of_read_registers()
-            .unwrap();
+        let range = ReadRegistersRange::new(AddressRange::try_from(START, 3).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
         let writer = RegisterWriter::new(range, |address| {
             let mut log = asked.take();

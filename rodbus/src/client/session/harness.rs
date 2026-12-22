@@ -17,7 +17,7 @@ use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::Wait;
 use crate::error::{RequestError, RequestErrorDetail};
-use crate::types::{AddressRange, Indexed, UnitId};
+use crate::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
 
 /// The response timeout of the requests, unless a test gives another
 pub(super) const TIMEOUT: Duration = Duration::from_secs(1);
@@ -42,7 +42,7 @@ pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request
     Request::read_holding_registers(
         UnitId::new(unit),
         timeout,
-        range.of_read_registers().unwrap(),
+        ReadRegistersRange::new(range).unwrap(),
         reads.sink(),
     )
 }

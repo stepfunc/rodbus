@@ -239,19 +239,19 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{answer, Completions};
-    use crate::{AddressRange, UnitId};
+    use crate::types::{AddressRange, ReadBitsRange, ReadRegistersRange, UnitId};
 
     const UNIT: UnitId = UnitId { value: 1 };
     const TIMEOUT: Duration = Duration::from_secs(1);
 
     fn read_coils(promise: BitsPromise) -> Request {
         let range = AddressRange::try_from(7, 2).unwrap();
-        Request::read_coils(UNIT, TIMEOUT, range.of_read_bits().unwrap(), promise)
+        Request::read_coils(UNIT, TIMEOUT, ReadBitsRange::new(range).unwrap(), promise)
     }
 
     fn read_registers(promise: RegistersPromise) -> Request {
         let range = AddressRange::try_from(7, 2).unwrap();
-        let range = range.of_read_registers().unwrap();
+        let range = ReadRegistersRange::new(range).unwrap();
         Request::read_holding_registers(UNIT, TIMEOUT, range, promise)
     }
 

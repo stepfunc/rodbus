@@ -66,6 +66,14 @@ pub(crate) struct ReadBitsRange {
 }
 
 impl ReadBitsRange {
+    /// The range of a read of coils or discrete inputs: its count is checked against the limit
+    /// before its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    pub(crate) fn new(range: AddressRange) -> Result<Self, InvalidRange> {
+        let limit = crate::constants::limits::MAX_READ_COILS_COUNT;
+        let inner = range.limited(limit, crate::common::bits::num_bytes_for_bits)?;
+        Ok(Self { inner })
+    }
+
     /// retrieve the underlying [AddressRange]
     pub(crate) fn get(self) -> AddressRange {
         self.inner.get()
@@ -85,6 +93,14 @@ pub(crate) struct ReadRegistersRange {
 }
 
 impl ReadRegistersRange {
+    /// The range of a read of registers: its count is checked against the limit before its
+    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    pub(crate) fn new(range: AddressRange) -> Result<Self, InvalidRange> {
+        let limit = crate::constants::limits::MAX_READ_REGISTERS_COUNT;
+        let inner = range.limited(limit, num_bytes_for_registers)?;
+        Ok(Self { inner })
+    }
+
     /// Retrieve the underlying [AddressRange]
     pub(crate) fn get(self) -> AddressRange {
         self.inner.get()
@@ -379,28 +395,6 @@ impl AddressRange {
 
     pub(crate) fn iter(&self) -> AddressIterator {
         AddressIterator::new(self.start, self.count)
-    }
-
-    /// The range of a read of coils or discrete inputs: its count is checked against the limit
-    /// before its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_read_bits(self) -> Result<ReadBitsRange, InvalidRange> {
-        Ok(ReadBitsRange {
-            inner: self.limited(
-                crate::constants::limits::MAX_READ_COILS_COUNT,
-                crate::common::bits::num_bytes_for_bits,
-            )?,
-        })
-    }
-
-    /// The range of a read of registers: its count is checked against the limit before its
-    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_read_registers(self) -> Result<ReadRegistersRange, InvalidRange> {
-        Ok(ReadRegistersRange {
-            inner: self.limited(
-                crate::constants::limits::MAX_READ_REGISTERS_COUNT,
-                num_bytes_for_registers,
-            )?,
-        })
     }
 
     /// The range of a write of multiple coils: its count is checked against the limit before its
@@ -718,11 +712,8 @@ mod tests {
         let addresses = iterator.by_ref().collect();
         Outcome {
             checked: AddressRange::try_from(start, count),
-            read_bits: range
-                .of_read_bits()
-                .map(|read| (read.get(), read.byte_count())),
-            read_registers: range
-                .of_read_registers()
+            read_bits: ReadBitsRange::new(range).map(|read| (read.get(), read.byte_count())),
+            read_registers: ReadRegistersRange::new(range)
                 .map(|read| (read.get(), read.byte_count())),
             write_coils: range
                 .of_write_coils()

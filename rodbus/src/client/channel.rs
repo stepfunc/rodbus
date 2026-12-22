@@ -14,7 +14,7 @@ use crate::client::message::{Command, Request};
 use crate::client::queue::Sender;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::error::*;
-use crate::types::{AddressRange, Indexed, UnitId};
+use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::DecodeLevel;
 
 /// How many requests a client built without `max_queued_requests` queues
@@ -168,7 +168,7 @@ impl Channel {
         param: RequestParam,
         range: AddressRange,
     ) -> Result<Vec<Indexed<bool>>, RequestError> {
-        self.request(param, range.of_read_bits()?, Request::read_coils)
+        self.request(param, ReadBitsRange::new(range)?, Request::read_coils)
             .await
     }
 
@@ -181,8 +181,12 @@ impl Channel {
         param: RequestParam,
         range: AddressRange,
     ) -> Result<Vec<Indexed<bool>>, RequestError> {
-        self.request(param, range.of_read_bits()?, Request::read_discrete_inputs)
-            .await
+        self.request(
+            param,
+            ReadBitsRange::new(range)?,
+            Request::read_discrete_inputs,
+        )
+        .await
     }
 
     /// Read holding registers from the server
@@ -196,7 +200,7 @@ impl Channel {
     ) -> Result<Vec<Indexed<u16>>, RequestError> {
         self.request(
             param,
-            range.of_read_registers()?,
+            ReadRegistersRange::new(range)?,
             Request::read_holding_registers,
         )
         .await
@@ -213,7 +217,7 @@ impl Channel {
     ) -> Result<Vec<Indexed<u16>>, RequestError> {
         self.request(
             param,
-            range.of_read_registers()?,
+            ReadRegistersRange::new(range)?,
             Request::read_input_registers,
         )
         .await

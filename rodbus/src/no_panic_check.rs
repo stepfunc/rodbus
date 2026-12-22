@@ -45,7 +45,9 @@ use crate::exception::ExceptionCode;
 use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
-use crate::types::{AddressRange, BitIterator, Indexed, RegisterIterator, UnitId};
+use crate::types::{
+    AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
+};
 
 fn input() -> Vec<u8> {
     match std::env::var_os("RODBUS_NO_PANIC_INPUT") {
@@ -320,19 +322,19 @@ fn client_request(
     let timeout = Duration::from_secs(1);
     let request = match function {
         FunctionCode::ReadCoils => {
-            let range = range?.of_read_bits().ok()?;
+            let range = ReadBitsRange::new(range?).ok()?;
             session::Request::read_coils(unit, timeout, range, Results::new())
         }
         FunctionCode::ReadDiscreteInputs => {
-            let range = range?.of_read_bits().ok()?;
+            let range = ReadBitsRange::new(range?).ok()?;
             session::Request::read_discrete_inputs(unit, timeout, range, Results::new())
         }
         FunctionCode::ReadHoldingRegisters => {
-            let range = range?.of_read_registers().ok()?;
+            let range = ReadRegistersRange::new(range?).ok()?;
             session::Request::read_holding_registers(unit, timeout, range, Results::new())
         }
         FunctionCode::ReadInputRegisters => {
-            let range = range?.of_read_registers().ok()?;
+            let range = ReadRegistersRange::new(range?).ok()?;
             session::Request::read_input_registers(unit, timeout, range, Results::new())
         }
         FunctionCode::WriteSingleCoil => {
@@ -385,12 +387,12 @@ fn reply(
     let range = AddressRange::try_from(start, count);
     match function {
         FunctionCode::ReadCoils | FunctionCode::ReadDiscreteInputs => {
-            if let Ok(range) = range.and_then(AddressRange::of_read_bits) {
+            if let Ok(range) = range.and_then(ReadBitsRange::new) {
                 written(unit_id, tx_id, field, &BitWriter::new(range, bit), len);
             }
         }
         FunctionCode::ReadHoldingRegisters | FunctionCode::ReadInputRegisters => {
-            if let Ok(range) = range.and_then(AddressRange::of_read_registers) {
+            if let Ok(range) = range.and_then(ReadRegistersRange::new) {
                 written(
                     unit_id,
                     tx_id,

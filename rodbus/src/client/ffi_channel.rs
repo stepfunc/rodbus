@@ -12,6 +12,7 @@ use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Re
 use crate::client::queue::Sender;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
+use crate::types::{ReadBitsRange, ReadRegistersRange};
 use crate::{
     AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
     UnitId,
@@ -78,7 +79,12 @@ impl FfiChannel {
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
         let promise = || BitsPromise::new(callback);
-        self.queue(param, range.of_read_bits(), promise, Request::read_coils)
+        self.queue(
+            param,
+            ReadBitsRange::new(range),
+            promise,
+            Request::read_coils,
+        )
     }
 
     /// Read discrete inputs from the server
@@ -97,7 +103,7 @@ impl FfiChannel {
         let promise = || BitsPromise::new(callback);
         self.queue(
             param,
-            range.of_read_bits(),
+            ReadBitsRange::new(range),
             promise,
             Request::read_discrete_inputs,
         )
@@ -119,7 +125,7 @@ impl FfiChannel {
         let promise = || RegistersPromise::new(callback);
         self.queue(
             param,
-            range.of_read_registers(),
+            ReadRegistersRange::new(range),
             promise,
             Request::read_holding_registers,
         )
@@ -141,7 +147,7 @@ impl FfiChannel {
         let promise = || RegistersPromise::new(callback);
         self.queue(
             param,
-            range.of_read_registers(),
+            ReadRegistersRange::new(range),
             promise,
             Request::read_input_registers,
         )
