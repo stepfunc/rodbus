@@ -13,9 +13,13 @@ bindings for C, C++, .NET and Java are built on it.
 The crate is `no_std` and needs a global allocator. Its Cargo features are off by default:
 
 - **std**: I/O errors from `std::io`, and `RequestHandler::wrap`.
-- **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate. Without it,
-  nothing is logged.
+- **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.
+- **log**: log through the [log](https://crates.io/crates/log) crate instead. It has no spans, so
+  only a decoded frame header shows which transaction id a record belongs to. It can't be enabled
+  with the tracing feature, which the rodbus crate enables.
 - **serialization**: `serde` implementations for the types both roles share.
+
+With neither logging feature, nothing is logged.
 
 [rodbus]: https://docs.rs/rodbus
 

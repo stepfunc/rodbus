@@ -7,19 +7,24 @@
 //! What the crate logs with: the `debug!`, `info!`, `warn!` and `info_span!` macros, in scope
 //! throughout the crate, and the [`Span`] that `info_span!` returns.
 //!
-//! One module here defines the three log macros: `tracing` if that feature is enabled, else
-//! `none`. `tracing` defines the span too, and `no_span` stands in for it otherwise. The rest of
-//! the crate logs the same way with either.
+//! One module here defines the three log macros: `tracing` or `log` if that feature is enabled,
+//! else `none`. Only `tracing` has spans, so it defines those too, and `no_span` defines them for
+//! the other two. The rest of the crate logs the same way with any of them.
 
 #[cfg(not(feature = "tracing"))]
 pub(crate) use self::no_span::*;
 #[cfg(feature = "tracing")]
 pub(crate) use self::tracing::*;
+#[cfg(all(feature = "tracing", feature = "log"))]
+compile_error!("the `log` and `tracing` features of rodbus-core can't be enabled together");
 
+#[cfg(all(feature = "log", not(feature = "tracing")))]
+#[macro_use]
+mod log;
 #[cfg(not(feature = "tracing"))]
 #[macro_use]
 mod no_span;
-#[cfg(not(feature = "tracing"))]
+#[cfg(not(any(feature = "tracing", feature = "log")))]
 #[macro_use]
 mod none;
 #[cfg(feature = "tracing")]
