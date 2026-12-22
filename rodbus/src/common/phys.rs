@@ -4,9 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::PhysDecodeLevel;
 use std::fmt::Write;
+use std::future::Future;
+use std::io::ErrorKind;
+use std::time::Duration;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::decode::PhysDecodeLevel;
+
+/// How long a write may take
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct PhysLayer {
     layer: PhysLayerImpl,
@@ -203,38 +211,42 @@ impl PhysLayer {
         tokio::time::Instant::now()
     }
 
-    /// Write `data`, on a serial port once the line has been quiet for t3.5
-    pub(crate) async fn write(
-        &mut self,
-        data: &[u8],
+    /// Write all of `data`, logging it first, or fail with [`ErrorKind::TimedOut`] if that takes
+    /// longer than [`WRITE_TIMEOUT`]. A TLS stream is flushed within the same time
+    ///
+    /// On a serial port the write starts once the line has been quiet for t3.5. A write that
+    /// fails, or is dropped before it completes, may have sent part of the data, so the session
+    /// ends.
+    pub(crate) fn write<'a>(
+        &'a mut self,
+        data: &'a [u8],
         decode_level: PhysDecodeLevel,
-    ) -> Result<(), std::io::Error> {
+    ) -> impl Future<Output = std::io::Result<()>> + 'a {
         log_tx(decode_level, data);
+        within_write_timeout(self.write_all(data))
+    }
+
+    /// [`Self::write`] without waiting for a serial line's gap: a server session's core keeps it
+    pub(crate) fn write_now<'a>(
+        &'a mut self,
+        data: &'a [u8],
+        decode_level: PhysDecodeLevel,
+    ) -> impl Future<Output = std::io::Result<()>> + 'a {
+        log_tx(decode_level, data);
+        within_write_timeout(self.write_all_now(data))
+    }
+
+    async fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
         match &mut self.layer {
-            PhysLayerImpl::Tcp(x) => x.write_all(data).await,
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(x) => x.write(data).await,
-            #[cfg(feature = "enable-tls")]
-            PhysLayerImpl::Tls(x) => write_flushed(x.as_mut(), data).await,
-            #[cfg(test)]
-            PhysLayerImpl::Mock(x) => x.write_all(data).await,
-            #[cfg(test)]
-            PhysLayerImpl::Duplex(x) => x.write_all(data).await,
-            #[cfg(all(test, feature = "enable-tls"))]
-            PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(all(test, feature = "serial"))]
             PhysLayerImpl::SerialDuplex(x) => x.write(data).await,
+            _ => self.write_all_now(data).await,
         }
     }
 
-    /// Write `data` now, without waiting for a serial line's gap: a server session's core keeps
-    /// it
-    pub(crate) async fn write_now(
-        &mut self,
-        data: &[u8],
-        decode_level: PhysDecodeLevel,
-    ) -> Result<(), std::io::Error> {
-        log_tx(decode_level, data);
+    async fn write_all_now(&mut self, data: &[u8]) -> std::io::Result<()> {
         match &mut self.layer {
             PhysLayerImpl::Tcp(x) => x.write_all(data).await,
             #[cfg(feature = "serial")]
@@ -249,6 +261,21 @@ impl PhysLayer {
             PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(all(test, feature = "serial"))]
             PhysLayerImpl::SerialDuplex(x) => x.write_now(data).await,
+        }
+    }
+}
+
+/// Run `write` for up to [`WRITE_TIMEOUT`]: a peer that stops reading would otherwise hold a session
+/// in it for as long as the connection lasts, since nothing else is done meanwhile
+async fn within_write_timeout<F>(write: F) -> std::io::Result<()>
+where
+    F: Future<Output = std::io::Result<()>>,
+{
+    match tokio::time::timeout(WRITE_TIMEOUT, write).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!("a write didn't complete within {WRITE_TIMEOUT:?}");
+            Err(ErrorKind::TimedOut.into())
         }
     }
 }
@@ -388,6 +415,39 @@ mod tests {
             written.unwrap();
             read.unwrap();
             assert_eq!(received, FRAME);
+        })
+        .await;
+    }
+
+    // catches a write with no timeout, which a peer that stops reading stalls for good, and a
+    // timeout reported as another kind of error
+    #[tokio::test(start_paused = true)]
+    async fn a_write_that_outlasts_the_write_timeout_fails_as_timed_out() {
+        crate::common::test_support::watchdog(async {
+            // room for part of the data, and a peer that reads nothing
+            let (stream, _peer) = tokio::io::duplex(4);
+            let mut phys = PhysLayer::new_duplex(stream);
+
+            let started = tokio::time::Instant::now();
+            let result = phys.write(&[0; 8], PhysDecodeLevel::Nothing).await;
+            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
+            assert_eq!(started.elapsed(), Duration::from_secs(30));
+        })
+        .await;
+    }
+
+    // catches a timeout that covers a TLS write and not its flush, which is what a peer that
+    // stops reading stalls once rustls took the data
+    #[cfg(feature = "enable-tls")]
+    #[tokio::test(start_paused = true)]
+    async fn a_tls_flush_that_outlasts_the_write_timeout_fails_as_timed_out() {
+        crate::common::test_support::watchdog(async {
+            let (mut phys, _client) = tls_over_a_small_pipe().await;
+
+            let started = tokio::time::Instant::now();
+            let result = phys.write(&[0; 260], PhysDecodeLevel::Nothing).await;
+            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
+            assert_eq!(started.elapsed(), Duration::from_secs(30));
         })
         .await;
     }

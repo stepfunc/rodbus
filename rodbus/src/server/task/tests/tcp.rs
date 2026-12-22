@@ -153,6 +153,24 @@ async fn a_stop_ends_a_session_whose_reply_cant_be_written() {
     .await;
 }
 
+// catches a reply written without the write timeout, so a client that stops reading holds its
+// session for as long as the connection lasts
+#[tokio::test(start_paused = true)]
+async fn a_reply_the_peer_never_reads_ends_the_session_at_the_write_timeout() {
+    watchdog(async {
+        let (_handle, control) = pair(DecodeLevel::nothing());
+        let started = tokio::time::Instant::now();
+        let (_peer, task) = session_writing_a_reply(control).await;
+
+        assert_eq!(
+            task.await.unwrap(),
+            SessionEnd::Write(std::io::ErrorKind::TimedOut)
+        );
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
+    })
+    .await;
+}
+
 // catches a write that wins when the stop and the room to write come together, as under
 // tokio-util's own `run_until_cancelled`, which polls the operation first
 #[tokio::test(start_paused = true)]
