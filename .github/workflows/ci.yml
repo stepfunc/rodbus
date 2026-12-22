@@ -587,6 +587,9 @@ jobs:
             echo "❌ tag ${GITHUB_REF_NAME} doesn't match the crate version $VERSION"
             exit 1
           fi
+      # here, since the bindings are published by jobs that don't wait for crates.io
+      - name: Check that a published rodbus-core didn't change without a new version
+        run: .github/scripts/check-core-release.sh
 
   release-docs:
     needs: [release-check]
