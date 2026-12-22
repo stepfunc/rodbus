@@ -108,6 +108,9 @@ pub struct RequestParam {
     /// whatever the channel's limit on consecutive response timeouts.
     ///
     /// A zero timeout is replaced by one millisecond; any other duration is used as given.
+    ///
+    /// [`RequestErrorKind::ResponseTimeout`]: crate::RequestErrorKind::ResponseTimeout
+    /// [`RequestErrorKind::Io`]: crate::RequestErrorKind::Io
     pub response_timeout: Duration,
 }
 
@@ -128,6 +131,8 @@ impl Channel {
     /// called, and until then its requests fail with [`RequestErrorKind::NoConnection`]. One that
     /// is still queued at this call can be sent instead. This returns at once, without waiting for
     /// the connection. It has no effect on a channel that is enabled already or shut down.
+    ///
+    /// [`RequestErrorKind::NoConnection`]: crate::RequestErrorKind::NoConnection
     pub fn enable(&self) {
         self.tx.control().enable();
     }
@@ -143,6 +148,8 @@ impl Channel {
     /// Don't enable the channel again right after this. A request that was still queued can then be
     /// sent on the next connection, and on a serial port a late response to a request that was cut
     /// short can be taken for the response to the next one.
+    ///
+    /// [`RequestErrorKind::NoConnection`]: crate::RequestErrorKind::NoConnection
     pub fn disable(&self) {
         self.tx.control().disable();
     }
@@ -157,6 +164,8 @@ impl Channel {
     /// update it makes, so a [`Listener`](crate::client::Listener) that never completes one keeps
     /// the task alive. Calling this more than once, or after the task has already terminated, has
     /// no effect.
+    ///
+    /// [`RequestErrorKind::Shutdown`]: crate::RequestErrorKind::Shutdown
     pub fn shutdown(&self) {
         self.tx.control().shutdown();
     }

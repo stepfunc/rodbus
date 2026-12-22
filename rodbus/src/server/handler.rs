@@ -102,6 +102,8 @@ where
 /// The server asks only about well-formed requests to units it serves: it refuses a malformed
 /// request before asking, and ignores one for another unit. A denied request is answered
 /// with [`ExceptionCode::IllegalFunction`] and never reaches the [`RequestHandler`].
+///
+/// [`ExceptionCode::IllegalFunction`]: crate::ExceptionCode::IllegalFunction
 pub trait AuthorizationHandler: Send + Sync + 'static {
     /// Moves an authorization handler implementation into an `Arc<dyn AuthorizationHandler>`
     /// suitable for passing to the server

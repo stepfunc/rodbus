@@ -30,6 +30,7 @@ pub use spawn::*;
 pub use tcp_client::*;
 
 pub use crate::retry::*;
+#[doc(inline)]
 pub use rodbus_core::client::WriteMultiple;
 
 #[cfg(feature = "ffi")]

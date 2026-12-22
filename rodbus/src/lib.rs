@@ -172,10 +172,12 @@ pub use crate::maybe_async::*;
 pub use crate::retry::*;
 #[cfg(feature = "serial")]
 pub use crate::serial::*;
+#[doc(inline)]
 pub use rodbus_core::app::{
     constants, AddressRange, BitIterator, ExceptionCode, Indexed, InvalidRange, InvalidRequest,
     RegisterIterator, RequestError, RequestErrorKind, Shutdown, UnitId,
 };
+#[doc(inline)]
 pub use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 
 // internal modules
