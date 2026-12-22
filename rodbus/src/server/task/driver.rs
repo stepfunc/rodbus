@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
-use crate::common::frame::ReadError;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::common::time::{MonotonicTime, TokioClock};
@@ -223,6 +222,21 @@ pub(crate) enum SessionEnd {
     Reply(FormatError),
 }
 
+/// Why reading a request failed
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ReadError {
+    /// Reading from the I/O failed, or the I/O reached its end
+    Io(std::io::ErrorKind),
+    /// The bytes received aren't a valid TCP frame; an RTU session drops such bytes instead
+    BadFrame(FrameParseError),
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.kind())
+    }
+}
+
 impl From<Shutdown> for SessionEnd {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
@@ -233,7 +247,8 @@ impl std::fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Read(err) => RequestError::from(*err).fmt(f),
+            Self::Read(ReadError::Io(kind)) => std::io::Error::from(*kind).fmt(f),
+            Self::Read(ReadError::BadFrame(err)) => err.fmt(f),
             Self::Write(kind) => std::io::Error::from(*kind).fmt(f),
             Self::Reply(err) => err.fmt(f),
         }

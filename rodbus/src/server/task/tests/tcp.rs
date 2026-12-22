@@ -12,7 +12,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
 use super::harness::*;
-use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop};
 use crate::common::time::TokioClock;
@@ -23,7 +22,7 @@ use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::Server;
 #[cfg(feature = "enable-tls")]
 use crate::server::task::AuthorizationType;
-use crate::server::task::{SessionEnd, SessionTask};
+use crate::server::task::{ReadError, SessionEnd, SessionTask};
 #[cfg(feature = "enable-tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 #[cfg(feature = "enable-tls")]

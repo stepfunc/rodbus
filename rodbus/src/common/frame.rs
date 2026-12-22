@@ -10,7 +10,7 @@ use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
 use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
-use crate::error::{FrameParseError, RequestError};
+use crate::error::FrameParseError;
 #[cfg(feature = "serial")]
 use crate::serial::frame::DiscardReason;
 use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
@@ -30,30 +30,6 @@ pub(crate) mod constants {
     #[cfg(feature = "serial")]
     #[expect(clippy::disallowed_macros, reason = "the assert runs at compile time")]
     const _: () = assert!(crate::serial::frame::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
-}
-
-/// Why the reader returned no frame; each ends the session
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ReadError {
-    /// Reading from the I/O failed, or the I/O reached its end
-    Io(std::io::ErrorKind),
-    /// The bytes received aren't a valid TCP frame; an RTU reader drops such bytes instead
-    BadFrame(FrameParseError),
-}
-
-impl From<std::io::Error> for ReadError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err.kind())
-    }
-}
-
-impl From<ReadError> for RequestError {
-    fn from(err: ReadError) -> Self {
-        match err {
-            ReadError::Io(kind) => Self::Io(kind),
-            ReadError::BadFrame(err) => Self::BadFrame(err),
-        }
-    }
 }
 
 /// The length of a PDU, which is never more than [`constants::MAX_PDU_LENGTH`]

@@ -13,7 +13,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::harness::*;
-use crate::common::frame::ReadError;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
@@ -22,7 +21,7 @@ use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::{Harness, Server};
-use crate::server::task::{AuthorizationType, SessionEnd, SessionTask, SessionUnits};
+use crate::server::task::{AuthorizationType, ReadError, SessionEnd, SessionTask, SessionUnits};
 use crate::server::ServerHandle;
 use crate::UnitId;
 
