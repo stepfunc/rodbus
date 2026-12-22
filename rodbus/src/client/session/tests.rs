@@ -412,12 +412,6 @@ mod rtu {
     /// How long a request of 8 bytes, as all of the tests' are, takes to send
     const SENDING: Duration = CHAR_TIME.saturating_mul(8);
 
-    /// A write of 0x1234 to the holding register at 0x10 of `unit`, whose result goes to `writes`
-    fn write_register(writes: &Results<Indexed<u16>>, unit: u8) -> Request<Recorded> {
-        let register = Indexed::new(0x10, 0x1234);
-        Request::write_single_register(UnitId::new(unit), TIMEOUT, register, writes.sink())
-    }
-
     /// A session on a port that opened at the epoch
     fn rtu_client() -> Client<Recorded> {
         Client::rtu(BAUD_RATE, at(0))
@@ -662,17 +656,43 @@ mod rtu {
         );
     }
 
-    // catches a write that completes unanswered though it wasn't a broadcast: one to a unit, or one
-    // to unit id 0 over TCP, which has no broadcast
-    #[test]
-    fn a_write_that_isnt_a_broadcast_times_out() {
+    /// Check that the write `make` makes times out unanswered to a unit, and to unit id 0 over TCP,
+    /// which has no broadcast
+    fn assert_times_out<T, F>(make: F)
+    where
+        T: ::core::fmt::Debug + PartialEq + 'static,
+        F: Fn(UnitId, Duration, Results<T>) -> Request<Recorded>,
+    {
         for (client, unit) in [(rtu_client(), 1), (Client::tcp(None), 0)] {
             let writes = Results::new();
             let mut harness = Harness::new(client);
-            harness.send(write_register(&writes, unit));
+            harness.send(make(UnitId::new(unit), TIMEOUT, writes.sink()));
             harness.advance(Duration::from_secs(2));
             assert_eq!(writes.take(), [Err(TIMED_OUT)]);
         }
+    }
+
+    // catches a write that completes unanswered, as only a broadcast does, though it wasn't one
+    #[test]
+    fn a_write_that_isnt_a_broadcast_times_out() {
+        let coil = Indexed::new(0x10, true);
+        assert_times_out(|unit, timeout, sink| {
+            Request::write_single_coil(unit, timeout, coil, sink)
+        });
+        let register = Indexed::new(0x10, 0x1234);
+        assert_times_out(|unit, timeout, sink| {
+            Request::write_single_register(unit, timeout, register, sink)
+        });
+        assert_times_out(|unit, timeout, sink| {
+            let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
+            let coils = LimitedWrite::coils(coils).unwrap();
+            Request::write_multiple_coils(unit, timeout, coils, sink)
+        });
+        assert_times_out(|unit, timeout, sink| {
+            let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
+            let registers = LimitedWrite::registers(registers).unwrap();
+            Request::write_multiple_registers(unit, timeout, registers, sink)
+        });
     }
 
     // catches an answer taken from another unit, or for a broadcast, from any address, a skipped
