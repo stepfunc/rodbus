@@ -61,7 +61,7 @@ fn main() -> io::Result<()> {
     // a session lasts as long as its connection: a program that connects again makes a new one
     let mut client = Client::tcp(MAX_TIMEOUTS);
     let reason = run_session(&mut client, &mut stream, &mut requests);
-    println!("session ended: {reason:?}");
+    println!("session ended: {reason}");
 
     // every request gets a result: ending the session fails the one still waiting for its answer,
     // and the ones never sent fail here

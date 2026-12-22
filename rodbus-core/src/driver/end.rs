@@ -63,18 +63,23 @@ impl From<std::io::ErrorKind> for IoFault {
 }
 
 /// Why a client's session ended, which decides what the requests without an answer fail with
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum EndReason {
     /// There is no connection, or it was lost without an I/O error to say why
+    #[error("disconnected")]
     Disconnected,
     /// The channel was disabled
+    #[error("disabled")]
     Disabled,
     /// The channel was shut down
+    #[error("shut down")]
     Shutdown,
     /// The core closed the session
+    #[error("{0}")]
     Fault(Fault),
     /// Reading from or writing to the connection or port failed
+    #[error("{0}")]
     Io(IoFault),
 }
 
