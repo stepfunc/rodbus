@@ -7,93 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::exception::ExceptionCode;
-use crate::server::{WriteCoils, WriteRegisters};
+use crate::server::{Authorization, RequestHandler};
 use crate::types::*;
-
-/// Trait implemented by the user to process requests received from the client
-///
-/// Implementations do **NOT** need to validate these requests before they're called: the server
-/// answers a request whose length doesn't match its function, whose byte count disagrees with the
-/// values it carries, whose quantity is zero or above its function's limit (2000 bits or 125
-/// registers for a read, 1968 coils or 123 registers for a write), or whose single coil value
-/// isn't ON or OFF with [`ExceptionCode::IllegalDataValue`], and one whose values are valid but whose range runs past
-/// address 0xFFFF with [`ExceptionCode::IllegalDataAddress`], without calling the handler.
-///
-/// A read calls its method for each address in the requested range, in order, and stops at the
-/// first call that returns an [`ExceptionCode`]. The server then answers the whole request with
-/// that exception.
-///
-/// A method that an implementation doesn't override answers with
-/// [`ExceptionCode::IllegalFunction`].
-pub trait RequestHandler {
-    /// Moves a server handler implementation into an `Arc<Mutex<Box<Self>>>`
-    /// suitable for passing to the server
-    fn wrap(self) -> Arc<Mutex<Box<Self>>>
-    where
-        Self: Sized,
-    {
-        Arc::new(Mutex::new(Box::new(self)))
-    }
-
-    /// Read single coil or return an ExceptionCode
-    fn read_coil(&self, _address: u16) -> Result<bool, ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Read single discrete input or return an ExceptionCode
-    fn read_discrete_input(&self, _address: u16) -> Result<bool, ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Read single holding register or return an ExceptionCode
-    fn read_holding_register(&self, _address: u16) -> Result<u16, ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Read single input register or return an ExceptionCode
-    fn read_input_register(&self, _address: u16) -> Result<u16, ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Write a single coil value
-    fn write_single_coil(&mut self, _value: Indexed<bool>) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Write a single register value
-    fn write_single_register(&mut self, _value: Indexed<u16>) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Write multiple coils
-    fn write_multiple_coils(&mut self, _values: WriteCoils) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-
-    /// Write multiple registers
-    fn write_multiple_registers(&mut self, _values: WriteRegisters) -> Result<(), ExceptionCode> {
-        Err(ExceptionCode::IllegalFunction)
-    }
-}
-
-/// Trait useful for converting None into IllegalDataAddress
-pub trait IllegalAddressConversion<T> {
-    /// convert into a Result of the value
-    fn to_result(self) -> Result<T, ExceptionCode>;
-}
-
-impl<T> IllegalAddressConversion<T> for Option<&T>
-where
-    T: Copy,
-{
-    fn to_result(self) -> Result<T, ExceptionCode> {
-        match self {
-            None => Err(ExceptionCode::IllegalDataAddress),
-            Some(x) => Ok(*x),
-        }
-    }
-}
 
 /// Server handler boxed inside a `Arc<Mutex>`.
 pub type ServerHandlerType<T> = Arc<Mutex<Box<T>>>;
@@ -177,19 +92,6 @@ where
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Mutex<Box<T>>> {
         self.handlers.values().map(Arc::as_ref)
     }
-}
-
-/// Authorization result
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-pub enum Authorization {
-    /// Client is authorized to perform the operation
-    Allow,
-    /// Client is not authorized to perform the operation
-    Deny,
 }
 
 /// Authorization handler used in Modbus Security protocol
@@ -475,6 +377,7 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exception::ExceptionCode;
 
     struct DefaultHandler;
     impl RequestHandler for DefaultHandler {}
@@ -516,50 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn default_handler_returns_illegal_function() {
-        let mut handler = DefaultHandler {};
-        assert_eq!(handler.read_coil(0), Err(ExceptionCode::IllegalFunction));
-        assert_eq!(
-            handler.read_discrete_input(0),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        assert_eq!(
-            handler.read_holding_register(0),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        assert_eq!(
-            handler.read_input_register(0),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        assert_eq!(
-            handler.write_single_coil(Indexed::new(0, true)),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        assert_eq!(
-            handler.write_single_register(Indexed::new(0, 0)),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        let range = AddressRange::try_from(0, 1).unwrap();
-        let coil = [0x01];
-        let mut cursor = scursor::ReadCursor::new(&coil);
-        let coils = WriteCoils::new(range, BitIterator::parse_all(range, &mut cursor).unwrap());
-        assert_eq!(
-            handler.write_multiple_coils(coils),
-            Err(ExceptionCode::IllegalFunction)
-        );
-        let register = [0x12, 0x34];
-        let mut cursor = scursor::ReadCursor::new(&register);
-        let registers = WriteRegisters::new(
-            range,
-            RegisterIterator::parse_all(range, &mut cursor).unwrap(),
-        );
-        assert_eq!(
-            handler.write_multiple_registers(registers),
-            Err(ExceptionCode::IllegalFunction)
-        );
-    }
-
-    #[test]
     fn server_handler_map_returns_old_handler_when_already_present() {
         let mut map = ServerHandlerMap::new();
         assert!(map.add(UnitId::new(1), DefaultHandler {}.wrap()).is_none());
@@ -596,19 +455,6 @@ mod tests {
         assert_eq!(
             lock_handler(map.handler(unit).unwrap()).read_holding_register(0),
             Ok(7)
-        );
-    }
-
-    #[test]
-    fn a_present_value_converts_to_itself() {
-        assert_eq!(Some(&0x1234u16).to_result(), Ok(0x1234));
-    }
-
-    #[test]
-    fn a_missing_value_converts_to_illegal_data_address() {
-        assert_eq!(
-            None::<&u16>.to_result(),
-            Err(ExceptionCode::IllegalDataAddress)
         );
     }
 }

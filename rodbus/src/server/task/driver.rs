@@ -19,9 +19,9 @@ use crate::common::token::{Read, Transmit, Wait};
 use crate::decode::PhysDecodeLevel;
 use crate::error::Shutdown;
 use crate::server::control::ServerObserver;
-use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
+use crate::server::handler::lock_handler;
 use crate::server::session::{Action, ReplyError, RequestKind, Server, Unit, Units};
-use crate::server::Authorization;
+use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
 use crate::{DecodeLevel, UnitId};
 
 /// Runs a server's sessions over the connections or ports it's given, one at a time

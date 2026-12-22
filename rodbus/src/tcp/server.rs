@@ -17,9 +17,8 @@ use tracing::Instrument;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::decode::DecodeLevel;
 use crate::server::control::{pair, ServerObserver};
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::task::{AuthorizationType, SessionTask};
-use crate::server::{AddressFilter, ServerHandle};
+use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::tcp::accept::{Acceptor, Listen};
 
 /// How a server's connections become sessions: plain TCP, or TLS with or without authorization

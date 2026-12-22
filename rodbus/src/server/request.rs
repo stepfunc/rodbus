@@ -10,10 +10,9 @@ use crate::common::traits::{FormatError, Loggable, Serialize};
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, InvalidRange};
 use crate::exception::ExceptionCode;
-use crate::server::handler::RequestHandler;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::session::RequestKind;
-use crate::server::{WriteCoils, WriteRegisters};
+use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
 use crate::types::*;
 
 use scursor::ReadCursor;

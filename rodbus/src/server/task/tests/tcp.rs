@@ -17,13 +17,13 @@ use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
 use crate::decode::DecodeLevel;
 use crate::server::control::{pair, ServerObserver};
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::Server;
 #[cfg(feature = "enable-tls")]
 use crate::server::task::AuthorizationType;
 use crate::server::task::{SessionEnd, SessionTask};
 #[cfg(feature = "enable-tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
+use crate::server::{RequestHandler, ServerHandlerMap};
 #[cfg(feature = "enable-tls")]
 use crate::tcp::tls::server::RoleAuthorizer;
 #[cfg(feature = "enable-tls")]

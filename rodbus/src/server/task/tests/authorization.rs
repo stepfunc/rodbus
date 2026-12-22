@@ -10,10 +10,9 @@ use std::sync::Arc;
 
 use super::harness::Values;
 use crate::server::handler::test_util::{Check, Denies, Recorder};
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::session::{RequestKind, Unit, Units};
 use crate::server::task::{AuthorizationType, SessionUnits};
-use crate::server::Authorization;
+use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
 use crate::tcp::tls::server::RoleAuthorizer;
 use crate::tcp::tls::test_util::ROLE;
 use crate::types::{AddressRange, UnitId};

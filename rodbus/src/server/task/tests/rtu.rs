@@ -19,9 +19,9 @@ use crate::decode::DecodeLevel;
 use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
-use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::ServerHandle;
+use crate::server::{RequestHandler, ServerHandlerMap};
 use crate::UnitId;
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
