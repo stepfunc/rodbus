@@ -13,17 +13,14 @@ use std::sync::Arc;
 
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::InvalidDnsNameError;
-use tracing::Instrument;
 
-use crate::client::{Channel, ClientState, HostAddr, Listener, RetryStrategy};
+use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
-use crate::tcp::client::{create_channel, TcpTaskConnectionHandler};
+use crate::tcp::client::TcpTaskConnectionHandler;
 use crate::tcp::tls::{
     handshake, handshake_timeout, CertificateMode, HandshakeError, MinTlsVersion, TlsError,
     TLS_HANDSHAKE_TIMEOUT,
 };
-
-use crate::ClientOptions;
 
 /// TLS configuration
 pub struct TlsClientConfig {
@@ -39,23 +36,18 @@ impl std::fmt::Debug for TlsClientConfig {
     }
 }
 
-pub(crate) fn spawn_tls_channel(
-    host: HostAddr,
-    connect_retry: Box<dyn RetryStrategy>,
-    tls_config: TlsClientConfig,
-    options: ClientOptions,
-    listener: Box<dyn Listener<ClientState>>,
-) -> Channel {
-    let span = tracing::info_span!("Modbus-Client-TLS", endpoint = ?host);
-    let (handle, task) = create_channel(
-        host,
-        TcpTaskConnectionHandler::Tls(tls_config),
-        connect_retry,
-        options,
-        listener,
-    );
-    tokio::spawn(task.run().instrument(span));
-    handle
+impl TcpClient {
+    /// Connect with TLS
+    ///
+    /// A handshake that takes longer than 5 seconds fails the connection attempt. Replaces the TLS
+    /// configuration set before.
+    ///
+    /// Note: defaults to plain TCP
+    #[must_use]
+    pub fn tls(mut self, config: TlsClientConfig) -> Self {
+        self.config.connection = TcpTaskConnectionHandler::Tls(config);
+        self
+    }
 }
 
 impl TlsClientConfig {

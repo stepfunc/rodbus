@@ -25,15 +25,16 @@ use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions};
 
 /// A server's task, which serves nothing until it runs
 ///
-/// [`TcpServer::bind`](crate::server::TcpServer::bind) and `RtuServer::task` return it with its
-/// [`ServerHandle`]. Drive it to completion by awaiting [`ServerTask::run`], typically from
-/// within [`tokio::spawn`]. The task completes when the associated [`ServerHandle`] is dropped
-/// or [`ServerHandle::shutdown`] is called.
+/// [`TcpServer::bind`](crate::server::TcpServer::bind) and `RtuServer::task`, which needs the
+/// `serial` feature, return it with its [`ServerHandle`]. Drive it to completion by awaiting
+/// [`ServerTask::run`], typically from within [`tokio::spawn`]. The task completes when the
+/// associated [`ServerHandle`] is dropped or [`ServerHandle::shutdown`] is called.
 ///
 /// The task runs in the server's tracing span: `Modbus-Server-TCP` or `Modbus-Server-TLS` with
-/// the address it listens on, or `Modbus-Server-RTU` with the serial port. A task from one of the
-/// `create_*_server_task` functions has no span, so the caller can instrument
-/// [`run`](ServerTask::run) with their own.
+/// the address it listens on, or `Modbus-Server-RTU` with the serial port. `bind` or `task` creates
+/// it, as a child of the span that is current in that call. To log the server under a span of
+/// your own, call `task` or await `bind` inside that span: one that instruments
+/// [`run`](ServerTask::run) isn't its parent.
 pub struct ServerTask<T: RequestHandler> {
     inner: ServerTaskInner<T>,
     span: Span,

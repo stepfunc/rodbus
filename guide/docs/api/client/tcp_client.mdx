@@ -11,8 +11,8 @@ import TabItem from '@theme/TabItem';
 The `ClientChannel` class represents a communication channel for making requests to server devices. The channel presents the same interface regardless of underlying transport. Create a TCP client channel using the `create_tcp` method.
 
 :::note
-In Rust, you can use `spawn_tcp_client_task` to create a channel and spawn its task in the current runtime.
-Otherwise, `create_tcp_client_task_with_options` returns the `Channel` and a `ClientTask`; spawn `task.run()` when ready.
+In Rust, build a `TcpClient`, whose `task` method returns the `Channel` and the client's task, and spawn the `run()` future of
+that task. Apart from the endpoint, the settings below are optional; the API docs describe each one.
 :::
 
 <Tabs

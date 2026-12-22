@@ -175,13 +175,13 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::common::test_support::{
-        decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
+        assert_default_retry, decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
     };
     use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200, UNOPENABLE,
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS,
+        T3_5_AT_1200, UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
-    use crate::{DataBits, FlowControl, Parity, StopBits};
 
     use super::*;
 
@@ -204,28 +204,18 @@ mod tests {
     #[test]
     fn the_task_has_the_path_settings_and_decode_level_it_was_built_with() {
         const PATH: &str = "/dev/ttyUSB7";
-        let settings = SerialSettings {
-            baud_rate: 19200,
-            data_bits: DataBits::Seven,
-            flow_control: FlowControl::Hardware,
-            stop_bits: StopBits::Two,
-            parity: Parity::Even,
-        };
         for (server, level) in [
-            (RtuServer::new(PATH, settings), DecodeLevel::default()),
+            (RtuServer::new(PATH, OTHER_SETTINGS), DecodeLevel::default()),
             (
-                RtuServer::new(PATH, settings).decode_level(decode_every_layer()),
+                RtuServer::new(PATH, OTHER_SETTINGS).decode_level(decode_every_layer()),
                 decode_every_layer(),
             ),
         ] {
             let (_handle, mut task) = server.build(handlers());
             assert_eq!(task.port, PATH);
-            assert_eq!(task.settings, settings);
+            assert_eq!(task.settings, OTHER_SETTINGS);
             assert_eq!(task.session.control.decode(), level);
-            assert_eq!(
-                task.retry.after_failed_connect(),
-                default_retry_strategy().after_failed_connect()
-            );
+            assert_default_retry(task.retry);
         }
     }
 

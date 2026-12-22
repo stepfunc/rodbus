@@ -4,56 +4,151 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use tracing::Instrument;
+use std::num::NonZeroUsize;
+
+use tracing::Span;
 
 use crate::common::phys::PhysLayer;
 use crate::decode::DecodeLevel;
 use crate::serial::SerialSettings;
 
-use crate::client::message::Command;
+use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::task::{ClientFraming, ClientLoop, SessionEnd, StateChange};
-use crate::client::{Channel, ClientTask, Listener, PortState, RetryStrategy};
+use crate::client::{Channel, ClientTask, Listener, NullListener, PortState};
 use crate::common::cancellation::ShutdownSignal;
 use crate::error::Shutdown;
+use crate::retry::{default_retry_strategy, RetryStrategy};
 
-/// Create a channel and the task that serves it, opening the serial port at `path`, and spawn the
-/// task in a span naming the port
-pub(crate) fn spawn_rtu_channel(
-    path: &str,
-    serial_settings: SerialSettings,
-    max_queued_requests: usize,
+/// A Modbus RTU client on a serial port
+///
+/// Set the options, then create the client's [`task`](Self::task) and run it:
+///
+/// ```no_run
+/// # use rodbus::client::*;
+/// # use rodbus::*;
+/// # async fn start() -> Result<(), Shutdown> {
+/// let (channel, task) = RtuClient::new("/dev/ttyS0", SerialSettings::default()).task();
+/// tokio::spawn(task.run());
+/// // the channel is created disabled, and this only asks the client to open the port
+/// channel.enable().await?;
+/// // dropping every handle of the channel shuts the client down
+/// # Ok(())
+/// # }
+/// ```
+///
+/// [`Channel::enable`] returns once it is queued for the task, not once the port is open, and a
+/// request made before the port is open can fail with
+/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the port is
+/// open, set a [`listener`](Self::listener) and wait for [`PortState::Open`].
+pub struct RtuClient {
+    path: String,
+    settings: SerialSettings,
     retry: Box<dyn RetryStrategy>,
-    decode: DecodeLevel,
     listener: Box<dyn Listener<PortState>>,
-) -> Channel {
-    let (handle, task) = create_rtu_channel(
-        path,
-        serial_settings,
-        max_queued_requests,
-        retry,
-        decode,
-        listener,
-    );
-    tokio::spawn(
-        task.run()
-            .instrument(tracing::info_span!("Modbus-Client-RTU", "port" = ?path)),
-    );
-    handle
+    decode: DecodeLevel,
+    max_queued_requests: usize,
 }
 
-/// Create a channel and the task that serves it, opening the serial port at `path`
-pub(crate) fn create_rtu_channel(
-    path: &str,
-    serial_settings: SerialSettings,
-    max_queued_requests: usize,
-    retry: Box<dyn RetryStrategy>,
-    decode: DecodeLevel,
-    listener: Box<dyn Listener<PortState>>,
-) -> (Channel, ClientTask) {
-    let (tx, rx) = crate::channel::bounded(max_queued_requests);
-    let (shutdown, signal) = crate::common::cancellation::pair();
-    let task = SerialChannelTask::new(path, serial_settings, rx, retry, decode, listener);
-    (Channel { tx, shutdown }, ClientTask::serial(task, signal))
+impl RtuClient {
+    /// A client on the serial port at `path`, generally `/dev/ttyS0` on Linux and `COM1` on
+    /// Windows, opened with `settings`
+    pub fn new<P: Into<String>>(path: P, settings: SerialSettings) -> Self {
+        Self {
+            path: path.into(),
+            settings,
+            retry: default_retry_strategy(),
+            listener: NullListener::create(),
+            decode: DecodeLevel::default(),
+            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
+        }
+    }
+
+    /// Set when to reopen the port after it can't be opened or fails
+    ///
+    /// Note: defaults to [`default_retry_strategy()`]
+    #[must_use]
+    pub fn retry(mut self, retry: Box<dyn RetryStrategy>) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Set the listener that is told each [`PortState`] of the serial port
+    ///
+    /// Note: defaults to none
+    #[must_use]
+    pub fn listener(mut self, listener: Box<dyn Listener<PortState>>) -> Self {
+        self.listener = listener;
+        self
+    }
+
+    /// Set the decode level, which [`Channel::set_decode_level`] changes later
+    ///
+    /// Note: defaults to [`DecodeLevel::default()`]
+    #[must_use]
+    pub fn decode_level(mut self, level: DecodeLevel) -> Self {
+        self.decode = level;
+        self
+    }
+
+    /// Set the maximum number of queued requests
+    ///
+    /// The client sends one request at a time, and a request made while the queue is full waits
+    /// for room. Values above what the runtime supports
+    /// (`tokio::sync::Semaphore::MAX_PERMITS`) are treated as that maximum.
+    ///
+    /// Note: defaults to 16
+    #[must_use]
+    pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
+        self.max_queued_requests = max.get();
+        self
+    }
+
+    /// Create the channel that makes requests, and the client's task
+    ///
+    /// The channel is created disabled, and the task opens the port once it runs and
+    /// [`Channel::enable`] was called. That call doesn't wait for the port: a request made before
+    /// the [`listener`](Self::listener) is told [`PortState::Open`] can fail with
+    /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
+    /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
+    pub fn task(self) -> (Channel, ClientTask) {
+        let span = tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path);
+        self.with_span(span)
+    }
+
+    /// Create the channel and its task, which runs in `span`
+    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
+        let (channel, task, shutdown) = self.build();
+        (channel, ClientTask::serial(task, shutdown, span))
+    }
+
+    /// Create a channel, the task that serves it, and the signal by which the channel stops the
+    /// task
+    fn build(self) -> (Channel, SerialChannelTask, ShutdownSignal) {
+        let (tx, rx) = crate::channel::bounded(self.max_queued_requests);
+        let (shutdown, signal) = crate::common::cancellation::pair();
+        let framing = ClientFraming::Rtu {
+            baud_rate: self.settings.baud_rate,
+        };
+        let task = SerialChannelTask {
+            path: self.path,
+            serial_settings: self.settings,
+            retry: self.retry,
+            client_loop: ClientLoop::new(rx, framing, self.decode),
+            listener: self.listener,
+        };
+        (Channel { tx, shutdown }, task, signal)
+    }
+}
+
+impl std::fmt::Debug for RtuClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RtuClient")
+            .field("path", &self.path)
+            .field("settings", &self.settings)
+            .field("decode_level", &self.decode)
+            .field("max_queued_requests", &self.max_queued_requests)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(crate) struct SerialChannelTask {
@@ -65,29 +160,6 @@ pub(crate) struct SerialChannelTask {
 }
 
 impl SerialChannelTask {
-    pub(crate) fn new(
-        path: &str,
-        serial_settings: SerialSettings,
-        rx: crate::channel::Receiver<Command>,
-        retry: Box<dyn RetryStrategy>,
-        decode: DecodeLevel,
-        listener: Box<dyn Listener<PortState>>,
-    ) -> Self {
-        Self {
-            path: path.to_string(),
-            serial_settings,
-            retry,
-            client_loop: ClientLoop::new(
-                rx,
-                ClientFraming::Rtu {
-                    baud_rate: serial_settings.baud_rate,
-                },
-                decode,
-            ),
-            listener,
-        }
-    }
-
     /// Run until every handle is dropped or shutdown is requested, then fail everything still
     /// queued and report the terminal state
     pub(crate) async fn run_until_shutdown(mut self, shutdown: ShutdownSignal) {
@@ -156,32 +228,21 @@ impl SerialChannelTask {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::sync::mpsc::error::TryRecvError;
+pub(crate) mod test_util {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-    use tokio::time::Instant;
 
-    use crate::client::{Channel, NullListener, RequestParam};
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::decode_every_layer;
     use crate::maybe_async::MaybeAsync;
-    use crate::retry::default_retry_strategy;
-    use crate::{AddressRange, Indexed, RequestError, UnitId};
-
-    use crate::client::message::Setting;
+    use crate::serial::test_util::{RecordingRetry, RetryCall, OTHER_SETTINGS};
 
     use super::*;
-    use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
-    };
 
-    /// A response timeout long enough that a request failing before it elapses wasn't timed out
-    const NEVER: Duration = Duration::from_secs(3600);
+    /// The path of the clients that tests build without opening it
+    pub(crate) const PATH: &str = "/dev/ttyUSB7";
 
-    struct StateRecorder {
-        states: UnboundedSender<PortState>,
+    /// Records each state of a port
+    pub(crate) struct StateRecorder {
+        pub(crate) states: UnboundedSender<PortState>,
     }
 
     impl Listener<PortState> for StateRecorder {
@@ -190,6 +251,67 @@ mod tests {
             MaybeAsync::ready(())
         }
     }
+
+    /// What a retry strategy and a listener of [`recorders`] record
+    pub(crate) struct Recorded {
+        retry: UnboundedReceiver<RetryCall>,
+        states: UnboundedReceiver<PortState>,
+    }
+
+    /// A retry strategy and a listener, and what they record
+    pub(crate) fn recorders() -> (
+        Box<dyn RetryStrategy>,
+        Box<dyn Listener<PortState>>,
+        Recorded,
+    ) {
+        let (strategy, retry) = RecordingRetry::boxed();
+        let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
+        let listener = Box::new(StateRecorder { states: states_tx });
+        (strategy, listener, Recorded { retry, states })
+    }
+
+    /// Check that `client`, a client on [`PATH`] with [`OTHER_SETTINGS`], builds a task that decodes
+    /// every layer, with a queue of `queued` requests and the [`recorders`] of `recorded`
+    pub(crate) async fn assert_built_with(
+        client: RtuClient,
+        mut recorded: Recorded,
+        queued: usize,
+    ) {
+        let (channel, mut task, _signal) = client.build();
+        assert_eq!(task.path, PATH);
+        assert_eq!(task.serial_settings, OTHER_SETTINGS);
+        assert_eq!(channel.tx.max_capacity(), queued);
+        assert_eq!(task.client_loop.decode, decode_every_layer());
+        task.retry.reset();
+        assert_eq!(recorded.retry.try_recv(), Ok(RetryCall::Reset));
+        task.listener.update(PortState::Open).get().await;
+        assert_eq!(recorded.states.try_recv(), Ok(PortState::Open));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::mpsc::error::TryRecvError;
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+    use tokio::time::Instant;
+
+    use crate::client::RequestParam;
+    use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
+    use crate::maybe_async::MaybeAsync;
+    use crate::{AddressRange, Indexed, RequestError, UnitId};
+
+    use super::*;
+    use crate::serial::test_util::{
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
+    };
+
+    use super::test_util::StateRecorder;
+
+    /// A response timeout long enough that a request failing before it elapses wasn't timed out
+    const NEVER: Duration = Duration::from_secs(3600);
 
     /// A running channel whose port can't be opened
     struct UnopenablePort {
@@ -204,14 +326,10 @@ mod tests {
     async fn enabled_unopenable_port() -> UnopenablePort {
         let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
         let (strategy, retry) = RecordingRetry::boxed();
-        let (channel, task) = create_rtu_channel(
-            UNOPENABLE,
-            SerialSettings::default(),
-            16,
-            strategy,
-            DecodeLevel::nothing(),
-            Box::new(StateRecorder { states: states_tx }),
-        );
+        let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
+            .retry(strategy)
+            .listener(Box::new(StateRecorder { states: states_tx }))
+            .task();
         let task = tokio::spawn(task.run());
         let mut port = UnopenablePort {
             channel,
@@ -225,6 +343,42 @@ mod tests {
         assert_eq!(port.states.recv().await, Some(PortState::Wait(DELAY)));
         assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
         port
+    }
+
+    // catches another default queue capacity, decode level or retry strategy, or one already
+    // advanced
+    #[test]
+    fn a_client_built_with_no_options_has_the_documented_defaults() {
+        let (channel, task, _signal) = RtuClient::new("unused", SerialSettings::default()).build();
+
+        assert_eq!(channel.tx.max_capacity(), 16);
+        assert_eq!(task.client_loop.decode, DecodeLevel::default());
+        assert_default_retry(task.retry);
+    }
+
+    // catches a client that drops or replaces the path, the settings or an option, and a setter that
+    // resets any other option: each of two setters is called after the other in one of the orders
+    #[tokio::test]
+    async fn the_task_has_every_option_in_whatever_order_they_are_set() {
+        const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+        for reversed in [false, true] {
+            let (retry, listener, recorded) = test_util::recorders();
+            let client = RtuClient::new(test_util::PATH, OTHER_SETTINGS);
+            let client = if reversed {
+                client
+                    .max_queued_requests(QUEUED)
+                    .decode_level(decode_every_layer())
+                    .listener(listener)
+                    .retry(retry)
+            } else {
+                client
+                    .retry(retry)
+                    .listener(listener)
+                    .decode_level(decode_every_layer())
+                    .max_queued_requests(QUEUED)
+            };
+            test_util::assert_built_with(client, recorded, QUEUED.get()).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -339,22 +493,11 @@ mod tests {
         // t3.5 at that rate, in whole nanoseconds
         const T3_5: Duration = Duration::from_nanos(64_166_665);
         watchdog(async {
-            let (tx, rx) = crate::channel::bounded(1);
-            let channel = Channel {
-                tx,
-                shutdown: crate::common::cancellation::pair().0,
+            let settings = SerialSettings {
+                baud_rate: BAUD_RATE,
+                ..SerialSettings::default()
             };
-            let mut task = SerialChannelTask::new(
-                "unused",
-                SerialSettings {
-                    baud_rate: BAUD_RATE,
-                    ..SerialSettings::default()
-                },
-                rx,
-                default_retry_strategy(),
-                DecodeLevel::nothing(),
-                NullListener::create(),
-            );
+            let (channel, mut task, _signal) = RtuClient::new("unused", settings).build();
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
                 let port = PhysLayer::new_duplex(port);
@@ -402,21 +545,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_interrupts_a_pending_listener_notification() {
         watchdog(async {
-            let (_tx, rx) = crate::channel::bounded(1);
             let (states, mut state_rx) = tokio::sync::mpsc::unbounded_channel();
-            let task = SerialChannelTask::new(
-                "unused",
-                SerialSettings::default(),
-                rx,
-                default_retry_strategy(),
-                DecodeLevel::nothing(),
-                Box::new(BlockingDisabledListener { states }),
-            );
-            let (cancellation, signal) = crate::common::cancellation::pair();
-            let task = tokio::spawn(task.run_until_shutdown(signal));
+            let (channel, task) = RtuClient::new("unused", SerialSettings::default())
+                .listener(Box::new(BlockingDisabledListener { states }))
+                .task();
+            let task = tokio::spawn(task.run());
 
             assert_eq!(state_rx.recv().await, Some(PortState::Disabled));
-            cancellation.cancel();
+            channel.shutdown();
 
             task.await.unwrap();
             assert_eq!(state_rx.recv().await, Some(PortState::Shutdown));
@@ -454,17 +590,12 @@ mod tests {
         watchdog(async {
             let (states_tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-            let (channel, task) = create_rtu_channel(
-                UNOPENABLE,
-                SerialSettings::default(),
-                16,
-                default_retry_strategy(),
-                DecodeLevel::nothing(),
-                Box::new(HoldingListener {
+            let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
+                .listener(Box::new(HoldingListener {
                     states: states_tx,
                     release: Some(release_rx),
-                }),
-            );
+                }))
+                .task();
             let task = tokio::spawn(task.run());
             // the task is held in its first notification, so requests stay queued
             assert_eq!(states.recv().await, Some(PortState::Disabled));
@@ -529,33 +660,28 @@ mod tests {
 
     impl PipePort {
         /// A port whose peer, watched by the listener, first closes its end if `peer_closes`,
-        /// and the only handle sending the task commands
-        async fn new(peer_closes: bool) -> (Self, tokio::sync::mpsc::Sender<Command>) {
+        /// and the only handle of its channel
+        async fn new(peer_closes: bool) -> (Self, Channel) {
             let (port, mut peer) = tokio::io::duplex(64);
             if peer_closes {
                 tokio::io::AsyncWriteExt::shutdown(&mut peer).await.unwrap();
             }
-            let (commands, rx) = crate::channel::bounded(16);
             let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
             let (strategy, retry) = RecordingRetry::boxed();
-            let task = SerialChannelTask::new(
-                "unused",
-                SerialSettings::default(),
-                rx,
-                strategy,
-                DecodeLevel::nothing(),
-                Box::new(PortWatcher {
+            let (channel, task, _signal) = RtuClient::new("unused", SerialSettings::default())
+                .retry(strategy)
+                .listener(Box::new(PortWatcher {
                     states: states_tx,
                     peer,
-                }),
-            );
+                }))
+                .build();
             let port = Self {
                 task,
                 port: PhysLayer::new_duplex(port),
                 states,
                 retry,
             };
-            (port, commands)
+            (port, channel)
         }
 
         /// Run the port until `run_port` returns, and return the result with how long it took
@@ -598,7 +724,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn when_the_peer_closes_the_port_is_dropped_before_waiting_after_disconnect() {
         watchdog(async {
-            let (port, _commands) = PipePort::new(true).await;
+            let (port, _channel) = PipePort::new(true).await;
 
             // the end of file is an I/O error, which ends an RTU session; bad frames don't
             let (result, elapsed, recorded) = port.run().await;
@@ -622,10 +748,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn disabling_an_open_port_returns_at_once_without_waiting_to_reopen_it() {
         watchdog(async {
-            let (port, commands) = PipePort::new(false).await;
-            for setting in [Setting::Enable, Setting::Disable] {
-                commands.send(Command::Setting(setting)).await.unwrap();
-            }
+            let (port, channel) = PipePort::new(false).await;
+            channel.enable().await.unwrap();
+            channel.disable().await.unwrap();
 
             let (result, elapsed, recorded) = port.run().await;
 
@@ -645,8 +770,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dropping_every_handle_while_the_port_is_open_shuts_down_at_once() {
         watchdog(async {
-            let (port, commands) = PipePort::new(false).await;
-            drop(commands);
+            let (port, channel) = PipePort::new(false).await;
+            drop(channel);
 
             let (result, elapsed, recorded) = port.run().await;
 

@@ -1,0 +1,154 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+use std::num::NonZeroUsize;
+
+use tracing::Span;
+
+use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
+use crate::common::cancellation::ShutdownSignal;
+use crate::decode::DecodeLevel;
+use crate::retry::RetryStrategy;
+use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
+use crate::ChannelLoggingMode;
+
+/// A Modbus TCP client, or a TLS one once `tls` selects it
+///
+/// The `tls` method needs the `tls` or `tls-aws-lc` feature. Set the options, then create the
+/// client's [`task`](Self::task) and run it:
+///
+/// ```no_run
+/// # use rodbus::client::*;
+/// # use rodbus::*;
+/// # async fn start() -> Result<(), Shutdown> {
+/// let (channel, task) = TcpClient::new(HostAddr::dns("device.local".to_string(), 502)).task();
+/// tokio::spawn(task.run());
+/// // the channel is created disabled, and this only asks the client to connect
+/// channel.enable().await?;
+/// // dropping every handle of the channel shuts the client down
+/// # Ok(())
+/// # }
+/// ```
+///
+/// [`Channel::enable`] returns once it is queued for the task, not once the client is connected,
+/// and a request made before the client is connected can fail with
+/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the client is
+/// connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
+pub struct TcpClient {
+    host: HostAddr,
+    pub(crate) config: TcpClientConfig,
+}
+
+impl TcpClient {
+    /// A client of the server at `host`
+    pub fn new(host: HostAddr) -> Self {
+        Self {
+            host,
+            config: TcpClientConfig::new(),
+        }
+    }
+
+    /// Set when to reconnect after a connection attempt or a connection fails
+    ///
+    /// Note: defaults to [`default_retry_strategy()`](crate::default_retry_strategy)
+    #[must_use]
+    pub fn retry(mut self, retry: Box<dyn RetryStrategy>) -> Self {
+        self.config.retry = retry;
+        self
+    }
+
+    /// Set the listener that is told each [`ClientState`] of the connection
+    ///
+    /// Note: defaults to none
+    #[must_use]
+    pub fn listener(mut self, listener: Box<dyn Listener<ClientState>>) -> Self {
+        self.config.listener = listener;
+        self
+    }
+
+    /// Set the decode level, which [`Channel::set_decode_level`] changes later
+    ///
+    /// Note: defaults to [`DecodeLevel::default()`]
+    #[must_use]
+    pub fn decode_level(mut self, level: DecodeLevel) -> Self {
+        self.config.options.decode_level = level;
+        self
+    }
+
+    /// Set the maximum number of queued requests
+    ///
+    /// The client sends one request at a time, and a request made while the queue is full waits
+    /// for room. Values above what the runtime supports
+    /// (`tokio::sync::Semaphore::MAX_PERMITS`) are treated as that maximum.
+    ///
+    /// Note: defaults to 16
+    #[must_use]
+    pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
+        self.config.options.max_queued_requests = max.get();
+        self
+    }
+
+    /// Set how many consecutive response timeouts make the client reconnect
+    ///
+    /// Useful for detecting dead TCP connections where the remote device stops responding
+    /// but doesn't send a proper FIN/RST (e.g., due to network issues or third-party interference).
+    /// The count starts at zero on each new connection, and resets whenever a request ends other
+    /// than by a response timeout, including with an exception or a malformed response.
+    ///
+    /// Note: defaults to no limit
+    #[must_use]
+    pub fn max_response_timeouts(mut self, max: NonZeroUsize) -> Self {
+        self.config.options.max_timeouts = Some(max);
+        self
+    }
+
+    /// Set how the client logs events of the connection, such as failed attempts
+    ///
+    /// Note: defaults to [`ChannelLoggingMode::Verbose`]
+    #[must_use]
+    pub fn channel_logging(mut self, mode: ChannelLoggingMode) -> Self {
+        self.config.options.channel_logging = mode;
+        self
+    }
+
+    /// Create the channel that makes requests, and the client's task
+    ///
+    /// The channel is created disabled, and the task connects once it runs and
+    /// [`Channel::enable`] was called. That call doesn't wait for the connection: a request made
+    /// before the [`listener`](Self::listener) is told [`ClientState::Connected`] can fail with
+    /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
+    /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
+    pub fn task(self) -> (Channel, ClientTask) {
+        let span = self.config.connection.span(&self.host);
+        self.with_span(span)
+    }
+
+    /// Create the channel and its task, which runs in `span`
+    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
+        let (channel, task, shutdown) = self.build();
+        (channel, ClientTask::tcp(task, shutdown, span))
+    }
+
+    /// Create a channel, the task that serves it, and the signal by which the channel stops the
+    /// task
+    pub(crate) fn build(self) -> (Channel, TcpChannelTask, ShutdownSignal) {
+        self.config.build(self.host)
+    }
+}
+
+impl std::fmt::Debug for TcpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let options = &self.config.options;
+        f.debug_struct("TcpClient")
+            .field("host", &self.host)
+            .field("mode", &format_args!("{}", self.config.connection.mode()))
+            .field("decode_level", &options.decode_level)
+            .field("max_queued_requests", &options.max_queued_requests)
+            .field("max_response_timeouts", &options.max_timeouts)
+            .field("channel_logging", &options.channel_logging)
+            .finish_non_exhaustive()
+    }
+}

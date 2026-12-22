@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::decode::AppDecodeLevel;
 use crate::error::{AduParseError, InvalidRange};
 use crate::DecodeLevel;
@@ -579,7 +580,8 @@ pub enum ChannelLoggingMode {
     StateChanges,
 }
 
-/// A ClientOptions builder
+/// The options of a TCP or TLS client, as the functions that `TcpClient` replaces take them
+#[doc(hidden)]
 #[derive(Copy, Clone, Debug)]
 pub struct ClientOptions {
     pub(crate) channel_logging: ChannelLoggingMode,
@@ -640,7 +642,7 @@ impl Default for ClientOptions {
     fn default() -> Self {
         Self {
             channel_logging: ChannelLoggingMode::default(),
-            max_queued_requests: 16,
+            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
             decode_level: DecodeLevel::default(),
             max_timeouts: None,
         }

@@ -138,8 +138,8 @@ impl ClientFraming {
 /// the handles in between
 pub(crate) struct ClientLoop {
     rx: crate::channel::Receiver<Command>,
-    framing: ClientFraming,
-    decode: DecodeLevel,
+    pub(crate) framing: ClientFraming,
+    pub(crate) decode: DecodeLevel,
     enabled: bool,
 }
 
