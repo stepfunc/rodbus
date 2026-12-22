@@ -352,7 +352,8 @@ impl RtuParser {
                 warn!("discarded {} bytes before a frame", count)
             }
         }
-        #[cfg(test)]
+        // left out of the no-panic check, which links this build: a `Vec` can panic as it grows
+        #[cfg(all(test, not(rodbus_no_panic)))]
         self.reports.push(report);
     }
 
@@ -385,12 +386,6 @@ impl RtuParser {
                 );
             }
         }
-    }
-
-    /// Everything reported so far
-    #[cfg(test)]
-    pub(crate) fn reports(&self) -> &[DiscardReport] {
-        &self.reports
     }
 
     /// How many bytes were dropped since the last frame, and why the first was, until that is
@@ -504,6 +499,13 @@ mod tests {
     use crate::test_support::with_crc;
 
     use super::*;
+
+    impl RtuParser {
+        /// Everything reported so far
+        pub(crate) fn reports(&self) -> &[DiscardReport] {
+            &self.reports
+        }
+    }
 
     /// Makes a reader for a test
     type NewReader = fn() -> FramedReader;
