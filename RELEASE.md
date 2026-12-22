@@ -18,6 +18,12 @@ manifests, the poms, the .csproj examples, the C `CMakeLists.txt`, and
 `guide/sitedata.json`), updates `Cargo.lock`, and verifies nothing was missed.
 The file list lives in the script — keep it there, not duplicated here.
 
+`rodbus-core` has its own version, which the script leaves alone. If it changed
+since the version on crates.io, raise `version` in `rodbus-core/Cargo.toml` and
+the exact version `rodbus/Cargo.toml` depends on, then run `cargo update -p
+rodbus-core`. CI publishes it before `rodbus`, unless that version is on
+crates.io already.
+
 Then update `CHANGELOG.md` (see conventions below). If any dependency versions
 changed, refresh `allowed.json` so the packaging license check passes, and
 verify any dependency/security claims in the changelog against the actual

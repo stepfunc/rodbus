@@ -28,7 +28,8 @@ fi
 cd "$(dirname "$0")"
 
 # The files that hard-code the version. This list is the source of truth. The examples,
-# integration tests and rodbus-client are never published and stay at 0.1.0.
+# integration tests and rodbus-client are never published and stay at 0.1.0. rodbus-core has its own
+# version, which this script leaves alone: it's in rodbus-core/Cargo.toml and in rodbus's dependency.
 FILES=(
   rodbus/Cargo.toml
   ffi/rodbus-ffi/Cargo.toml
