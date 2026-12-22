@@ -239,7 +239,7 @@ jobs:
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that reading and parsing frames, answering requests, and formatting requests and replies
   # can't panic for any input
-  # (rodbus-core/src/no_panic_check/, linked with std and tracing as rodbus uses it), with
+  # (rodbus-core/src/no_panic_check/, linked without tracing, whose formatting can't be proven), with
   # arithmetic overflow checks off as in release and on as in debug. The proof comes from the
   # optimizer, so it depends on the toolchain rust-toolchain.toml pins: a new one can lose an
   # optimization and fail the link without any change to the code.

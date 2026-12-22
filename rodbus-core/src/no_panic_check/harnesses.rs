@@ -12,8 +12,8 @@
 //!
 //! Generic code is checked for each type the crate uses it with. Where the crate calls code it
 //! doesn't own, the harness passes a stand-in: `InputHandler`, a `RequestHandler` that reads the
-//! input, and `Quiet`, a `TxLog` that drops every frame, since formatting through `tracing` can't
-//! be checked.
+//! input. Formatting through `tracing` can't be checked, so the check links the crate without a
+//! logging feature, and every log statement compiles to nothing.
 //!
 //! Built by the `no-panic` CI job with `--cfg rodbus_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The job links
@@ -32,19 +32,19 @@ use scursor::{ReadCursor, WriteCursor};
 
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
-use crate::app::traits::{Loggable, Parse, Serialize};
+use crate::app::traits::{Parse, Serialize};
 use crate::app::types::{
     AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
 };
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::client::{self, Recorded, RequestDetails, Results};
+use crate::decode::DecodeLevel;
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::mbap::MbapParser;
 use crate::frame::rtu::RtuParser;
 use crate::frame::{
-    format, FrameDestination, FrameHeader, FrameParser, FrameType, FrameWriter, FunctionField,
-    TxId, TxLog,
+    format, FrameDestination, FrameHeader, FrameParser, FrameWriter, FunctionField, TxId,
 };
 use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
@@ -204,12 +204,9 @@ fn written<T: Serialize>(
     }
 }
 
-/// a log that drops every frame: logging is outside the check
-#[derive(Clone, Copy)]
-struct Quiet;
-
-impl TxLog for Quiet {
-    fn sent<T: Loggable>(self, _: FunctionField, _: &T, _: &[u8], _: FrameType, _: &[u8]) {}
+/// a decode level the compiler can't know
+fn decode_level() -> DecodeLevel {
+    core::hint::black_box(DecodeLevel::nothing())
 }
 
 /// a handler that reads the input (a register from each two bytes), fails past its end, and
@@ -286,7 +283,7 @@ fn answered(
     let Ok(request) = Request::parse(function, &mut cursor) else {
         return 0;
     };
-    match request.get_reply(header, handler, writer, Quiet) {
+    match request.get_reply(header, handler, writer, decode_level()) {
         Ok(frame) => frame.len(),
         Err(_) => 0,
     }
@@ -299,7 +296,7 @@ fn requested(
     header: FrameHeader,
     details: &RequestDetails<Recorded>,
 ) -> usize {
-    match writer.format_request(header, details.function(), details, Quiet) {
+    match writer.format_request(header, details.function(), details, decode_level()) {
         Ok(frame) => frame.len(),
         Err(_) => 0,
     }
