@@ -421,30 +421,22 @@ impl core::fmt::Display for AddressRange {
     }
 }
 
-/// The addresses of a range not yet yielded, kept as the next and the last so that 0xFFFF is
-/// reached without counting past it
+/// The addresses of a range not yet yielded
 ///
 /// A range whose public fields were set past 0xFFFF ends at 0xFFFF.
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct AddressIterator {
-    /// `None` for an empty range, and once the last address was yielded
-    remaining: Option<Addresses>,
-}
-
-/// The addresses from `next` through `last`, which is never below it
-#[derive(Debug, Copy, Clone)]
-struct Addresses {
     next: u16,
-    last: u16,
+    /// How many are left, never more than there are from `next` through 0xFFFF
+    left: u16,
 }
 
 impl AddressIterator {
     pub(crate) fn new(start: u16, count: u16) -> Self {
+        let available = u16::MAX.saturating_sub(start).saturating_add(1);
         Self {
-            remaining: count.checked_sub(1).map(|after_start| Addresses {
-                next: start,
-                last: start.saturating_add(after_start),
-            }),
+            next: start,
+            left: count.min(available),
         }
     }
 }
@@ -453,20 +445,16 @@ impl Iterator for AddressIterator {
     type Item = u16;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let Addresses { next, last } = self.remaining?;
-        // there is no address after 0xFFFF, which is always the last
-        self.remaining = next
-            .checked_add(1)
-            .filter(|&after| after <= last)
-            .map(|after| Addresses { next: after, last });
-        Some(next)
+        self.left = self.left.checked_sub(1)?;
+        let address = self.next;
+        // wraps only after 0xFFFF, when none are left
+        self.next = address.wrapping_add(1);
+        Some(address)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.remaining
-            .map_or((0, Some(0)), |Addresses { next, last }| {
-                (next..=last).size_hint()
-            })
+        let left = usize::from(self.left);
+        (left, Some(left))
     }
 }
 
