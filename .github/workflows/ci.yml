@@ -238,7 +238,7 @@ jobs:
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that a server session on rodbus-core can't panic for any input, at any step and time, and
-  # neither can the client's parsing of responses and formatting of requests
+  # neither can a client's parsing of a response's frame and values or its formatting of a request
   # (rodbus-core/src/no_panic_check/, whose docs say what is proven). The application's handlers and
   # authorizer, the handler lock, logging and everything in rodbus itself are outside the check:
   # rodbus-core is linked without tracing, whose formatting can't be proven. Arithmetic overflow

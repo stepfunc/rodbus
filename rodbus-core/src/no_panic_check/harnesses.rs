@@ -14,18 +14,22 @@
 //!   loop from any state and at any time. A step is a poll and what it asks for: writing a reply,
 //!   reading, or handling a request, from its parsing and authorization to the formatted reply,
 //!   broadcasts included
-//! - the frame readers, the request and response parsers, the answer to a request, the formatting
-//!   of requests and replies, also into a buffer that is too small, and the RTU silence, each on its
-//!   own
+//! - for a client: finding the frames of responses, parsing the values or the echo in one, and
+//!   formatting a request
+//! - framing a request or a reply into a buffer that is too small
 //!
 //! These are outside the check:
 //!
 //! - the application's handlers and authorizer and whatever locks a handler, which `InputHandler`
-//!   and `InputUnit` stand in for
+//!   and `InputUnit` stand in for. The session is generic over them, so it's proven with these
+//!   stand-ins, not with the types `rodbus` uses
 //! - logging, since formatting through `tracing` can't be checked: the check links the crate
 //!   without a logging feature, so every log statement compiles to nothing
-//! - a client's session, apart from the parsing and formatting above
+//! - the rest of a client's session: matching a response to its request, exceptions, timeouts and
+//!   completing requests
 //! - everything in `rodbus`: its I/O loops, connections, TLS and serial ports
+//!
+//! It links the test build, which differs from the library's in this crate's test-only code.
 //!
 //! Generic code is checked for each type the crate uses it with.
 //!
@@ -61,7 +65,6 @@ use crate::frame::rtu::RtuParser;
 use crate::frame::{
     format, FrameDestination, FrameHeader, FrameParser, FrameWriter, FunctionField, TxId,
 };
-use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
@@ -109,17 +112,10 @@ fn frames(mut parser: FrameParser, mut data: &[u8]) {
     }
 }
 
-/// a request as the server parses it
+/// the reader of a client's responses on an RTU channel at `baud_rate`
 #[no_panic::no_panic]
-fn request(function: FunctionCode, pdu: &[u8]) -> bool {
-    let mut cursor = ReadCursor::new(pdu);
-    match Request::parse(function, &mut cursor) {
-        Ok(request) => {
-            core::hint::black_box(request.get_function());
-            true
-        }
-        Err(_) => false,
-    }
+fn rtu_response_parser(baud_rate: u32) -> FrameParser {
+    FrameParser::Rtu(RtuParser::new_response_parser(baud_rate))
 }
 
 /// a read response's byte count and values as the client parses them, for a range from the input
@@ -163,16 +159,10 @@ fn parsers_with_unknown_input() {
     let data = core::hint::black_box(input());
 
     frames(FrameParser::Tcp(MbapParser::new()), &data);
-    frames(FrameParser::Rtu(RtuParser::new_request_parser(9600)), &data);
-    frames(
-        FrameParser::Rtu(RtuParser::new_response_parser(9600)),
-        &data,
-    );
+    // the parser is checked for any baud rate, not only for this one
+    frames(rtu_response_parser(core::hint::black_box(9600)), &data);
 
-    if let [function, start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
-        if let Some(function) = FunctionCode::get(*function) {
-            core::hint::black_box(request(function, pdu));
-        }
+    if let [start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
         let start = u16::from_be_bytes([*start_0, *start_1]);
         let count = u16::from_be_bytes([*count_0, *count_1]);
         core::hint::black_box(read_response(start, count, pdu));
@@ -285,25 +275,6 @@ impl RequestHandler for InputHandler {
             self.register(value.index)?;
         }
         Ok(())
-    }
-}
-
-/// a request's PDU body parsed and answered as a server does, returning the reply's length
-#[no_panic::no_panic]
-fn answered(
-    writer: &mut FrameWriter,
-    handler: &mut InputHandler,
-    header: FrameHeader,
-    function: FunctionCode,
-    pdu: &[u8],
-) -> usize {
-    let mut cursor = ReadCursor::new(pdu);
-    let Ok(request) = Request::parse(function, &mut cursor) else {
-        return 0;
-    };
-    match request.get_reply(header, handler, writer, decode_level()) {
-        Ok(frame) => frame.len(),
-        Err(_) => 0,
     }
 }
 
@@ -452,17 +423,6 @@ fn writers_with_unknown_input() {
                 }
             }
             reply(unit_id, tx_id, function, start, count, values, len);
-            // a server answers only a request to a unit
-            let mut handler = InputHandler {
-                values: values.to_vec(),
-            };
-            let unicast = headers(unit_id, tx_id)
-                .into_iter()
-                .filter(|header| header.destination() == FrameDestination::UnitId(unit_id));
-            for header in unicast {
-                let reply = answered(&mut writer, &mut handler, header, function, values);
-                core::hint::black_box(reply);
-            }
             let field = FunctionField::Exception(function);
             written(unit_id, tx_id, field, &ExceptionCode::from(*exception), len);
         }
@@ -470,20 +430,6 @@ fn writers_with_unknown_input() {
             let field = FunctionField::UnknownFunction(*function);
             written(unit_id, tx_id, field, &ExceptionCode::IllegalFunction, len);
         }
-    }
-}
-
-/// the silence an RTU channel keeps around a frame, for any baud rate
-#[no_panic::no_panic]
-fn silence(baud_rate: u32) -> Duration {
-    crate::frame::timing::rtu_silence(baud_rate)
-}
-
-#[test]
-fn rtu_timing_with_unknown_input() {
-    let data = core::hint::black_box(input());
-    if let [b0, b1, b2, b3, ..] = data.as_slice() {
-        core::hint::black_box(silence(u32::from_be_bytes([*b0, *b1, *b2, *b3])));
     }
 }
 
