@@ -36,6 +36,16 @@ pub(crate) struct Request<S: Completions> {
     pub(crate) details: RequestDetails<S>,
 }
 
+impl<S: Completions> core::fmt::Debug for Request<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Request")
+            .field("unit", &self.id)
+            .field("function", &self.details.function())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a request asks for, by its function, and the sink that completes it
 pub(crate) enum RequestDetails<S: Completions> {
     ReadCoils(ReadRequest<Bits, S::Bits>),

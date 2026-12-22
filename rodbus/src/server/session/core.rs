@@ -36,6 +36,12 @@ pub(crate) struct Server {
     line: Line,
 }
 
+impl core::fmt::Debug for Server {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Server").finish_non_exhaustive()
+    }
+}
+
 /// What the session is doing
 #[expect(
     clippy::large_enum_variant,

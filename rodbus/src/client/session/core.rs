@@ -36,6 +36,12 @@ pub(crate) struct Client<S: Completions> {
     sent: Option<Sent<S>>,
 }
 
+impl<S: Completions> core::fmt::Debug for Client<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
 /// A request at the front of the writer's buffer, which waits to be written
 struct Staged<S: Completions> {
     header: FrameHeader,

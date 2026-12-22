@@ -42,15 +42,21 @@ pub(crate) trait Unit {
 /// What a well-formed request asks for, without its values: what an authorizer decides on
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RequestKind {
+    /// A read of the coils in this range
     ReadCoils(AddressRange),
+    /// A read of the discrete inputs in this range
     ReadDiscreteInputs(AddressRange),
+    /// A read of the holding registers in this range
     ReadHoldingRegisters(AddressRange),
+    /// A read of the input registers in this range
     ReadInputRegisters(AddressRange),
-    /// the index of the coil
+    /// A write of the coil at this index
     WriteSingleCoil(u16),
-    /// the index of the register
+    /// A write of the register at this index
     WriteSingleRegister(u16),
+    /// A write of the coils in this range
     WriteMultipleCoils(AddressRange),
+    /// A write of the registers in this range
     WriteMultipleRegisters(AddressRange),
 }
 

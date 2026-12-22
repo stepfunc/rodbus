@@ -33,6 +33,16 @@ pub(crate) enum Action<'a, S: Completions> {
     },
 }
 
+impl<S: Completions> core::fmt::Debug for Action<'_, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Transmit { .. } => f.write_str("Transmit"),
+            Self::Wait { wait } => f.debug_tuple("Wait").field(wait).finish(),
+            Self::Close { fault } => f.debug_tuple("Close").field(fault).finish(),
+        }
+    }
+}
+
 /// What the core decided at a poll, unless a [`Fault`] ends the session
 pub(super) enum Step {
     /// write the staged request

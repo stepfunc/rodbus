@@ -12,6 +12,7 @@ use crate::common::token::{Transmit, Wait};
 use crate::server::session::Server;
 
 /// What [`Server::poll`] returns: the one thing for the I/O loop to do before it polls again
+#[derive(Debug)]
 #[must_use]
 pub(crate) enum Action<'a> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`].
@@ -44,6 +45,12 @@ pub(crate) enum Action<'a> {
 /// Dropping it leaves the input ready: the next poll hands it over again.
 #[must_use]
 pub(crate) struct Input<'a>(&'a mut Server);
+
+impl core::fmt::Debug for Input<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Input").finish_non_exhaustive()
+    }
+}
 
 impl<'a> Input<'a> {
     /// Hand over the request `server` holds

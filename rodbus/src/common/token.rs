@@ -55,12 +55,30 @@ pub(crate) enum Wait<'a, C> {
     Until(MonotonicTime),
 }
 
+impl<C> core::fmt::Debug for Wait<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Read { deadline, .. } => f
+                .debug_struct("Read")
+                .field("deadline", deadline)
+                .finish_non_exhaustive(),
+            Self::Until(deadline) => f.debug_tuple("Until").field(deadline).finish(),
+        }
+    }
+}
+
 /// Borrow token for the bytes to write
 ///
 /// Call [`Self::written`] once the write completes. Dropping the token leaves the bytes staged:
 /// the next poll offers them again.
 #[must_use]
 pub(crate) struct Transmit<'a, C>(&'a mut C);
+
+impl<C> core::fmt::Debug for Transmit<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Transmit").finish_non_exhaustive()
+    }
+}
 
 impl<'a, C> Transmit<'a, C> {
     /// Offer what `core` staged
@@ -86,6 +104,12 @@ impl<C: Core> Transmit<'_, C> {
 /// Dropping it loses nothing: the bytes read so far stay buffered.
 #[must_use]
 pub(crate) struct Read<'a, C>(&'a mut C);
+
+impl<C> core::fmt::Debug for Read<'_, C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Read").finish_non_exhaustive()
+    }
+}
 
 impl<'a, C> Read<'a, C> {
     /// Lend the space `core` reads into
