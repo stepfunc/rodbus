@@ -576,19 +576,17 @@ mod tests {
             )),
             Ok(())
         );
-        let mut request = next_request(&mut rx);
+        let request = next_request(&mut rx);
         assert_eq!(
             request.handle_response(&[0x0F, 0x00, 0x00, 0x07, 0xB0], AppDecodeLevel::Nothing),
             Ok(())
         );
-        drop(request);
         assert_eq!(coils.take(), [Ok(AddressRange::try_from(0, 1968).unwrap())]);
-        let mut request = next_request(&mut rx);
+        let request = next_request(&mut rx);
         assert_eq!(
             request.handle_response(&[0x10, 0x00, 0x00, 0x00, 0x7B], AppDecodeLevel::Nothing),
             Ok(())
         );
-        drop(request);
         assert_eq!(
             registers.take(),
             [Ok(AddressRange::try_from(0, 123).unwrap())]

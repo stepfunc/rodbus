@@ -137,31 +137,35 @@ where
         self.request.serialize(cursor)
     }
 
-    pub(crate) fn failure(&mut self, err: RequestError) {
-        self.promise.failure(err)
+    pub(crate) fn fail(self, err: RequestError) {
+        self.promise.complete(Err(err));
     }
 
     /// Complete a write that nothing answers, a broadcast, with the range it wrote
-    pub(crate) fn complete_unanswered(&mut self) {
-        self.promise.success(self.request.range())
+    pub(crate) fn complete_unanswered(self) {
+        self.promise.complete(Ok(self.request.range()));
     }
 
+    /// Complete the request with what its response echoes, or the error in it, which is also
+    /// returned
     pub(crate) fn handle_response(
-        &mut self,
+        self,
         cursor: ReadCursor,
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let response = super::parse_echo(cursor, &self.request.range())?;
+        let response = super::parse_echo(cursor, &self.request.range());
 
-        if decode.data_headers() {
-            tracing::info!("PDU RX - {} {}", function, response);
-        } else if decode.enabled() {
-            tracing::info!("PDU RX - {}", function);
+        if let Ok(echo) = &response {
+            if decode.data_headers() {
+                tracing::info!("PDU RX - {} {}", function, echo);
+            } else if decode.enabled() {
+                tracing::info!("PDU RX - {}", function);
+            }
         }
 
-        self.promise.success(response);
-        Ok(())
+        self.promise.complete(response);
+        response.map(|_| ())
     }
 }
 

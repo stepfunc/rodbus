@@ -78,29 +78,34 @@ impl Request {
         self.timeout
     }
 
+    /// Complete the request with the response in `payload`, or the error in it, which is also
+    /// returned
     pub(crate) fn handle_response(
-        &mut self,
+        self,
         payload: &[u8],
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let expected_function = self.details.function();
-        let mut cursor = ReadCursor::new(payload);
-        let function = match cursor.read_u8() {
-            Ok(x) => x,
+        let function = self.details.function();
+        match Self::body(payload, function) {
+            Ok(body) => self.details.handle_response(body, function, decode),
             Err(err) => {
-                tracing::debug!("unable to read function code");
-                return Err(err.into());
+                self.details.fail(err);
+                Err(err)
             }
-        };
-
-        if function != expected_function.get_value() {
-            return Err(Self::get_error_for(function, expected_function, cursor));
         }
+    }
 
-        // If we made it this far, then everything's alright
-        // call the request-specific response handler
-        self.details
-            .handle_response(cursor, expected_function, decode)
+    /// What follows the function code of the response in `payload`, which must be `expected`
+    fn body(payload: &[u8], expected: FunctionCode) -> Result<ReadCursor<'_>, RequestError> {
+        let mut cursor = ReadCursor::new(payload);
+        let function = cursor
+            .read_u8()
+            .inspect_err(|_| tracing::debug!("unable to read function code"))?;
+
+        if function != expected.get_value() {
+            return Err(Self::get_error_for(function, expected, cursor));
+        }
+        Ok(cursor)
     }
 
     fn get_error_for(
@@ -207,16 +212,16 @@ impl RequestDetails {
         }
     }
 
-    pub(crate) fn fail(&mut self, err: RequestError) {
+    pub(crate) fn fail(self, err: RequestError) {
         match self {
-            RequestDetails::ReadCoils(x) => x.failure(err),
-            RequestDetails::ReadDiscreteInputs(x) => x.failure(err),
-            RequestDetails::ReadHoldingRegisters(x) => x.failure(err),
-            RequestDetails::ReadInputRegisters(x) => x.failure(err),
-            RequestDetails::WriteSingleCoil(x) => x.failure(err),
-            RequestDetails::WriteSingleRegister(x) => x.failure(err),
-            RequestDetails::WriteMultipleCoils(x) => x.failure(err),
-            RequestDetails::WriteMultipleRegisters(x) => x.failure(err),
+            RequestDetails::ReadCoils(x) => x.fail(err),
+            RequestDetails::ReadDiscreteInputs(x) => x.fail(err),
+            RequestDetails::ReadHoldingRegisters(x) => x.fail(err),
+            RequestDetails::ReadInputRegisters(x) => x.fail(err),
+            RequestDetails::WriteSingleCoil(x) => x.fail(err),
+            RequestDetails::WriteSingleRegister(x) => x.fail(err),
+            RequestDetails::WriteMultipleCoils(x) => x.fail(err),
+            RequestDetails::WriteMultipleRegisters(x) => x.fail(err),
         }
     }
 
@@ -233,23 +238,22 @@ impl RequestDetails {
 
     /// Complete a write that nothing answers, a broadcast, with what a response would have given
     ///
-    /// Returns `false` for a read, which has no result without a response
-    pub(crate) fn complete_unanswered_write(&mut self) -> bool {
+    /// A read has no result without a response, so it times out
+    pub(crate) fn complete_unanswered(self) {
         match self {
             RequestDetails::ReadCoils(_)
             | RequestDetails::ReadDiscreteInputs(_)
             | RequestDetails::ReadHoldingRegisters(_)
-            | RequestDetails::ReadInputRegisters(_) => return false,
+            | RequestDetails::ReadInputRegisters(_) => self.fail(RequestError::ResponseTimeout),
             RequestDetails::WriteSingleCoil(x) => x.complete_unanswered(),
             RequestDetails::WriteSingleRegister(x) => x.complete_unanswered(),
             RequestDetails::WriteMultipleCoils(x) => x.complete_unanswered(),
             RequestDetails::WriteMultipleRegisters(x) => x.complete_unanswered(),
         }
-        true
     }
 
     fn handle_response(
-        &mut self,
+        self,
         cursor: ReadCursor,
         function: FunctionCode,
         decode: AppDecodeLevel,
@@ -360,7 +364,7 @@ impl<F, T> Callback<T> for F where F: FnOnce(Result<T, RequestError>) + Send + S
 
 enum PromiseInner<T>
 where
-    T: Send + 'static,
+    T: 'static,
 {
     Oneshot(tokio::sync::oneshot::Sender<Result<T, RequestError>>),
     #[cfg_attr(
@@ -372,14 +376,14 @@ where
 
 pub(crate) struct Promise<T>
 where
-    T: Send + 'static,
+    T: 'static,
 {
     inner: Option<PromiseInner<T>>,
 }
 
 impl<T> Promise<T>
 where
-    T: Send + 'static,
+    T: 'static,
 {
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
@@ -400,15 +404,13 @@ where
         }
     }
 
-    pub(crate) fn failure(&mut self, err: RequestError) {
-        self.complete(Err(err))
+    /// Deliver the request's result
+    pub(crate) fn complete(mut self, result: Result<T, RequestError>) {
+        self.deliver(result);
     }
 
-    pub(crate) fn success(&mut self, value: T) {
-        self.complete(Ok(value))
-    }
-
-    fn complete(&mut self, result: Result<T, RequestError>) {
+    /// Deliver `result`, unless a result was delivered already
+    fn deliver(&mut self, result: Result<T, RequestError>) {
         if let Some(inner) = self.inner.take() {
             match inner {
                 PromiseInner::Oneshot(tx) => {
@@ -422,7 +424,7 @@ where
 
 impl<T> From<tokio::sync::oneshot::Sender<Result<T, RequestError>>> for Promise<T>
 where
-    T: Send + 'static,
+    T: 'static,
 {
     fn from(tx: tokio::sync::oneshot::Sender<Result<T, RequestError>>) -> Self {
         Self::channel(tx)
@@ -431,10 +433,10 @@ where
 
 impl<T> Drop for Promise<T>
 where
-    T: Send + 'static,
+    T: 'static,
 {
     fn drop(&mut self) {
-        self.failure(RequestError::Shutdown);
+        self.deliver(Err(RequestError::Shutdown));
     }
 }
 
@@ -530,7 +532,7 @@ mod test {
         Coil(Indexed<bool>),
         Register(Indexed<u16>),
         Range(AddressRange),
-        /// `handle_response` returned the error and left the promise pending
+        /// the promise was completed with the error `handle_response` returned
         Rejected(RequestError),
     }
 
@@ -561,47 +563,21 @@ mod test {
             .collect()
     }
 
-    /// Handles `payload` as the response to the request, then fails the request as the task does
-    /// after an error, and drops it
-    ///
-    /// The promise must be completed exactly once: by the response, which returns `Ok`, or else by
-    /// the failure afterwards, with the error the response returned.
+    /// Handles `payload` as the response to the request, which must complete its promise exactly
+    /// once, with the error `handle_response` returns if it's refused
     fn exchange(
         details: RequestDetails,
         payload: &[u8],
         mut delivered: impl FnMut() -> Delivered,
     ) -> Outcome {
-        let mut request = Request::new(UnitId::new(1), Duration::from_secs(1), details);
+        let request = Request::new(UnitId::new(1), Duration::from_secs(1), details);
         let result = request.handle_response(payload, AppDecodeLevel::Nothing);
-        let by_response = delivered();
-        request
-            .details
-            .fail(result.err().unwrap_or(RequestError::Shutdown));
-        drop(request);
-        let afterwards = delivered();
-        match result {
-            Ok(()) => {
-                assert_eq!(
-                    afterwards,
-                    vec![],
-                    "a completed request was completed again"
-                );
-                let mut by_response = by_response.into_iter();
-                match (by_response.next(), by_response.next()) {
-                    (Some(Ok(value)), None) => value,
-                    (first, second) => {
-                        panic!("accepted, but the promise delivered {first:?} then {second:?}")
-                    }
-                }
-            }
-            Err(err) => {
-                assert_eq!(
-                    by_response,
-                    vec![],
-                    "a rejected response completed the request"
-                );
-                assert_eq!(afterwards, vec![Err(err)]);
-                Outcome::Rejected(err)
+        let mut delivered = delivered().into_iter();
+        match (result, delivered.next(), delivered.next()) {
+            (Ok(()), Some(Ok(value)), None) => value,
+            (Err(err), Some(Err(reported)), None) if err == reported => Outcome::Rejected(err),
+            (result, first, second) => {
+                panic!("returned {result:?}, but the promise delivered {first:?} then {second:?}")
             }
         }
     }

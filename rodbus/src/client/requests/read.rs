@@ -64,7 +64,7 @@ pub(crate) struct Promise<K: ReadKind> {
 
 impl<K: ReadKind> Drop for Promise<K> {
     fn drop(&mut self) {
-        self.failure(RequestError::Shutdown);
+        self.deliver(Err(RequestError::Shutdown));
     }
 }
 
@@ -88,24 +88,19 @@ impl<K: ReadKind> Promise<K> {
         }
     }
 
-    pub(crate) fn failure(&mut self, err: RequestError) {
-        if let Some(inner) = self.inner.take() {
-            match inner {
-                PromiseInner::Oneshot(tx) => {
-                    tx.send(Err(err)).ok();
-                }
-                PromiseInner::Boxed(callback) => callback(Err(err)),
-            }
-        }
+    /// Deliver the request's result
+    fn complete(mut self, result: Result<K::Iter<'_>, RequestError>) {
+        self.deliver(result);
     }
 
-    fn success(&mut self, iter: K::Iter<'_>) {
+    /// Deliver `result`, unless a result was delivered already
+    fn deliver(&mut self, result: Result<K::Iter<'_>, RequestError>) {
         if let Some(inner) = self.inner.take() {
             match inner {
                 PromiseInner::Oneshot(tx) => {
-                    tx.send(Ok(K::collect(iter))).ok();
+                    tx.send(result.map(K::collect)).ok();
                 }
-                PromiseInner::Boxed(callback) => callback(Ok(iter)),
+                PromiseInner::Boxed(callback) => callback(result),
             }
         }
     }
@@ -137,23 +132,27 @@ impl<K: ReadKind> ReadRequest<K> {
         K::addresses(self.request).serialize(cursor)
     }
 
-    pub(crate) fn failure(&mut self, err: RequestError) {
-        self.promise.failure(err)
+    pub(crate) fn fail(self, err: RequestError) {
+        self.promise.complete(Err(err));
     }
 
+    /// Complete the request with the values of its response, or the error in it, which is also
+    /// returned
     pub(crate) fn handle_response(
-        &mut self,
+        self,
         mut cursor: ReadCursor,
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let response = K::parse(K::addresses(self.request), &mut cursor)?;
+        let response = K::parse(K::addresses(self.request), &mut cursor).map_err(Into::into);
 
-        if decode.enabled() {
-            tracing::info!("PDU RX - {} {}", function, K::display(decode, response));
+        if let Ok(values) = response {
+            if decode.enabled() {
+                tracing::info!("PDU RX - {} {}", function, K::display(decode, values));
+            }
         }
 
-        self.promise.success(response);
-        Ok(())
+        self.promise.complete(response);
+        response.map(|_| ())
     }
 }
