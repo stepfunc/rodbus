@@ -6,16 +6,18 @@
 
 //! Test helpers shared by the client's tests
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use rodbus_core::app::ReadBitsRange;
 use rodbus_core::client::{Action, Client};
-use rodbus_core::driver::{MonotonicTime, Read, Wait};
+use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
-use crate::client::message::{Command, Promises, Request};
+use crate::client::message::{BitsPromise, Command, Promises, Request};
 use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
@@ -90,6 +92,15 @@ pub(crate) fn read_coils(
             )
             .await
     })
+}
+
+/// What a request fails with when its session ends with an I/O error of `kind`
+pub(crate) fn io_error(kind: ErrorKind) -> RequestError {
+    let (tx, mut rx) = oneshot::channel();
+    let range = ReadBitsRange::new(AddressRange::try_from(7, 2).unwrap()).unwrap();
+    let request = Request::read_coils(UnitId::new(1), Duration::ZERO, range, BitsPromise::from(tx));
+    request.fail(EndReason::Io(kind.into()));
+    rx.try_recv().unwrap().unwrap_err()
 }
 
 /// Disable `channel` or shut it down, as `reason` says

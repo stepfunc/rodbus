@@ -315,7 +315,7 @@ mod tests {
 
     use super::*;
     use crate::client::queue::bounded;
-    use crate::client::test_support::{read_coils, stop};
+    use crate::client::test_support::{io_error, read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
@@ -717,10 +717,7 @@ mod tests {
                 session.read::<1>().await;
                 let writing_since = Instant::now();
 
-                assert_eq!(
-                    request.await.unwrap().map_err(|err| err.kind()),
-                    Err(RequestErrorKind::Io)
-                );
+                assert_eq!(request.await.unwrap(), Err(io_error(ErrorKind::TimedOut)));
                 assert_eq!(writing_since.elapsed(), Duration::from_secs(30));
                 assert_eq!(session.ended().await, SessionEnd::Io(ErrorKind::TimedOut));
             }
@@ -774,8 +771,8 @@ mod tests {
             let (ended, client_loop) = first.hang_up().await;
             assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
             assert_eq!(
-                request.await.unwrap().map_err(|err| err.kind()),
-                Err(RequestErrorKind::Io)
+                request.await.unwrap(),
+                Err(io_error(ErrorKind::UnexpectedEof))
             );
 
             let mut second = Session::run(client_loop, PIPE);
@@ -1056,8 +1053,8 @@ mod tests {
             drop(peer);
 
             assert_eq!(
-                request.await.unwrap().map_err(|err| err.kind()),
-                Err(RequestErrorKind::Io)
+                request.await.unwrap(),
+                Err(io_error(ErrorKind::ConnectionReset))
             );
             assert_eq!(
                 task.await.unwrap(),
