@@ -12,12 +12,12 @@ use crate::common::phys::PhysLayer;
 use crate::decode::DecodeLevel;
 use crate::serial::SerialSettings;
 
+use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::task::{ClientFraming, ClientLoop, SessionEnd, StateChange};
 use crate::client::{Channel, ClientTask, Listener, NullListener, PortState};
 use crate::common::cancellation::ShutdownSignal;
 use crate::error::Shutdown;
 use crate::retry::{default_retry_strategy, RetryStrategy};
-use crate::ClientOptions;
 
 /// A Modbus RTU client on a serial port
 ///
@@ -54,7 +54,7 @@ impl RtuClient {
             retry: default_retry_strategy(),
             listener: NullListener::create(),
             decode: DecodeLevel::default(),
-            max_queued_requests: ClientOptions::default().max_queued_requests,
+            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
         }
     }
 
@@ -139,7 +139,7 @@ impl std::fmt::Debug for RtuClient {
         f.debug_struct("RtuClient")
             .field("path", &self.path)
             .field("settings", &self.settings)
-            .field("decode", &self.decode)
+            .field("decode_level", &self.decode)
             .field("max_queued_requests", &self.max_queued_requests)
             .finish_non_exhaustive()
     }

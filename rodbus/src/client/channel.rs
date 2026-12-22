@@ -16,6 +16,9 @@ use crate::error::*;
 use crate::types::{AddressRange, Indexed, UnitId};
 use crate::DecodeLevel;
 
+/// How many requests a client built without `max_queued_requests` queues
+pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: usize = 16;
+
 /// Async channel used to make requests. The associated task is shutdown when every handle is
 /// dropped or [`Channel::shutdown`] is called.
 #[derive(Debug, Clone)]

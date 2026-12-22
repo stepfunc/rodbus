@@ -9,9 +9,10 @@ use std::num::NonZeroUsize;
 use tracing::Span;
 
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
+use crate::common::cancellation::ShutdownSignal;
 use crate::decode::DecodeLevel;
 use crate::retry::RetryStrategy;
-use crate::tcp::client::TcpClientConfig;
+use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
 use crate::ChannelLoggingMode;
 
 /// A Modbus TCP client, or a TLS one once `tls` selects it
@@ -67,7 +68,7 @@ impl TcpClient {
     /// Note: defaults to [`DecodeLevel::default()`]
     #[must_use]
     pub fn decode_level(mut self, level: DecodeLevel) -> Self {
-        self.config.options = self.config.options.decode_level(level);
+        self.config.options.decode_level = level;
         self
     }
 
@@ -80,7 +81,7 @@ impl TcpClient {
     /// Note: defaults to 16
     #[must_use]
     pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
-        self.config.options = self.config.options.max_queued_requests(max.get());
+        self.config.options.max_queued_requests = max.get();
         self
     }
 
@@ -94,7 +95,7 @@ impl TcpClient {
     /// Note: defaults to no limit
     #[must_use]
     pub fn max_response_timeouts(mut self, max: NonZeroUsize) -> Self {
-        self.config.options = self.config.options.max_response_timeouts(Some(max));
+        self.config.options.max_timeouts = Some(max);
         self
     }
 
@@ -103,7 +104,7 @@ impl TcpClient {
     /// Note: defaults to [`ChannelLoggingMode::Verbose`]
     #[must_use]
     pub fn channel_logging(mut self, mode: ChannelLoggingMode) -> Self {
-        self.config.options = self.config.options.channel_logging(mode);
+        self.config.options.channel_logging = mode;
         self
     }
 
@@ -120,17 +121,27 @@ impl TcpClient {
 
     /// Create the channel and its task, which runs in `span`
     pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
-        let (channel, task, shutdown) = self.config.build(self.host);
+        let (channel, task, shutdown) = self.build();
         (channel, ClientTask::tcp(task, shutdown, span))
+    }
+
+    /// Create a channel, the task that serves it, and the signal by which the channel stops the
+    /// task
+    pub(crate) fn build(self) -> (Channel, TcpChannelTask, ShutdownSignal) {
+        self.config.build(self.host)
     }
 }
 
 impl std::fmt::Debug for TcpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let options = &self.config.options;
         f.debug_struct("TcpClient")
             .field("host", &self.host)
             .field("mode", &format_args!("{}", self.config.connection.mode()))
-            .field("options", &self.config.options)
+            .field("decode_level", &options.decode_level)
+            .field("max_queued_requests", &options.max_queued_requests)
+            .field("max_response_timeouts", &options.max_timeouts)
+            .field("channel_logging", &options.channel_logging)
             .finish_non_exhaustive()
     }
 }
