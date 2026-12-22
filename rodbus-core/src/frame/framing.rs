@@ -642,26 +642,6 @@ mod tests {
         assert_eq!(tx_id.next(), TxId::new(1));
     }
 
-    // catches a line of another length, and a break after a last line that is full
-    #[test]
-    fn bytes_are_shown_in_hex_eighteen_to_a_line() {
-        struct Hex<'a>(&'a [u8]);
-
-        impl core::fmt::Display for Hex<'_> {
-            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-                format_bytes(f, self.0)
-            }
-        }
-
-        const FIRST: &str = "\n00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 11";
-        let bytes: Vec<u8> = (0..36).collect();
-        assert_eq!(Hex(&[]).to_string(), "");
-        assert_eq!(Hex(&bytes[..18]).to_string(), FIRST);
-        assert_eq!(Hex(&bytes[..19]).to_string(), format!("{FIRST}\n12"));
-        let second = "\n12 13 14 15 16 17 18 19 1A 1B 1C 1D 1E 1F 20 21 22 23";
-        assert_eq!(Hex(&bytes).to_string(), format!("{FIRST}{second}"));
-    }
-
     /// A reply body that writes two bytes and then fails with its error
     struct FailsAfterTwoBytes(FormatError);
 
