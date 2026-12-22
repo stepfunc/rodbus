@@ -7,14 +7,18 @@
 //! What the crate logs with: the `debug!`, `info!`, `warn!` and `info_span!` macros, in scope
 //! throughout the crate, and the [`Span`] that `info_span!` returns.
 //!
-//! One module here defines them all: `tracing` if that feature is enabled, else `none`. The rest
-//! of the crate logs the same way with either.
+//! One module here defines the three log macros: `tracing` if that feature is enabled, else
+//! `none`. `tracing` defines the span too, and `no_span` stands in for it otherwise. The rest of
+//! the crate logs the same way with either.
 
 #[cfg(not(feature = "tracing"))]
-pub(crate) use self::none::*;
+pub(crate) use self::no_span::*;
 #[cfg(feature = "tracing")]
 pub(crate) use self::tracing::*;
 
+#[cfg(not(feature = "tracing"))]
+#[macro_use]
+mod no_span;
 #[cfg(not(feature = "tracing"))]
 #[macro_use]
 mod none;
