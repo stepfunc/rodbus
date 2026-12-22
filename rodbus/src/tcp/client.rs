@@ -140,12 +140,14 @@ impl<C: Connect> TcpChannelTask<C> {
         connection_handler: &TcpTaskConnectionHandler,
     ) -> std::io::Result<PhysLayer> {
         let stream = host.connect().await?;
-        if let Ok(addr) = stream.peer_addr() {
+        let peer = stream.peer_addr();
+        stream.set_nodelay();
+        let phys = connection_handler.handle(stream, host).await?;
+        if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
         }
-        stream.set_nodelay();
-        connection_handler.handle(stream, host).await
+        Ok(phys)
     }
 
     async fn connected(&mut self) {
