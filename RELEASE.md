@@ -22,7 +22,8 @@ The file list lives in the script — keep it there, not duplicated here.
 since the version on crates.io, raise `version` in `rodbus-core/Cargo.toml` and
 the exact version `rodbus/Cargo.toml` depends on, then run `cargo update -p
 rodbus-core`. CI publishes it before `rodbus`, unless that version is on
-crates.io already.
+crates.io already. `release-check` stops the release if that version is there
+with other contents.
 
 Then update `CHANGELOG.md` (see conventions below). If any dependency versions
 changed, refresh `allowed.json` so the packaging license check passes, and
@@ -48,6 +49,13 @@ git tag X.Y.Z "$SHA" && git push origin X.Y.Z
 
 The tag name must exactly match the version in `Cargo.toml`: CI derives the
 published version from it. Bare semver, no `v` prefix.
+
+Before the first tag that includes `rodbus-core`, publish it once by hand: CI's
+trusted publishing works only for a crate that exists on crates.io. From the
+commit to tag, run `cargo publish -p rodbus-core` with an API token. Then add the
+crate's trusted publisher on crates.io with the same settings as `rodbus`: the
+repository `stepfunc/rodbus`, the workflow `ci.yml` and the environment
+`crates-io`. Remove this paragraph once that's done.
 
 crates.io publishing is **irreversible** — a version can never be re-published.
 Confirm the version before pushing. (`-Mn` and `-RCn` publish as pre-releases, which
