@@ -120,7 +120,7 @@ pub(crate) fn build_server(
         .param("address", StringType, address_doc)?
         .param("port", Primitive::U16, port_doc)?
         .param("filter", address_filter.declaration(), "Filter used to limit which IP address(es) can connect")?
-        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. Handshakes run one at a time, each limited to 5 seconds. Zero is treated as one.")?
+        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. The server runs up to 16 TLS handshakes at once, each limited to 5 seconds, and closes a new connection while 16 are running. Zero is treated as one.")?
         .param(
             "endpoints",
             handler_map.declaration(),
@@ -155,7 +155,7 @@ pub(crate) fn build_server(
         .param("address", StringType, address_doc)?
         .param("port", Primitive::U16, port_doc)?
         .param("filter", address_filter.declaration(), "Filter used to limit which IP address(es) can connect")?
-        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. Handshakes run one at a time, each limited to 5 seconds. Zero is treated as one.")?
+        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. The server runs up to 16 TLS handshakes at once, each limited to 5 seconds, and closes a new connection while 16 are running. Zero is treated as one.")?
         .param(
             "endpoints",
             handler_map.declaration(),

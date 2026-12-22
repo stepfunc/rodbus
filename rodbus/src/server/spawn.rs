@@ -19,7 +19,9 @@ use crate::server::RtuServer;
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
 #[cfg(feature = "enable-tls")]
 use crate::server::{AuthorizationHandler, TlsServerConfig};
-use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions, TcpServerConnectionHandler};
+#[cfg(feature = "enable-tls")]
+use crate::tcp::server::TcpServerConnectionHandler;
+use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions};
 
 /// A server's task, which serves nothing until it runs
 ///
@@ -152,7 +154,7 @@ pub fn create_tcp_server_task<T: RequestHandler>(
         max_sessions: max_sessions_from(max_sessions),
         filter,
         decode,
-        connection: TcpServerConnectionHandler::Tcp,
+        ..TcpOptions::new()
     };
     create_tcp(options, listener, handlers)
 }
@@ -238,6 +240,7 @@ pub fn create_tls_server_task<T: RequestHandler>(
         filter,
         decode,
         connection: TcpServerConnectionHandler::Tls(tls_config, None),
+        ..TcpOptions::new()
     };
     create_tcp(options, listener, handlers)
 }
@@ -295,6 +298,7 @@ pub fn create_tls_server_task_with_authz<T: RequestHandler>(
         filter,
         decode,
         connection: TcpServerConnectionHandler::Tls(tls_config, Some(auth_handler)),
+        ..TcpOptions::new()
     };
     create_tcp(options, listener, handlers)
 }

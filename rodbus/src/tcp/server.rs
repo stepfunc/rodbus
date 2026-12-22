@@ -22,6 +22,7 @@ use crate::server::task::{AuthorizationType, SessionTask};
 use crate::server::{AddressFilter, ServerHandle};
 use crate::tcp::accept::{Acceptor, Listen};
 
+/// How a server's connections become sessions: plain TCP, or TLS with or without authorization
 pub(crate) enum TcpServerConnectionHandler {
     Tcp,
     #[cfg(feature = "enable-tls")]
@@ -32,30 +33,6 @@ pub(crate) enum TcpServerConnectionHandler {
 }
 
 impl TcpServerConnectionHandler {
-    /// The session layer for the connection from `addr`, or `None` if it's refused
-    async fn handle<S: Socket>(
-        &self,
-        socket: S,
-        addr: SocketAddr,
-    ) -> Option<(PhysLayer, AuthorizationType)> {
-        match (self, addr) {
-            (Self::Tcp, _) => Some((socket.into_phys(), AuthorizationType::None)),
-            #[cfg(feature = "enable-tls")]
-            (Self::Tls(config, auth_handler), addr) => {
-                match config.handle_connection(socket, auth_handler.clone()).await {
-                    Ok(session) => {
-                        tracing::info!("completed TLS handshake");
-                        Some(session)
-                    }
-                    Err(err) => {
-                        tracing::warn!("error from {}: {}", addr, err);
-                        None
-                    }
-                }
-            }
-        }
-    }
-
     /// The span a server's task runs in, which names the address it listens on when it's known
     pub(crate) fn span(&self, listen: Option<SocketAddr>) -> tracing::Span {
         let listen = listen.map(tracing::field::debug);
@@ -92,6 +69,9 @@ pub(crate) struct TcpOptions {
     pub(crate) filter: AddressFilter,
     pub(crate) decode: DecodeLevel,
     pub(crate) connection: TcpServerConnectionHandler,
+    /// how many handshakes a TLS server runs at once, which a plain one doesn't use
+    #[cfg(feature = "enable-tls")]
+    pub(crate) max_handshakes: NonZeroUsize,
 }
 
 impl TcpOptions {
@@ -102,6 +82,8 @@ impl TcpOptions {
             filter: AddressFilter::Any,
             decode: DecodeLevel::default(),
             connection: TcpServerConnectionHandler::Tcp,
+            #[cfg(feature = "enable-tls")]
+            max_handshakes: crate::tcp::tls::DEFAULT_MAX_HANDSHAKES,
         }
     }
 
@@ -112,9 +94,16 @@ impl TcpOptions {
         handlers: ServerHandlerMap<T>,
     ) -> (ServerHandle, ServerTask<T, L>) {
         let (handle, control) = pair(self.decode);
+        let connections = match self.connection {
+            TcpServerConnectionHandler::Tcp => Connections::Plain,
+            #[cfg(feature = "enable-tls")]
+            TcpServerConnectionHandler::Tls(config, authorizer) => Connections::Tls(
+                crate::tcp::tls::Handshakes::new(config, authorizer, self.max_handshakes),
+            ),
+        };
         let task = ServerTask {
             acceptor: Acceptor::new(listener),
-            connection_handler: self.connection,
+            connections,
             filter: self.filter,
             sessions: Sessions::new(self.max_sessions, handlers, control),
         };
@@ -122,9 +111,44 @@ impl TcpOptions {
     }
 }
 
+/// A connection that becomes a session: its layer, how its requests are authorized, and its
+/// peer
+pub(crate) type Admission = (PhysLayer, AuthorizationType, SocketAddr);
+
+/// How the server's task turns the connections it accepts into sessions
+enum Connections {
+    /// at once
+    Plain,
+    /// once their TLS handshakes, which run in a pool, complete
+    #[cfg(feature = "enable-tls")]
+    Tls(crate::tcp::tls::Handshakes),
+}
+
+impl Connections {
+    /// The session of the next handshake to finish, if it produced one. Never completes for
+    /// plain TCP, or while no handshake runs. Cancel safe.
+    async fn completed(&mut self) -> Option<Admission> {
+        match self {
+            Self::Plain => std::future::pending().await,
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(handshakes) => handshakes.completed().await,
+        }
+    }
+
+    /// The session to start for the connection from `addr` now, if any: plain TCP starts it, and
+    /// TLS starts its handshake instead, or refuses it if too many are running
+    fn accept<S: Socket>(&mut self, socket: S, addr: SocketAddr) -> Option<Admission> {
+        match self {
+            Self::Plain => Some((socket.into_phys(), AuthorizationType::None, addr)),
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(handshakes) => handshakes.accept(socket, addr),
+        }
+    }
+}
+
 pub(crate) struct ServerTask<T: RequestHandler, L = TcpListener> {
     acceptor: Acceptor<L>,
-    connection_handler: TcpServerConnectionHandler,
+    connections: Connections,
     filter: AddressFilter,
     sessions: Sessions<T>,
 }
@@ -134,58 +158,40 @@ where
     T: RequestHandler,
     L: Listen,
 {
-    /// Run until the handle is dropped or shutdown is requested. The sessions end with the task.
+    /// Run until the handle is dropped or shutdown is requested. The sessions, and any TLS
+    /// handshakes still running, end with the task.
     pub(crate) async fn run(&mut self) {
         loop {
-            let Some((socket, addr)) = self
-                .sessions
-                .control
-                .until_stopped(self.acceptor.accept())
-                .await
-            else {
-                return;
+            // a finished handshake frees its place, and can't starve accepts since the
+            // handshakes are bounded
+            let admission = tokio::select! {
+                biased;
+                () = self.sessions.control.stopped() => return,
+                admission = self.connections.completed() => admission,
+                (socket, addr) = self.acceptor.accept() => self.accepted(socket, addr),
             };
 
-            if !self.filter.matches(addr.ip()) {
-                tracing::warn!(
-                    "IP address {:?} does not match filter {:?}, closing connection",
-                    addr.ip(),
-                    self.filter
-                );
-                continue;
-            }
-
-            socket.set_nodelay();
-
-            // A TLS handshake runs here, before the connection becomes a session, so only a
-            // completed handshake can displace a session. Each handshake is limited to
-            // TLS_HANDSHAKE_TIMEOUT.
-            //
-            // Handshakes run one at a time on purpose; don't replace this with a pool of
-            // concurrent handshakes. A Modbus server typically has a handful of known clients,
-            // and while more slots could reduce how long a connection waits, no number of them
-            // guarantees availability when handshakes arrive faster than the server can complete
-            // them. One at a time gives:
-            // - the tightest bound on what handshakes cost: one in progress, with every other
-            //   connection left in the listener's backlog, outside the library
-            // - established sessions are served throughout, even while a handshake stalls
-            // - because of the timeout, a peer that stalls its handshake delays the next
-            //   connection by at most TLS_HANDSHAKE_TIMEOUT
-            // A future version may make the number of simultaneous handshakes configurable; until
-            // then, it stays one.
-            let Some(admitted) = self
-                .sessions
-                .control
-                .until_stopped(self.connection_handler.handle(socket, addr))
-                .await
-            else {
-                return;
-            };
-
-            if let Some((phys, auth)) = admitted {
+            // a session's age, which decides who is evicted, starts when it is admitted here
+            if let Some((phys, auth, addr)) = admission {
                 self.sessions.start(phys, auth, addr);
             }
         }
+    }
+
+    /// The session to start for the connection the listener accepted from `addr` now, if any,
+    /// unless the filter refuses it
+    fn accepted(&mut self, socket: L::Stream, addr: SocketAddr) -> Option<Admission> {
+        if !self.filter.matches(addr.ip()) {
+            tracing::warn!(
+                "IP address {:?} does not match filter {:?}, closing connection",
+                addr.ip(),
+                self.filter
+            );
+            return None;
+        }
+
+        socket.set_nodelay();
+        self.connections.accept(socket, addr)
     }
 }
 
@@ -1034,12 +1040,27 @@ mod tests {
         ///
         /// Both are set before TLS is selected, which keeps them.
         fn spawn_tls_server_with(filter: AddressFilter) -> Server {
+            spawn(in_memory().max_sessions(ONE).filter(filter).tls(raw_tls()))
+        }
+
+        /// The configuration of a "raw" TLS server, which [`handshake_as_client`] completes a
+        /// handshake with
+        fn raw_tls() -> crate::tcp::tls::TlsServerConfig {
+            server_config(MinTlsVersion::V1_2)
+        }
+
+        /// Spawn the server `server` configures over in-memory connections
+        fn spawn(server: TcpServer) -> Server {
+            spawn_with(server, handlers())
+        }
+
+        /// Spawn the server `server` configures for `handlers` over in-memory connections
+        fn spawn_with<T: RequestHandler>(
+            server: TcpServer,
+            handlers: ServerHandlerMap<T>,
+        ) -> Server {
             let (listener, peers) = FaultyListener::new(&[]);
-            let server = in_memory()
-                .max_sessions(ONE)
-                .filter(filter)
-                .tls(server_config(MinTlsVersion::V1_2));
-            let (handle, task) = spawn_server_for(server, listener, handlers());
+            let (handle, task) = spawn_server_for(server, listener, handlers);
             Server {
                 handle,
                 task,
@@ -1081,24 +1102,25 @@ mod tests {
         /// A TLS server with one session that checks requests with `authorizer` and answers
         /// them from [`Values`]
         fn spawn_authorizing_server(authorizer: Arc<dyn AuthorizationHandler>) -> Server {
-            let (listener, peers) = FaultyListener::new(&[]);
-            let server = in_memory()
-                .max_sessions(ONE)
-                .tls_with_authorization(authority_server(), authorizer);
-            let (handle, task) = spawn_server_for(
-                server,
-                listener,
+            spawn_with(
+                in_memory()
+                    .max_sessions(ONE)
+                    .tls_with_authorization(authority_server(), authorizer),
                 ServerHandlerMap::single(UnitId::new(1), Values.wrap()),
-            );
-            Server {
-                handle,
-                task,
-                peers,
+            )
+        }
+
+        /// How many handshakes the TLS server `task` runs at once
+        fn handshake_limit<T: RequestHandler, L>(task: &ServerTask<T, L>) -> NonZeroUsize {
+            match &task.connections {
+                Connections::Tls(handshakes) => handshakes.max,
+                Connections::Plain => panic!("a plain server has no handshakes"),
             }
         }
 
         // catches a TLS setter that keeps the mode selected before it, and one that resets the
-        // filter, the maximum or the decode level set before it
+        // filter, the maximum, the decode level or the handshake limit set before it. And a
+        // default handshake limit other than 16
         #[test]
         fn each_tls_setter_replaces_the_mode_and_keeps_the_other_options() {
             let (authorizer, _checks) = Recorder::denying(&[]);
@@ -1107,26 +1129,26 @@ mod tests {
                     .filter(admits_one_address())
                     .max_sessions(TWO)
                     .decode_level(decode_every_layer())
+                    .max_handshakes(ONE)
             };
-            let raw = || server_config(MinTlsVersion::V1_2);
             for (server, mode) in [
                 (
                     options()
-                        .tls(raw())
+                        .tls(raw_tls())
                         .tls_with_authorization(authority_server(), authorizer.clone()),
                     "TLS with authorization",
                 ),
                 (
                     options()
-                        .tls(raw())
+                        .tls(raw_tls())
                         .tls_with_authorization(authority_server(), authorizer.clone())
-                        .tls(raw()),
+                        .tls(raw_tls()),
                     "TLS",
                 ),
             ] {
+                assert_eq!(server.options.connection.mode(), mode);
                 let (listener, _peers) = FaultyListener::new(&[]);
                 let (_handle, mut task) = server.options.build(listener, handlers());
-                assert_eq!(task.connection_handler.mode(), mode);
                 // the default filter admits any address
                 assert!(!task.filter.matches(REFUSED.into()), "{mode}");
                 assert_eq!(task.sessions.max_sessions, TWO, "{mode}");
@@ -1135,7 +1157,15 @@ mod tests {
                     decode_every_layer(),
                     "{mode}"
                 );
+                assert_eq!(handshake_limit(&task), ONE, "{mode}");
             }
+
+            let (listener, _peers) = FaultyListener::new(&[]);
+            let (_handle, task) = in_memory()
+                .tls(raw_tls())
+                .options
+                .build(listener, handlers());
+            assert_eq!(handshake_limit(&task), NonZeroUsize::new(16).unwrap());
         }
 
         /// A read of the holding register at 0x10 from unit 1, which [`Values`] answers with 0x10
@@ -1250,12 +1280,20 @@ mod tests {
 
         // catches a handshake without a deadline, or with another than the five seconds the
         // constructors promise, one that a new level ends or whose timer it restarts, a session
-        // that isn't served during a handshake, and a completed handshake that doesn't take a slot
+        // that isn't served during a handshake, and a completed handshake that doesn't take a
+        // slot. With one place: a limit set after TLS is selected that is lost, a place too many,
+        // which would leave the refused peer to its own timeout, and a place that the timed-out
+        // handshake doesn't free, which would refuse the newer client
         #[tokio::test(start_paused = true)]
         async fn a_session_is_served_through_a_handshake_that_stalls_for_five_seconds_and_the_next_displaces_it(
         ) {
             watchdog(async {
-                let mut server = spawn_tls_server();
+                let mut server = spawn(
+                    in_memory()
+                        .max_sessions(ONE)
+                        .tls(raw_tls())
+                        .max_handshakes(ONE),
+                );
                 let mut older = server.connect_tls().await;
                 assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
 
@@ -1264,6 +1302,11 @@ mod tests {
                 // the stalled handshake has started and can't have ended
                 assert_eq!(read_coils(&mut older).await, ILLEGAL_FUNCTION);
                 assert_eq!(accepted_at.elapsed(), Duration::ZERO);
+
+                // it holds the only place, so the next peer is closed at once
+                let (mut refused, refused_at) = server.connect().await;
+                assert_eq!(read_to_close(&mut refused).await, []);
+                assert_eq!(refused_at.elapsed(), Duration::ZERO);
 
                 // a new level halfway through
                 tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -1341,9 +1384,72 @@ mod tests {
 
                     let _handle = stop.apply(server.handle);
                     server.task.await.unwrap();
-                    assert_eq!(accepted_at.elapsed(), Duration::ZERO, "{stop:?}");
+                    // a handshake that outlived the task would hold its peer until its timeout
                     assert_eq!(read_to_close(&mut stalled).await, [], "{stop:?}");
+                    assert_eq!(accepted_at.elapsed(), Duration::ZERO, "{stop:?}");
                 }
+            })
+            .await;
+        }
+
+        // catches a handshake run on the accept loop, and handshakes joined in the order their
+        // connections were accepted: either way the next peer would wait for the stalled one's
+        // timeout
+        #[tokio::test(start_paused = true)]
+        async fn a_stalled_handshake_doesnt_hold_up_the_next_peer() {
+            watchdog(async {
+                let mut server = spawn_tls_server();
+                // a peer that never sends its ClientHello
+                let (_stalled, accepted_at) = server.connect().await;
+
+                let mut client = server.connect_tls().await;
+                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                assert_eq!(accepted_at.elapsed(), Duration::ZERO);
+            })
+            .await;
+        }
+
+        // catches a full pool that waits for a place, or has one more than configured: the peer
+        // over the limit would be closed only by a timeout. And one with a place fewer: the
+        // second peer's handshake would fail. And a session's age counted from when its
+        // connection was accepted, under which the first peer's session would be the older one
+        // and the newest would displace it. The limit is set before TLS is selected, which keeps
+        // it.
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_over_the_handshake_limit_is_closed_at_once_and_a_session_is_aged_from_its_handshake(
+        ) {
+            watchdog(async {
+                let mut server = spawn(
+                    in_memory()
+                        .max_sessions(TWO)
+                        .max_handshakes(TWO)
+                        .tls(raw_tls()),
+                );
+                // two peers that hold their handshakes back
+                let (first, start) = server.connect().await;
+                let (second, _) = server.connect().await;
+
+                let (mut refused, _) = server.connect().await;
+                assert_eq!(read_to_close(&mut refused).await, []);
+                assert_eq!(start.elapsed(), Duration::ZERO);
+
+                // the second completes first, so its session is the older one
+                let mut second = handshake_as_client(second, both_versions()).await.unwrap();
+                assert_eq!(read_coils(&mut second).await, ILLEGAL_FUNCTION);
+                let mut first = handshake_as_client(first, both_versions()).await.unwrap();
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+
+                // a session too many displaces the oldest, and the first is still served
+                let mut newest = server.connect_tls().await;
+                assert_eq!(read_coils(&mut newest).await, ILLEGAL_FUNCTION);
+                assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
+                // the second session ended without a close_notify
+                let mut buffer = [0u8; 1];
+                assert_eq!(
+                    second.read(&mut buffer).await.map_err(|err| err.kind()),
+                    Err(std::io::ErrorKind::UnexpectedEof)
+                );
+                assert_eq!(start.elapsed(), Duration::ZERO);
             })
             .await;
         }

@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
+use tokio::time::Sleep;
+
 pub(crate) mod client;
 #[cfg(test)]
 mod handshake_tests;
@@ -105,11 +109,11 @@ impl From<MinTlsVersion> for sfio_rustls_config::ProtocolVersions {
     }
 }
 
-/// How long a TLS handshake may take, so that a peer that stalls its handshake can't hold up
-/// whatever is waiting for it
+/// How long a TLS handshake may take, on either side of the connection, so that a peer that stalls
+/// its handshake can't hold up whatever is waiting for it
 ///
-/// A server runs its handshakes one at a time, so this also bounds how long a stalled handshake
-/// delays the next connection; `ServerTask::run` in `tcp/server.rs` says why there's no pool
+/// A server runs its handshakes in a pool, so this bounds how long a stalled handshake holds its
+/// place there
 pub(crate) const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Why a TLS handshake didn't produce a session
@@ -134,14 +138,26 @@ impl std::fmt::Display for HandshakeError {
     }
 }
 
-/// Run a handshake, giving up if it doesn't complete within [`TLS_HANDSHAKE_TIMEOUT`]
-pub(crate) async fn handshake<S>(
-    handshake: impl std::future::Future<Output = std::io::Result<S>>,
-) -> Result<S, HandshakeError> {
-    match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, handshake).await {
-        Err(_) => Err(HandshakeError::Timeout),
-        Ok(Err(err)) => Err(HandshakeError::Failed(err)),
-        Ok(Ok(stream)) => Ok(stream),
+/// The timeout of a handshake that starts now, made before the handshake first runs so that a
+/// delay in running it counts too
+pub(crate) fn handshake_timeout() -> Sleep {
+    tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT)
+}
+
+/// Run the handshake `start` begins, giving up if it doesn't complete before `timeout`
+///
+/// It takes the function that begins the handshake, not the handshake's future: a future passed
+/// in would be held twice while it runs, as the argument and in the race. A handshake that is
+/// complete when the timeout expires succeeds.
+pub(crate) async fn handshake<S, F, H>(timeout: Sleep, start: H) -> Result<S, HandshakeError>
+where
+    F: Future<Output = std::io::Result<S>>,
+    H: FnOnce() -> F,
+{
+    tokio::select! {
+        biased;
+        result = start() => result.map_err(HandshakeError::Failed),
+        () = timeout => Err(HandshakeError::Timeout),
     }
 }
 
@@ -294,7 +310,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_handshake_that_never_completes_times_out() {
         let start = tokio::time::Instant::now();
-        let result = handshake(std::future::pending::<std::io::Result<()>>()).await;
+        let result = handshake(
+            handshake_timeout(),
+            std::future::pending::<std::io::Result<()>>,
+        )
+        .await;
         assert!(matches!(result, Err(HandshakeError::Timeout)));
         assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
     }
@@ -303,9 +323,22 @@ mod tests {
     async fn a_failed_handshake_is_reported_at_once() {
         let start = tokio::time::Instant::now();
         let failure = std::io::ErrorKind::ConnectionReset;
-        let result = handshake(async { std::io::Result::<()>::Err(failure.into()) }).await;
+        let result = handshake(handshake_timeout(), || async {
+            std::io::Result::<()>::Err(failure.into())
+        })
+        .await;
         assert!(matches!(result, Err(HandshakeError::Failed(err)) if err.kind() == failure));
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    // catches a race that looks at the timeout first, which would throw away a handshake that is
+    // complete when it expires
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_complete_when_its_timeout_expires_succeeds() {
+        let timeout = handshake_timeout();
+        tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT).await;
+        let result = handshake(timeout, || async { std::io::Result::Ok(()) }).await;
+        assert_eq!(result.ok(), Some(()));
     }
 
     #[test]
