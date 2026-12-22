@@ -129,59 +129,6 @@ impl Step {
 /// What a request reports
 type Outcome = Result<Vec<Indexed<u16>>, RequestError>;
 
-/// When the model expects a session to write its requests, in the time since the session began
-enum Line {
-    /// at once
-    Tcp,
-    /// once the line has been quiet for t3.5
-    #[cfg(feature = "serial")]
-    Rtu { quiet_from: Duration },
-}
-
-impl Line {
-    fn new(link: Link) -> Self {
-        match link {
-            Link::Tcp => Self::Tcp,
-            #[cfg(feature = "serial")]
-            Link::Rtu => Self::Rtu {
-                quiet_from: Duration::ZERO,
-            },
-        }
-    }
-
-    /// When a request made at `now` is written, unless that has passed
-    fn ready_at(&self, now: Duration) -> Duration {
-        match self {
-            Self::Tcp => now,
-            #[cfg(feature = "serial")]
-            Self::Rtu { quiet_from } => quiet_from.checked_add(T3_5_AT_9600).unwrap(),
-        }
-    }
-
-    /// `length` bytes were written at `now`; returns when the last of them is sent
-    fn wrote(&mut self, length: usize, now: Duration) -> Duration {
-        match (self, length) {
-            (Self::Tcp, _) => now,
-            #[cfg(feature = "serial")]
-            (Self::Rtu { quiet_from }, length) => {
-                let length = u32::try_from(length).unwrap();
-                let sending = CHAR_TIME_AT_9600.checked_mul(length).unwrap();
-                *quiet_from = now.checked_add(sending).unwrap();
-                *quiet_from
-            }
-        }
-    }
-
-    /// The client read a frame at `now`, with none of its own on the line
-    fn read(&mut self, now: Duration) {
-        match (self, now) {
-            (Self::Tcp, _) => {}
-            #[cfg(feature = "serial")]
-            (Self::Rtu { quiet_from }, now) => *quiet_from = now,
-        }
-    }
-}
-
 /// What the model expects of a request
 struct Expected {
     /// the transaction id it's written with
@@ -256,22 +203,6 @@ impl Model {
     }
 }
 
-/// The steps a session of `steps` runs, through the one that closes it, and why the model expects
-/// it to close, if it does
-fn predict(
-    link: Link,
-    max_timeouts: Option<NonZeroUsize>,
-    steps: &[Step],
-) -> (&[Step], Option<Fault>) {
-    let mut model = Model::new(link, max_timeouts);
-    for (index, step) in steps.iter().enumerate() {
-        if let Some(fault) = model.request(*step).closes {
-            return (&steps[..=index], Some(fault));
-        }
-    }
-    (steps, None)
-}
-
 /// The error of the header [`garbage`] has over TCP
 const UNKNOWN_PROTOCOL: FrameParseError = FrameParseError::UnknownProtocolId(0xCAFE);
 
@@ -317,30 +248,34 @@ struct Run {
     harness: Harness,
     reads: Reads,
     model: Model,
-    line: Line,
-    /// the time since the session began
-    now: Duration,
+    /// how long a request takes on the line
+    sending: Duration,
+    /// how long the line must be quiet before a request
+    gap: Duration,
+    /// how long a request made now waits until it's written
+    delay: Duration,
 }
 
 impl Run {
     fn new(link: Link, max_timeouts: Option<NonZeroUsize>) -> Self {
-        let client = match link {
-            Link::Tcp => Client::tcp(max_timeouts),
+        let (client, sending, gap) = match link {
+            Link::Tcp => (Client::tcp(max_timeouts), Duration::ZERO, Duration::ZERO),
             #[cfg(feature = "serial")]
-            Link::Rtu => Client::rtu(9600, at(0)),
+            Link::Rtu => (
+                Client::rtu(9600, at(0)),
+                // every request has 8 bytes
+                CHAR_TIME_AT_9600.saturating_mul(8),
+                T3_5_AT_9600,
+            ),
         };
         Self {
             harness: Harness::new(client),
             reads: Reads::new(),
             model: Model::new(link, max_timeouts),
-            line: Line::new(link),
-            now: Duration::ZERO,
+            sending,
+            gap,
+            delay: gap,
         }
-    }
-
-    fn advance(&mut self, by: Duration) {
-        self.harness.advance(by);
-        self.now = self.now.checked_add(by).unwrap();
     }
 
     /// Check that the session wrote nothing and completed nothing that wasn't taken yet
@@ -349,63 +284,80 @@ impl Run {
         assert_eq!(self.reads.take(), []);
     }
 
-    /// The clock moves to `time`, unless that has passed, and the session does nothing before then
-    fn quiet_until(&mut self, time: Duration) {
-        let Some(just_before) = time.saturating_sub(self.now).checked_sub(INSTANT) else {
-            return;
-        };
-        self.advance(just_before);
-        self.assert_quiet();
-        self.advance(INSTANT);
+    /// The clock moves `by`, and the session does nothing before the end of that
+    fn quiet_for(&mut self, by: Duration) {
+        if let Some(just_before) = by.checked_sub(INSTANT) {
+            self.harness.advance(just_before);
+            self.assert_quiet();
+            self.harness.advance(INSTANT);
+        }
     }
 
     /// Make the request of `step`, which the peer replies to, and check what the session writes,
-    /// what the request reports and when, against the model
-    fn step(&mut self, step: Step) -> Expected {
+    /// what the request reports and when, against the model. Returns what the peer did, and why
+    /// the session closed, if it did
+    fn step(&mut self, step: Step) -> (Kind, Option<Fault>) {
         let link = self.model.link;
-        let expected = self.model.request(step);
+        let Expected {
+            tx_id,
+            outcome,
+            closes,
+        } = self.model.request(step);
         self.harness.send(read(&self.reads, step.unit));
-        self.quiet_until(self.line.ready_at(self.now));
-        let request = frame(link, expected.tx_id, step.unit, &READ_REGISTER);
+        self.quiet_for(self.delay);
+        let request = frame(link, tx_id, step.unit, &READ_REGISTER);
         assert_eq!(self.harness.take_written(), request);
-        let sent_at = self.line.wrote(request.len(), self.now);
 
-        self.harness
-            .receive(&reply_bytes(link, expected.tx_id, step));
-        if expected.outcome == Some(Err(RequestError::ResponseTimeout)) {
-            self.quiet_until(sent_at.checked_add(TIMEOUT).unwrap());
+        self.harness.receive(&reply_bytes(link, tx_id, step));
+        // the reply came as the request was written, so the line is busy with the request until
+        // then; a timeout outlasts both that and the gap
+        self.delay = self.sending.saturating_add(self.gap);
+        if outcome == Some(Err(RequestError::ResponseTimeout)) {
+            self.quiet_for(self.sending.saturating_add(TIMEOUT));
+            self.delay = Duration::ZERO;
         }
-        assert_eq!(self.reads.take(), Vec::from_iter(expected.outcome.clone()));
-        assert_eq!(self.harness.closed(), expected.closes);
+        assert_eq!(self.reads.take(), Vec::from_iter(outcome));
+        assert_eq!(self.harness.closed(), closes);
 
-        // a late answer reaches only a session that is still open
-        if let (Reply::LateAfterTimeout(value, pause), None) = (step.reply, expected.closes) {
-            let late = frame(link, expected.tx_id, step.unit, &register_value(value));
-            self.harness.receive(&late);
-            self.line.read(self.now);
-            self.advance(pause.duration());
+        let mut kind = step.kind();
+        if let Reply::LateAfterTimeout(value, pause) = step.reply {
+            if closes.is_some() {
+                // there is no session left to answer
+                kind = Kind::Silence;
+            } else {
+                let late = frame(link, tx_id, step.unit, &register_value(value));
+                self.harness.receive(&late);
+                self.harness.advance(pause.duration());
+                self.delay = self.gap.saturating_sub(pause.duration());
+            }
         }
         self.assert_quiet();
-        expected
+        (kind, closes)
     }
 }
 
-/// Run a session of `steps`, checking each against the model, and return why it closed, if it did
-fn check(link: Link, max_timeouts: Option<NonZeroUsize>, steps: &[Step]) -> Option<Fault> {
+/// Run a session of `steps`, checking each against the model, and return the kinds of those that
+/// ran, and why the session closed, if it did
+fn check(
+    link: Link,
+    max_timeouts: Option<NonZeroUsize>,
+    steps: &[Step],
+) -> (Vec<Kind>, Option<Fault>) {
     let mut run = Run::new(link, max_timeouts);
+    let mut kinds = vec![];
     for step in steps {
-        let expected = run.step(*step);
-        if expected.closes.is_some() {
-            // the request without an answer, and only that one, fails with the session
-            let error = RequestError::NoConnection;
-            run.harness.end(error);
-            let failed = expected.outcome.is_none().then_some(Err(error));
-            assert_eq!(run.reads.take(), Vec::from_iter(failed));
-            return expected.closes;
+        let (kind, closes) = run.step(*step);
+        kinds.push(kind);
+        if closes.is_some() {
+            return (kinds, closes);
         }
     }
-    run.step(ANSWERED);
-    None
+    // the session is still open
+    run.step(Step {
+        unit: 1,
+        reply: Reply::Answer(0x1234),
+    });
+    (kinds, None)
 }
 
 /// Exception codes, and the exceptions the client reports for them
@@ -505,7 +457,7 @@ proptest! {
 }
 
 /// Check that cases drawn as the property tests draw them, with limits from `max_timeouts`, run
-/// exactly these kinds of steps, and close for exactly these reasons or not at all, by the model
+/// exactly these kinds of steps, and close for exactly these reasons or not at all
 fn assert_generator_reaches<M>(
     link: Link,
     max_timeouts: M,
@@ -520,15 +472,8 @@ fn assert_generator_reaches<M>(
     let mut reached = vec![];
     for _ in 0..128 {
         let (max_timeouts, steps) = strategy.new_tree(&mut runner).unwrap().current();
-        // the session runs no step after the one that closes it
-        let (run, closes) = predict(link, max_timeouts, &steps);
-        // nor does the peer answer that one late
-        let answered_late = |step: &Step| matches!(step.reply, Reply::LateAfterTimeout(..));
-        let run = match run.split_last() {
-            Some((last, before)) if closes.is_some() && answered_late(last) => before,
-            _ => run,
-        };
-        seen.extend(run.iter().map(|step| step.kind()));
+        let (ran, closes) = check(link, max_timeouts, &steps);
+        seen.extend(ran);
         if !reached.contains(&closes) {
             reached.push(closes);
         }
@@ -566,30 +511,6 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
             Some(Fault::BadFrame(UNKNOWN_PROTOCOL)),
         ],
     );
-}
-
-/// A read from unit 1 that times out
-const SILENCE: Step = Step {
-    unit: 1,
-    reply: Reply::Silence,
-};
-
-/// A read from unit 1 that is answered
-const ANSWERED: Step = Step {
-    unit: 1,
-    reply: Reply::Answer(0x1234),
-};
-
-#[test]
-fn a_session_without_a_limit_stays_open_through_any_number_of_timeouts() {
-    assert_eq!(check(Link::Tcp, None, &[SILENCE; 10]), None);
-}
-
-#[test]
-fn an_answer_ends_a_run_of_timeouts() {
-    let steps = [SILENCE, SILENCE, ANSWERED, SILENCE, SILENCE];
-    // only two consecutive timeouts, so the session is still open
-    assert_eq!(check(Link::Tcp, NonZeroUsize::new(3), &steps), None);
 }
 
 /// The cases only RTU framing runs

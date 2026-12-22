@@ -111,11 +111,6 @@ impl Harness {
     pub(crate) fn closed(&self) -> Option<Fault> {
         self.session.closed
     }
-
-    /// End the session, as an I/O loop does once the core closed it or the connection is lost
-    pub(super) fn end(self, error: RequestError) {
-        self.session.client.end(error);
-    }
 }
 
 impl Session {

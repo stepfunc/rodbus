@@ -16,7 +16,7 @@ use crate::common::core_harness::{at, fill};
 use crate::common::test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
-use crate::error::{FrameParseError, RequestError};
+use crate::error::{AduParseError, FrameParseError, RequestError};
 use crate::exception::ExceptionCode;
 use crate::types::UnitId;
 
@@ -270,32 +270,43 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
     assert_eq!(reads.take(), [holds(0x2222)]);
 }
 
-// catches a count that isn't of consecutive timeouts, that anything but an answer resets, or that
-// is off by one from the limit
+// catches a count that isn't of consecutive timeouts, that only some answers reset or a frame that
+// answers nothing does, or that is off by one from the limit
 #[test]
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
     let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2)));
     let timed_out = || Err(RequestError::ResponseTimeout);
 
-    harness.send(read(&reads, 1));
-    harness.advance(TIMEOUT);
-    assert_eq!(reads.take(), [timed_out()]);
-    // an exception is an answer
-    harness.send(read(&reads, 1));
-    harness.receive(&mbap(1, 1, &[0x83, 0x02]));
+    // an exception is an answer, and so is a response the request refuses: here one that counts
+    // three bytes of values and holds two
     let exception = RequestError::Exception(ExceptionCode::IllegalDataAddress);
-    assert_eq!(reads.take(), [Err(exception)]);
+    let refused = AduParseError::InsufficientBytesForByteCount(3, 2);
+    let answers = [
+        (vec![0x03, 0x02, 0x11, 0x11], holds(0x1111)),
+        (vec![0x83, 0x02], Err(exception)),
+        (
+            vec![0x03, 0x03, 0x11, 0x11],
+            Err(RequestError::BadResponse(refused)),
+        ),
+    ];
+    for (tx_id, (answer, result)) in [1, 3, 5].into_iter().zip(answers) {
+        harness.send(read(&reads, 1));
+        harness.advance(TIMEOUT);
+        harness.send(read(&reads, 1));
+        harness.receive(&mbap(tx_id, 1, &answer));
+        assert_eq!(reads.take(), [timed_out(), result]);
+    }
 
     harness.send(read(&reads, 1));
     harness.advance(TIMEOUT);
     // a late answer isn't one
-    harness.receive(&mbap(2, 1, &register_value(0x1111)));
+    harness.receive(&mbap(6, 1, &register_value(0x1111)));
     assert_eq!(harness.closed(), None);
     harness.send(read(&reads, 1));
     // nor is a frame from another transaction, or from another unit
-    harness.receive(&mbap(7, 1, &register_value(0x1111)));
-    harness.receive(&mbap(3, 2, &register_value(0x1111)));
+    harness.receive(&mbap(8, 1, &register_value(0x1111)));
+    harness.receive(&mbap(7, 2, &register_value(0x1111)));
     harness.advance(TIMEOUT);
     assert_eq!(reads.take(), [timed_out(), timed_out()]);
     assert_eq!(harness.closed(), Some(Fault::MaxTimeouts(2)));
