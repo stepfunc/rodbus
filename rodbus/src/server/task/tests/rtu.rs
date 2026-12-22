@@ -6,7 +6,6 @@
 
 //! Server sessions over RTU framing
 
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,14 +17,12 @@ use crate::common::core_test_support::{rtu, with_crc, READ_REGISTER};
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
-use crate::exception::ExceptionCode;
 use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::ServerHandle;
-use crate::types::Indexed;
 use crate::UnitId;
 
 /// Closes the requests' direction of the pipe, so the session ends, then checks that the session
@@ -93,40 +90,32 @@ async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
     .await;
 }
 
-/// A holding register a write changes
-struct Register(Arc<AtomicU16>);
-
-impl RequestHandler for Register {
-    fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
-        self.0.store(value.value, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-// catches a session that doesn't take a unit's requests to its own handler, or a broadcast to all
-// of them
+// catches a session that takes a unit's requests to another's handler, or a broadcast to only some of
+// them, to one more than once, or in another order than their unit ids'
 #[tokio::test(start_paused = true)]
-async fn a_write_reaches_its_unit_and_a_broadcast_write_reaches_every_unit() {
+async fn a_write_reaches_its_unit_and_a_broadcast_write_reaches_every_unit_once_in_order() {
     crate::common::test_support::watchdog(async {
-        let registers = [1u8, 2].map(|unit| (unit, Arc::new(AtomicU16::new(0))));
-        let mut handlers = ServerHandlerMap::new();
-        for (unit, register) in &registers {
-            handlers.add(UnitId::new(*unit), Register(register.clone()).wrap());
-        }
-        let values = || registers.each_ref().map(|(_, x)| x.load(Ordering::SeqCst));
+        // 0x82 without its high bit is 2
+        let (handlers, writes) = recording(&[0x82, 2, 1]);
         let baud_rate = SerialSettings::default().baud_rate;
         let (mut peer, _task) =
             run_session(|control| SessionTask::rtu(Arc::new(handlers), baud_rate, control));
 
         // nothing replies for unit 3, which isn't served, nor to a broadcast
-        for (unit, value, expected) in [(2, 5, [0, 5]), (3, 6, [0, 5]), (0, 7, [7, 7])] {
+        for (unit, value, expected) in [
+            (0x82, 5, vec![(0x82, 5)]),
+            (2, 6, vec![(2, 6)]),
+            (3, 7, vec![]),
+            (0, 8, vec![(1, 8), (2, 8), (0x82, 8)]),
+        ] {
             let write = rtu(unit, &[0x06, 0x00, 0x10, 0x00, value]);
             peer.write_all(&write).await.unwrap();
-            if unit == 2 {
+            if [0x82, 2].contains(&unit) {
                 read_reply(&mut peer, &write).await;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
-            assert_eq!(values(), expected, "written to unit {unit}");
+            let written = std::mem::take(&mut *writes.lock().unwrap());
+            assert_eq!(written, expected, "written to unit {unit}");
         }
         assert_nothing_more_was_sent(peer).await;
     })
@@ -249,13 +238,10 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
 async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
     crate::common::test_support::watchdog(async {
         for stop in Stop::ALL {
-            let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (handlers, writes) = recording(&[1]);
             let (mut handle, control) = pair(DecodeLevel::nothing());
             let mut session = SessionTask::rtu(
-                Arc::new(ServerHandlerMap::single(
-                    UnitId::new(1),
-                    CountsWrites(writes.clone()).wrap(),
-                )),
+                Arc::new(handlers),
                 SerialSettings::default().baud_rate,
                 control,
             );
@@ -273,11 +259,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
             peer.write_all(&broadcast.repeat(8)).await.unwrap();
 
             assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-            assert_eq!(
-                writes.load(std::sync::atomic::Ordering::SeqCst),
-                0,
-                "{stop:?}"
-            );
+            assert_eq!(*writes.lock().unwrap(), [], "{stop:?}");
         }
     })
     .await;

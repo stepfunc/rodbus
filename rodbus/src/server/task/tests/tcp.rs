@@ -97,9 +97,7 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
 #[tokio::test]
 async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_runs() {
     watchdog(async {
-        let writes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let handlers =
-            ServerHandlerMap::single(UnitId::new(1), CountsWrites(writes.clone()).wrap());
+        let (handlers, writes) = recording(&[1]);
         let (mut peer, task) = run_session(|control| unauthorized(handlers, control));
         // two writes of the register at 0x10, then the peer is gone before any reply
         let write = [0x06, 0x00, 0x10, 0x00, 0x01];
@@ -112,7 +110,28 @@ async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_r
             task.await.unwrap(),
             SessionEnd::Write(std::io::ErrorKind::BrokenPipe)
         );
-        assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(*writes.lock().unwrap(), [(1, 1)]);
+    })
+    .await;
+}
+
+// catches a session that takes a write to unit 0 as a broadcast, which TCP doesn't have, or that
+// takes a request to another unit's handler
+#[tokio::test]
+async fn units_0_and_255_are_units_like_any_other_over_tcp() {
+    watchdog(async {
+        let (handlers, writes) = recording(&[0, 1, 0x7F, 0xFF]);
+        let (mut peer, _task) = run_session(|control| unauthorized(handlers, control));
+
+        for (unit, value) in [(0, 5), (0xFF, 6)] {
+            // the reply echoes the write
+            let write = mbap(1, unit, &[0x06, 0x00, 0x10, 0x00, value]);
+            peer.write_all(&write).await.unwrap();
+            let mut reply = [0u8; 12];
+            peer.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply.to_vec(), write);
+        }
+        assert_eq!(*writes.lock().unwrap(), [(0, 5), (0xFF, 6)]);
     })
     .await;
 }
