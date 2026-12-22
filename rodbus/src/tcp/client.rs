@@ -789,8 +789,8 @@ mod tests {
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
         assert_eq!(task.connection_handler.mode(), "plain");
-        let delays = [(); 7].map(|()| task.connect_retry.after_failed_connect().as_secs());
-        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60]);
+        let delays = [(); 5].map(|()| task.connect_retry.after_failed_connect().as_secs());
+        assert_eq!(delays, [1, 2, 4, 8, 10]);
         assert_eq!(
             task.connect_retry.after_disconnect(),
             Duration::from_secs(1)

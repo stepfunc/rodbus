@@ -16,9 +16,12 @@ pub trait RetryStrategy: Send {
     fn after_disconnect(&mut self) -> Duration;
 }
 
-/// Return the default [`RetryStrategy`]
+/// Return the default [`RetryStrategy`], a [`doubling_retry_strategy`] from 1 to 10 seconds
+///
+/// It waits 1 second after a disconnect or a first failure, and doubles the wait after each
+/// further failure, up to 10 seconds.
 pub fn default_retry_strategy() -> Box<dyn RetryStrategy> {
-    doubling_retry_strategy(Duration::from_secs(1), Duration::from_secs(60))
+    doubling_retry_strategy(Duration::from_secs(1), Duration::from_secs(10))
 }
 
 /// Return a [`RetryStrategy`] that doubles on failure up to a maximum value

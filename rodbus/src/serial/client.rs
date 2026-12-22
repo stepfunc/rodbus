@@ -297,8 +297,8 @@ mod tests {
 
         assert_eq!(channel.tx.max_capacity(), 16);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
-        let delays = [(); 7].map(|()| task.retry.after_failed_connect().as_secs());
-        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60]);
+        let delays = [(); 5].map(|()| task.retry.after_failed_connect().as_secs());
+        assert_eq!(delays, [1, 2, 4, 8, 10]);
         assert_eq!(task.retry.after_disconnect(), Duration::from_secs(1));
     }
 
