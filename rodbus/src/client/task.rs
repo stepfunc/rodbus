@@ -318,7 +318,7 @@ mod tests {
     use crate::common::core_test_support::{mbap, register_value, READ_REGISTER};
     use crate::common::test_support::{decode_every_layer, localhost_listener, watchdog};
     use crate::decode::AppDecodeLevel;
-    use crate::error::{RequestError, RequestErrorDetail, RequestErrorKind};
+    use crate::error::{RequestError, RequestErrorKind};
     use crate::exception::ExceptionCode;
     use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
@@ -719,8 +719,8 @@ mod tests {
                 let writing_since = Instant::now();
 
                 assert_eq!(
-                    request.await.unwrap(),
-                    Err(RequestErrorDetail::Io(ErrorKind::TimedOut.into()).into())
+                    request.await.unwrap().map_err(|err| err.kind()),
+                    Err(RequestErrorKind::Io)
                 );
                 assert_eq!(writing_since.elapsed(), Duration::from_secs(30));
                 assert_eq!(session.ended().await, SessionEnd::Io(ErrorKind::TimedOut));
@@ -775,8 +775,8 @@ mod tests {
             let (ended, client_loop) = first.hang_up().await;
             assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
             assert_eq!(
-                request.await.unwrap(),
-                Err(RequestErrorDetail::Io(ErrorKind::UnexpectedEof.into()).into())
+                request.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::Io)
             );
 
             let mut second = Session::run(client_loop, PIPE);
@@ -1060,8 +1060,8 @@ mod tests {
             drop(peer);
 
             assert_eq!(
-                request.await.unwrap(),
-                Err(RequestErrorDetail::Io(ErrorKind::ConnectionReset.into()).into())
+                request.await.unwrap().map_err(|err| err.kind()),
+                Err(RequestErrorKind::Io)
             );
             assert_eq!(
                 task.await.unwrap(),

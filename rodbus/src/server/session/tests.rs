@@ -13,6 +13,7 @@ use crate::common::core_test_support::mbap;
 use crate::common::end::Fault;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
+use crate::error::FrameParseError;
 use crate::exception::ExceptionCode;
 use crate::server::{Authorization, RequestHandler};
 use crate::types::{Indexed, UnitId};
@@ -179,6 +180,24 @@ fn an_input_that_is_dropped_is_offered_again_and_handled_once() {
     handle(&mut server, at(1), &mut handler);
     assert_eq!(poll(&mut server, at(1)), Polled::Transmit(first_write()));
     assert_eq!(handler.written, [Indexed::new(0x10, 0xAA)]);
+}
+
+// catches a core that closes the session on a bad header before it answers the request read ahead of
+// it, or that reports another fault than the header's
+#[test]
+fn a_request_ahead_of_a_bad_header_is_answered_before_the_session_closes() {
+    let mut server = Server::tcp();
+    let mut handler = Registers::default();
+    // protocol id 1 isn't Modbus
+    let bad_header = [0x00, 0x02, 0x00, 0x01, 0x00, 0x06, 0x01];
+    let bytes = [&first_write()[..], &bad_header].concat();
+    feed(&mut server, &bytes, at(0), at(0));
+    handle(&mut server, at(0), &mut handler);
+    assert_eq!(poll(&mut server, at(0)), Polled::Transmit(first_write()));
+    write(&mut server, at(0));
+
+    let fault = Fault::from(FrameParseError::UnknownProtocolId(1));
+    assert_eq!(poll(&mut server, at(0)), Polled::Close(fault));
 }
 
 /// Over RTU: the line's silence ends partial requests, never whole ones

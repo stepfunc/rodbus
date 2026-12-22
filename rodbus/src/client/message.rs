@@ -230,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{answer, Completions};
-    use crate::error::AduParseError;
+    use crate::error::RequestErrorKind;
     use crate::exception::ExceptionCode;
     use crate::types::{AddressRange, ReadBitsRange, ReadRegistersRange, UnitId};
 
@@ -305,15 +305,16 @@ mod tests {
     // does, through either form of a read or a write
     #[test]
     fn an_exception_and_a_malformed_response_are_delivered_through_a_oneshot_and_a_callback() {
-        let exception = RequestError::from(ExceptionCode::IllegalDataAddress);
-        let malformed = RequestError::from(AduParseError::InsufficientBytes);
-        for (read, write, error) in [
+        let exception = RequestErrorKind::Exception(ExceptionCode::IllegalDataAddress);
+        for (read, write, kind) in [
             (&[0x81, 0x02][..], &[0x85, 0x02][..], exception),
-            (&[0x01], &[0x05], malformed),
+            (&[0x01], &[0x05], RequestErrorKind::BadResponse),
         ] {
             let (tx, mut rx) = oneshot::channel();
             answer(read_coils(tx.into()), read);
-            assert_eq!(rx.try_recv(), Ok(Err(error)));
+            let error = rx.try_recv().unwrap().unwrap_err();
+            assert_eq!(error.kind(), kind);
+            // the same cause through every other promise
             let bits = Completions::new();
             answer(read_coils(BitsPromise::new(bits.bits())), read);
             assert_eq!(bits.take(), [Err(error)]);
