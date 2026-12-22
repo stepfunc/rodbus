@@ -7,8 +7,6 @@
 use tokio_serial::SerialStream;
 pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
-use crate::common::phys::PhysLayer;
-
 pub(crate) mod client;
 pub(crate) mod crc;
 pub(crate) mod frame;
@@ -68,29 +66,9 @@ impl Default for SerialSettings {
 }
 
 /// Open the port at `path` with `settings`
-pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result<OpenPort> {
+pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result<SerialStream> {
     let builder = settings.apply(tokio_serial::new(path, settings.baud_rate));
-    let stream = SerialStream::open(&builder)?;
-    Ok(OpenPort::Serial(stream))
-}
-
-/// A port that just opened, made into a [`PhysLayer`] only once the task starts running it
-pub(crate) enum OpenPort {
-    /// a serial port
-    Serial(tokio_serial::SerialStream),
-    /// a port that is already a layer, such as an in-memory pipe
-    #[cfg(test)]
-    Phys(PhysLayer),
-}
-
-impl OpenPort {
-    pub(crate) fn into_phys(self) -> PhysLayer {
-        match self {
-            Self::Serial(stream) => PhysLayer::new_serial(stream),
-            #[cfg(test)]
-            Self::Phys(phys) => phys,
-        }
-    }
+    SerialStream::open(&builder)
 }
 
 /// Test support shared by the serial client, the serial server and the RTU framing
@@ -221,9 +199,7 @@ mod tests {
             ..SerialSettings::default()
         };
 
-        let OpenPort::Serial(opened) = open(&path, settings).unwrap() else {
-            panic!("not a serial port");
-        };
+        let opened = open(&path, settings).unwrap();
 
         assert_eq!(opened.baud_rate().unwrap(), 19200);
     }

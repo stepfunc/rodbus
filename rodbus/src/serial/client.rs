@@ -6,8 +6,8 @@
 
 use tracing::Instrument;
 
+use crate::common::phys::PhysLayer;
 use crate::decode::DecodeLevel;
-use crate::serial::OpenPort;
 use crate::serial::SerialSettings;
 
 use crate::client::message::Command;
@@ -131,17 +131,16 @@ impl SerialChannelTask {
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
                 self.client_loop.fail_requests_for(delay).await
             }
-            Ok(port) => self.run_port(port).await,
+            Ok(port) => self.run_port(PhysLayer::new_serial(port)).await,
         }
     }
 
     /// Run a session on a port that just opened, and wait before reopening it if the session
     /// failed
-    async fn run_port(&mut self, port: OpenPort) -> Result<(), StateChange> {
+    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), StateChange> {
         self.retry.reset();
         self.listener.update(PortState::Open).get().await;
         tracing::info!("serial port open");
-        let mut phys = port.into_phys();
 
         match self.client_loop.run(&mut phys).await {
             SessionEnd::Stopped(change) => Err(change),
@@ -166,7 +165,6 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::{Channel, NullListener, RequestParam};
-    use crate::common::phys::PhysLayer;
     use crate::common::test_support::watchdog;
     use crate::maybe_async::MaybeAsync;
     use crate::retry::default_retry_strategy;
@@ -360,7 +358,7 @@ mod tests {
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
                 let port = PhysLayer::new_duplex(port);
-                task.run_port(OpenPort::Phys(port)).await
+                task.run_port(port).await
             });
             let opened = Instant::now();
 
@@ -524,7 +522,7 @@ mod tests {
     /// [`SerialChannelTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: SerialChannelTask,
-        port: OpenPort,
+        port: PhysLayer,
         states: UnboundedReceiver<(PortState, PeerView)>,
         retry: UnboundedReceiver<RetryCall>,
     }
@@ -553,7 +551,7 @@ mod tests {
             );
             let port = Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_duplex(port)),
+                port: PhysLayer::new_duplex(port),
                 states,
                 retry,
             };

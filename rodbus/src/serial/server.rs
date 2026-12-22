@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::serial::OpenPort;
+use crate::common::phys::PhysLayer;
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
@@ -129,7 +129,7 @@ where
             }
             match crate::serial::open(&self.port, self.settings) {
                 Ok(port) => {
-                    if let Err(Shutdown) = self.run_port(port).await {
+                    if let Err(Shutdown) = self.run_port(PhysLayer::new_serial(port)).await {
                         return;
                     }
                 }
@@ -149,11 +149,10 @@ where
     }
 
     /// Serve a port that just opened until shutdown or failure, then wait before it's reopened
-    async fn run_port(&mut self, port: OpenPort) -> Result<(), Shutdown> {
+    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), Shutdown> {
         self.retry.reset();
         tracing::info!("opened port");
         // run an open port until shutdown or failure
-        let mut phys = port.into_phys();
         if let SessionEnd::Shutdown = self.session.run(&mut phys).await {
             return Err(Shutdown);
         }
@@ -175,7 +174,6 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::time::Instant;
 
-    use crate::common::phys::PhysLayer;
     use crate::common::test_support::{
         decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
     };
@@ -335,7 +333,7 @@ mod tests {
     /// [`RtuServerTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: RtuServerTask<DefaultHandler>,
-        port: OpenPort,
+        port: PhysLayer,
         /// the other end of the port
         peer: tokio::io::DuplexStream,
         /// the task's only handle
@@ -356,7 +354,7 @@ mod tests {
                 .build(handlers());
             Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_duplex(port)),
+                port: PhysLayer::new_duplex(port),
                 peer,
                 handle,
                 retry,
@@ -367,7 +365,7 @@ mod tests {
     /// Spawn [`RtuServerTask::run_port`], which returns the result with the time it returned
     fn spawn_run_port(
         mut task: RtuServerTask<DefaultHandler>,
-        port: OpenPort,
+        port: PhysLayer,
     ) -> tokio::task::JoinHandle<(Result<(), Shutdown>, Instant)> {
         tokio::spawn(async move {
             let result = task.run_port(port).await;
@@ -444,7 +442,7 @@ mod tests {
                 .retry(Box::new(PeerWatcher { peer, seen }))
                 .build(handlers());
 
-            let port = OpenPort::Phys(PhysLayer::new_duplex(port));
+            let port = PhysLayer::new_duplex(port);
             assert_eq!(task.run_port(port).await, Ok(()));
             assert_eq!(views.try_recv(), Ok(PeerView::Closed));
         })
