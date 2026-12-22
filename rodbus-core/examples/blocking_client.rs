@@ -17,7 +17,10 @@
 //! cargo run -p rodbus-core --features std --example blocking_client
 //! ```
 
-mod unused_dependencies;
+#![expect(
+    unused_crate_dependencies,
+    reason = "an example gets every dependency of its package"
+)]
 
 use std::fmt::Display;
 use std::io::{self, ErrorKind, Read as _, Write as _};
