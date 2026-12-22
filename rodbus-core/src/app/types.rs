@@ -11,10 +11,6 @@ use scursor::ReadCursor;
 
 /// Modbus unit identifier, just a type-safe wrapper around `u8`
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct UnitId {
     /// underlying raw value
     pub value: u8,
@@ -25,10 +21,6 @@ pub struct UnitId {
 /// [`AddressRange::try_from`] refuses a count of zero and a range past address 0xFFFF. A range
 /// built from its fields is checked the same way when a request is made with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct AddressRange {
     /// Starting address of the range
     pub start: u16,

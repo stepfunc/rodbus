@@ -82,7 +82,6 @@ Default features, which can be disabled at compile time:
 Optional features:
 * `tls-aws-lc` - TLS support with the AWS-LC crypto provider instead of *ring*. It can't be combined with `tls`, so disable
   the default features to use it
-* `serialization` - Add [serde](https://docs.rs/crate/serde/latest) (de)serialization support for public configuration types
 
 Bindings in C, C++, java, and .NET Core are available for this library. See the
 [documentation](https://stepfunc.io/products/libraries/modbus/) for more details.

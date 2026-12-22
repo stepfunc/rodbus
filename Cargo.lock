@@ -1119,7 +1119,6 @@ dependencies = [
  "der",
  "proptest",
  "rodbus-core",
- "serde",
  "sfio-rustls-config",
  "thiserror 2.0.21",
  "tokio",
@@ -1161,7 +1160,6 @@ dependencies = [
  "no-panic",
  "proptest",
  "scursor",
- "serde",
  "thiserror 2.0.21",
  "tracing",
 ]

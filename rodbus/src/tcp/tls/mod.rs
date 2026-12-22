@@ -22,10 +22,6 @@ pub(crate) use server::*;
 /// The certificate is validated when the peer presents it during the handshake, before the peer's
 /// handshake signature is verified. The handshake fails if either check fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum CertificateMode {
     /// Validates the peer certificate against one or more configured trust anchors
     ///
@@ -73,10 +69,6 @@ impl From<sfio_rustls_config::Error> for TlsError {
 
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum MinTlsVersion {
     /// Allow TLS 1.2 and TLS 1.3
     V1_2,

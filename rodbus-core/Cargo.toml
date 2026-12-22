@@ -27,7 +27,6 @@ thiserror = { version = "2", default-features = false }
 tracing = { workspace = true, optional = true }
 
 # serialize dependencies
-serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
 
 # only for the no-panic check, which sets --cfg rodbus_no_panic
 [target.'cfg(rodbus_no_panic)'.dev-dependencies]
@@ -40,12 +39,11 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
 # I/O errors from std::io, and RequestHandler::wrap
-std = ["tracing?/std", "serde?/std"]
+std = ["tracing?/std"]
 # log with the tracing crate; without it or log, the crate logs nothing
 tracing = ["dep:tracing"]
 # log with the log crate, which has no spans; it can't be enabled with tracing
 log = ["dep:log"]
-serialization = ["dep:serde"]
 
 # reports the I/O error that ended a session
 [[example]]

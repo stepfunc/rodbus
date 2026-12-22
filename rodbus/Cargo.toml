@@ -32,9 +32,6 @@ tokio-rustls = { version = "0.26", features = ["tls12"], default-features = fals
 # serial dependencies
 tokio-serial = { version = "5.4", default-features = false, optional = true }
 
-# serialize dependencies
-serde = { version = "1.0", default-features = false, features = ["derive", "std"], optional = true}
-
 [dev-dependencies]
 # an independent CRC for the tests to check ours against
 crc = "3"
@@ -51,4 +48,3 @@ tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc"]
 serial = ["crc", "tokio-serial"]
 # Does nothing: the crc dependency it enabled is gone, and the feature stays so that the feature set is unchanged
 crc = []
-serialization = ["serde", "rodbus-core/serialization"]

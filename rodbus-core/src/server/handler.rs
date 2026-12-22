@@ -82,10 +82,6 @@ pub trait RequestHandler {
 
 /// Authorization result
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum Authorization {
     /// Client is authorized to perform the operation
     Allow,
