@@ -76,7 +76,7 @@ where
 
         if let Ok(values) = response {
             if decode.enabled() {
-                tracing::info!("PDU RX - {} {}", function, K::display(decode, values));
+                info!("PDU RX - {} {}", function, K::display(decode, values));
             }
         }
 

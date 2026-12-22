@@ -346,10 +346,10 @@ impl RtuParser {
     fn report(&mut self, report: DiscardReport) {
         match report {
             DiscardReport::Started(reason) => {
-                tracing::warn!("discarding bytes until a frame starts: {}", reason)
+                warn!("discarding bytes until a frame starts: {}", reason)
             }
             DiscardReport::Ended(count) => {
-                tracing::warn!("discarded {} bytes before a frame", count)
+                warn!("discarded {} bytes before a frame", count)
             }
         }
         #[cfg(test)]
@@ -379,7 +379,7 @@ impl RtuParser {
         if let FrameDestination::UnitId(unit_id) = destination {
             if unit_id.is_rtu_reserved() && !self.reserved_logged {
                 self.reserved_logged = true;
-                tracing::warn!(
+                warn!(
                     "received a frame with the reserved unit ID {}, processing it anyway; others on this port won't be logged",
                     unit_id
                 );

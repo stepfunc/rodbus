@@ -265,13 +265,13 @@ impl FrameType {
     fn log(&self, direction: &str, level: FrameDecodeLevel, bytes: &[u8]) {
         match self {
             FrameType::Mbap(header) => {
-                tracing::info!(
+                info!(
                     "MBAP {direction} - {}",
                     MbapDisplay::new(level, *header, bytes)
                 );
             }
             FrameType::Rtu(dest, crc) => {
-                tracing::info!(
+                info!(
                     "RTU {direction} - {}",
                     crate::frame::rtu::RtuDisplay::new(level, *dest, bytes, *crc)
                 );
@@ -337,7 +337,7 @@ impl TxLog for DecodeLevel {
         frame: &[u8],
     ) {
         if self.app.enabled() {
-            tracing::info!(
+            info!(
                 "PDU TX - {} {}",
                 function,
                 LoggableDisplay::new(body, pdu_body, self.app)

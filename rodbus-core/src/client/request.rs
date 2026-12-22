@@ -213,7 +213,7 @@ impl<S: Completions> Request<S> {
 
     /// Fail the request, which a session took, with `error`
     pub(super) fn fail_in_session(self, error: RequestError) {
-        tracing::warn!("request error: {error}");
+        warn!("request error: {error}");
         self.details.fail(error);
     }
 
@@ -222,7 +222,7 @@ impl<S: Completions> Request<S> {
         let mut cursor = ReadCursor::new(payload);
         let function = cursor
             .read_u8()
-            .inspect_err(|_| tracing::debug!("unable to read function code"))
+            .inspect_err(|_| debug!("unable to read function code"))
             .map_err(AduParseError::from)?;
 
         if function != expected.get_value() {
@@ -237,7 +237,7 @@ impl<S: Completions> Request<S> {
         mut cursor: ReadCursor,
     ) -> RequestError {
         if function != expected_function.as_error() {
-            tracing::debug!(
+            debug!(
                 "function code {:#04X} does not match the expected {:#04X}",
                 function,
                 expected_function.get_value()
@@ -254,10 +254,10 @@ impl<S: Completions> Request<S> {
             Err(err) => return AduParseError::from(err).into(),
         };
         if !cursor.is_empty() {
-            tracing::debug!("invalid modbus exception");
+            debug!("invalid modbus exception");
             return AduParseError::TrailingBytes(cursor.remaining()).into();
         }
-        tracing::debug!(
+        debug!(
             "PDU RX - Modbus exception {:?} ({:#04X})",
             exception,
             u8::from(exception)

@@ -13,6 +13,8 @@ bindings for C, C++, .NET and Java are built on it.
 The crate is `no_std` and needs a global allocator. Its Cargo features are off by default:
 
 - **std**: I/O errors from `std::io`, and `RequestHandler::wrap`.
+- **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate. Without it,
+  nothing is logged.
 - **serialization**: `serde` implementations for the types both roles share.
 
 [rodbus]: https://docs.rs/rodbus

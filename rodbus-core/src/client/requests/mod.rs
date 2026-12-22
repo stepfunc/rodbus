@@ -42,9 +42,9 @@ where
 
     if checked.is_ok() {
         if decode.data_headers() {
-            tracing::info!("PDU RX - {} {}", function, sent);
+            info!("PDU RX - {} {}", function, sent);
         } else if decode.enabled() {
-            tracing::info!("PDU RX - {}", function);
+            info!("PDU RX - {}", function);
         }
     }
 

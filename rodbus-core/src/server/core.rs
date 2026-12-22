@@ -200,10 +200,10 @@ fn answer<U: Units>(
                 match frame.header {
                     // on a shared serial line every server sees the requests to the others
                     FrameHeader::Rtu(_) => {
-                        tracing::debug!("ignoring a request for unit id: {}", unit_id)
+                        debug!("ignoring a request for unit id: {}", unit_id)
                     }
                     FrameHeader::Tcp { .. } => {
-                        tracing::warn!("received frame for unmapped unit id: {}", unit_id)
+                        warn!("received frame for unmapped unit id: {}", unit_id)
                     }
                 }
                 return Ok(None);
@@ -262,7 +262,7 @@ fn broadcast<U: Units>(pdu: &mut ReadCursor, decode: DecodeLevel, units: &mut U)
         Request::Write(write) => units.with_each(|handler| {
             let _: Result<(), ExceptionCode> = write.execute(handler);
         }),
-        read => tracing::warn!("broadcast is not supported for {}", read.get_function()),
+        read => warn!("broadcast is not supported for {}", read.get_function()),
     }
 }
 
@@ -277,11 +277,11 @@ enum Refusal {
 /// Parses the request in a frame's `pdu`
 fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>, Refusal> {
     let Ok(value) = pdu.read_u8() else {
-        tracing::warn!("received an empty frame");
+        warn!("received an empty frame");
         return Err(Refusal::Empty);
     };
     let Some(function) = FunctionCode::get(value) else {
-        tracing::warn!("received unknown function code: {}", value);
+        warn!("received unknown function code: {}", value);
         return Err(Refusal::Exception(
             ExceptionFor::Unknown(value),
             ExceptionCode::IllegalFunction,
@@ -291,7 +291,7 @@ fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>
     let request = match Request::parse(function, pdu) {
         Ok(x) => x,
         Err(rejection) => {
-            tracing::warn!("error parsing {:?} request: {}", function, rejection);
+            warn!("error parsing {:?} request: {}", function, rejection);
             return Err(Refusal::Exception(
                 ExceptionFor::Function(function),
                 rejection.exception(),
@@ -300,7 +300,7 @@ fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>
     };
 
     if decode.app.enabled() {
-        tracing::info!("PDU RX - {}", RequestDisplay::new(decode.app, &request));
+        info!("PDU RX - {}", RequestDisplay::new(decode.app, &request));
     }
 
     Ok(request)

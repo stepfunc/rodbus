@@ -11,6 +11,7 @@ use crate::client::action::{Action, Step};
 use crate::client::{Completions, Request};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
+use crate::fmt::Span;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
 use crate::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
@@ -44,7 +45,7 @@ struct Staged<S: Completions> {
     header: FrameHeader,
     /// how many bytes its frame takes
     length: usize,
-    span: tracing::Span,
+    span: Span,
     request: Request<S>,
 }
 
@@ -53,7 +54,7 @@ struct Sent<S: Completions> {
     header: FrameHeader,
     /// when it's given up, or never when that's too far ahead to represent
     deadline: Option<MonotonicTime>,
-    span: tracing::Span,
+    span: Span,
     request: Request<S>,
 }
 
@@ -102,9 +103,9 @@ impl<S: Completions> Client<S> {
         let tx_id = self.tx_id.next();
         let header = self.line.request_header(request.id, tx_id);
         let span = if self.decode == DecodeLevel::nothing() {
-            tracing::Span::none()
+            Span::none()
         } else {
-            tracing::info_span!("Transaction", tx_id = %tx_id)
+            info_span!("Transaction", tx_id = %tx_id)
         };
         let formatted = span.in_scope(|| {
             let details = &request.details;
@@ -188,16 +189,15 @@ impl<S: Completions> Client<S> {
         let Some(Sent { span, request, .. }) = answered else {
             // a late answer to an earlier request, whose timeout was already reported
             let expected = self.sent.as_ref().map(|sent| sent.header);
-            tracing::debug!(
+            debug!(
                 "ignoring a frame that answers no request: {:?}, expected: {:?}",
-                frame.header,
-                expected
+                frame.header, expected
             );
             return;
         };
         let result = span.in_scope(|| request.handle_response(frame.payload(), self.decode.app));
         if let Err(err) = result {
-            tracing::warn!("request error: {err}");
+            warn!("request error: {err}");
         }
         self.timeouts.reset();
     }
@@ -214,7 +214,7 @@ impl<S: Completions> Client<S> {
         match request.expire(broadcast) {
             Ok(()) => Ok(()),
             Err(err) => {
-                tracing::warn!("request error: {err}");
+                warn!("request error: {err}");
                 self.timeouts.increment()
             }
         }

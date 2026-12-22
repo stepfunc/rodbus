@@ -62,6 +62,10 @@ extern crate alloc;
 #[cfg(all(feature = "std", not(test)))]
 extern crate std;
 
+// first, so that its logging macros are in scope in every module declared after it
+#[macro_use]
+mod fmt;
+
 pub mod app;
 pub mod client;
 pub mod decode;
