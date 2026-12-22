@@ -21,14 +21,6 @@ impl Setup {
     }
 }
 
-impl Session {
-    /// [`Self::expect`], returning when the bytes had all been read
-    async fn expect_at(&mut self, expected: &[u8]) -> Instant {
-        self.expect(expected).await;
-        Instant::now()
-    }
-}
-
 /// How long a frame of `length` bytes takes to send at [`BAUD_RATE`]
 pub(super) fn on_the_line(length: usize) -> Duration {
     let length = u32::try_from(length).unwrap();
@@ -45,12 +37,13 @@ fn turnaround(frame: &[u8]) -> Duration {
 /// it
 fn assert_timed_out(elapsed: Duration) {
     // each of the two waits may end a timer's resolution late
-    const LATEST: Duration = TIMEOUT
+    const LATE: Duration = TIMER_RESOLUTION.saturating_mul(2);
+    let latest = TIMEOUT
         .saturating_add(T3_5_AT_9600)
-        .saturating_add(CHAR_TIME_AT_9600.saturating_mul(8))
-        .saturating_add(TIMER_RESOLUTION.saturating_mul(2));
+        .saturating_add(on_the_line(8))
+        .saturating_add(LATE);
     assert!(elapsed >= TIMEOUT, "{elapsed:?} < {TIMEOUT:?}");
-    assert!(elapsed <= LATEST, "{elapsed:?} > {LATEST:?}");
+    assert!(elapsed <= latest, "{elapsed:?} > {latest:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -155,6 +148,8 @@ async fn an_rtu_request_answered_only_by_another_unit_times_out() {
         let request = read_register(&channel, 2);
 
         session.read::<8>().await;
+        // partway to the deadline, which it must not restart
+        tokio::time::sleep(TIMEOUT / 2).await;
         session.send(&rtu(1, &register_value(0x1111))).await;
 
         assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
@@ -175,7 +170,7 @@ async fn a_broadcast_write_succeeds_with_what_it_wrote_once_its_timeout_passes()
         let (result, written) = tokio::join!(
             channel.write_single_coil(param, Indexed::new(0x10, true)),
             async {
-                let written = session.expect_at(&request).await;
+                let written = session.expect(&request).await;
                 // a stray frame during the delay doesn't end it
                 session.send(&rtu(1, &[0x05, 0x00, 0x10, 0xFF, 0x00])).await;
                 written
@@ -187,7 +182,7 @@ async fn a_broadcast_write_succeeds_with_what_it_wrote_once_its_timeout_passes()
         let request = rtu(0, &[0x06, 0x00, 0x10, 0x12, 0x34]);
         let (result, written) = tokio::join!(
             channel.write_single_register(param, Indexed::new(0x10, 0x1234)),
-            session.expect_at(&request)
+            session.expect(&request)
         );
         assert_eq!(result, Ok(Indexed::new(0x10, 0x1234)));
         assert_waited(written.elapsed(), turnaround(&request));
@@ -196,7 +191,7 @@ async fn a_broadcast_write_succeeds_with_what_it_wrote_once_its_timeout_passes()
         let request = rtu(0, &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01]);
         let (result, written) = tokio::join!(
             channel.write_multiple_coils(param, coils),
-            session.expect_at(&request)
+            session.expect(&request)
         );
         assert_eq!(result, Ok(AddressRange::try_from(0x10, 2).unwrap()));
         assert_waited(written.elapsed(), turnaround(&request));
@@ -205,7 +200,7 @@ async fn a_broadcast_write_succeeds_with_what_it_wrote_once_its_timeout_passes()
         let request = rtu(0, &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34]);
         let (result, written) = tokio::join!(
             channel.write_multiple_registers(param, registers),
-            session.expect_at(&request)
+            session.expect(&request)
         );
         assert_eq!(result, Ok(AddressRange::try_from(0x10, 1).unwrap()));
         assert_waited(written.elapsed(), turnaround(&request));

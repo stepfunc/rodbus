@@ -330,11 +330,10 @@ mod tests {
     }
 
     // catches a session timed for another baud rate than the port's settings: the silence that ends
-    // a partial frame is 50 ms at 1200 baud and above
+    // a partial frame is t3.5, 128 ms at 300 baud and 64 ms at 600, but never less than 50 ms
     #[tokio::test(start_paused = true)]
     async fn an_open_port_is_read_at_the_baud_rate_of_its_settings() {
-        // t3.5 is 128 ms
-        const BAUD_RATE: u32 = 300;
+        const BAUD_RATE: u32 = 600;
         watchdog(async {
             let (tx, rx) = crate::channel::bounded(1);
             let channel = Channel {
@@ -365,9 +364,13 @@ mod tests {
                 ),
                 async {
                     peer.read_exact(&mut [0; 8]).await.unwrap();
+                    // a response that never completes, dropped before the next bytes
+                    peer.write_all(&[1, 0x03, 0xFB]).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(70)).await;
+                    // a response whose two parts are read as one
                     let response = rtu(1, &[0x03, 0x02, 0x12, 0x34]);
                     peer.write_all(&response[..3]).await.unwrap();
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(57)).await;
                     peer.write_all(&response[3..]).await.unwrap();
                 }
             );

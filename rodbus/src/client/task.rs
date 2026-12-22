@@ -514,7 +514,7 @@ mod tests {
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{mbap, watchdog};
     use crate::decode::AppDecodeLevel;
-    use crate::error::AduParseError;
+    use crate::error::{AduParseError, FrameParseError};
     use crate::types::{AddressRange, UnitId};
     use crate::Indexed;
 
@@ -635,11 +635,13 @@ mod tests {
             bytes
         }
 
-        /// Check that the next bytes the client wrote are `expected`
-        async fn expect(&mut self, expected: &[u8]) {
+        /// Check that the next bytes the client wrote are `expected`, and return when the last
+        /// of them arrived
+        async fn expect(&mut self, expected: &[u8]) -> Instant {
             let mut bytes = vec![0; expected.len()];
             self.peer.read_exact(&mut bytes).await.unwrap();
             assert_eq!(bytes, expected);
+            Instant::now()
         }
 
         /// Read a TCP request of 12 bytes, as all the tests' requests are, and return its
@@ -862,6 +864,63 @@ mod tests {
             session.expect(&mbap(0, 1, &READ_REGISTER)).await;
             assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
             a_read_of_coils_is_answered(&channel, &mut session).await;
+        })
+        .await;
+    }
+
+    // catches a loop that waits for a timer or another frame before it takes a request queued
+    // meanwhile, and one that takes it while the request before it is in flight
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_request_is_sent_as_soon_as_the_one_before_it_is_answered_or_times_out() {
+        const ANSWERED_AFTER: Duration = Duration::from_millis(100);
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let answered = read_register(&channel, 1);
+            let sent = session.expect(&mbap(0, 1, &READ_REGISTER)).await;
+            let unanswered = read_register(&channel, 2);
+            tokio::time::sleep(ANSWERED_AFTER).await;
+            // in the queue behind the second
+            let last = read_register(&channel, 3);
+            session.send(&mbap(0, 1, &register_value(0x1234))).await;
+
+            let second_sent = session.expect(&mbap(1, 2, &READ_REGISTER)).await;
+            assert_eq!(second_sent.duration_since(sent), ANSWERED_AFTER);
+            let last_sent = session.expect(&mbap(2, 3, &READ_REGISTER)).await;
+            assert_eq!(last_sent.duration_since(second_sent), TIMEOUT);
+            session.send(&mbap(2, 3, &register_value(0x5678))).await;
+
+            assert_eq!(
+                answered.await.unwrap(),
+                Ok(vec![Indexed::new(0x10, 0x1234)])
+            );
+            assert_eq!(
+                unanswered.await.unwrap(),
+                Err(RequestError::ResponseTimeout)
+            );
+            assert_eq!(last.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x5678)]));
+        })
+        .await;
+    }
+
+    // catches a session that reports a refused header as another error than the framing gave
+    #[tokio::test(start_paused = true)]
+    async fn a_response_with_a_length_no_frame_has_fails_the_request_with_that_error() {
+        watchdog(async {
+            let refused = [
+                (0, FrameParseError::MbapLengthZero),
+                (255, FrameParseError::FrameLengthTooBig(255, 254)),
+            ];
+            for (length, error) in refused {
+                let (channel, mut session) = Setup::tcp().spawn();
+                let request = read_register(&channel, 1);
+                session.expect(&mbap(0, 1, &READ_REGISTER)).await;
+                session.send(&[0, 0, 0, 0, 0, length, 1]).await;
+                assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
+                assert_eq!(
+                    session.ended().await,
+                    SessionEnd::Failed(SessionFailure::BadFrame)
+                );
+            }
         })
         .await;
     }
