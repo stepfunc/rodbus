@@ -11,7 +11,7 @@
 #[cfg(feature = "serial")]
 use std::time::Duration;
 
-use crate::common::test_support::{arm, Finished};
+use crate::common::test_support::{arm, copy_into, Finished};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Action, Read, Wait};
 use crate::server::session::{Server, Units};
@@ -176,12 +176,7 @@ enum Outcome {
 /// Copy into the space `read` lends as many of `bytes` as fit, and complete the read at `now`.
 /// Returns how many were read
 pub(crate) fn fill(mut read: Read<'_, Server>, bytes: &[u8], now: MonotonicTime) -> usize {
-    let count = read
-        .space()
-        .iter_mut()
-        .zip(bytes)
-        .map(|(dest, src)| *dest = *src)
-        .count();
+    let count = copy_into(read.space(), bytes);
     read.received(count, now);
     count
 }

@@ -8,9 +8,13 @@
 //! of the request each step writes, the result it reports, and how the session ends
 //!
 //! Every request reads the holding register at 0x10 with [`TIMEOUT`]. The peer writes only after
-//! it read the request, and every wait is a multiple of [`TICK`], which [`TIMEOUT`] isn't, so no
-//! input arrives at the instant a deadline expires. A session the model expects to be running
-//! after the last step must answer one more request, then end when the channel is dropped.
+//! it read the request, and waits [`TICK`] or [`PAST_TIMEOUT`] after it, never [`TIMEOUT`], so no
+//! input arrives at the instant a deadline expires. An RTU session runs over a pipe timed as a
+//! serial line, so a request may wait for the gap between frames before it's written.
+//! A session the model expects to be running after the last step must answer one more request, then
+//! end when the channel is dropped.
+
+use std::ops::RangeInclusive;
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -21,15 +25,35 @@ use crate::common::test_support::{frame, run_paused, Link};
 use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
 use crate::error::{AduParseError, FrameParseError};
 use crate::exception::ExceptionCode;
+#[cfg(feature = "serial")]
+use crate::serial::test_util::{T3_5_AT_9600, TIMER_RESOLUTION};
 
-/// Every wait is a multiple of this, and [`TIMEOUT`] isn't
+/// Long enough for a session to act on what it was sent, and longer than the gap between frames
 const TICK: Duration = Duration::from_millis(7);
 
-/// The first multiple of [`TICK`] past [`TIMEOUT`]
-const PAST_TIMEOUT: Duration = Duration::from_millis(7 * 143);
+/// The first multiple of [`TICK`] past [`TIMEOUT`] and the 9.2 ms a request takes on the line at
+/// 9600 baud
+const PAST_TIMEOUT: Duration = Duration::from_millis(7 * 145);
 
 /// The address of the register every request reads
 const REGISTER: u16 = 0x10;
+
+/// How long after a late answer the next step follows
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Pause {
+    /// less than the gap a serial line keeps between frames, so a request then waits
+    WithinGap,
+    PastGap,
+}
+
+impl Pause {
+    fn duration(self) -> Duration {
+        match self {
+            Pause::WithinGap => Duration::from_millis(1),
+            Pause::PastGap => TICK,
+        }
+    }
+}
 
 /// A transaction id next to a request's
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,8 +90,9 @@ enum Reply {
     OtherTxThenAnswer { tx: Adjacent, value: u16 },
     /// nothing, so the request times out
     Silence,
-    /// nothing until the request timed out, then the answer, while no request is outstanding
-    LateAfterTimeout(u16),
+    /// nothing until the request timed out, then the answer, while no request is outstanding, and
+    /// then a pause
+    LateAfterTimeout(u16, Pause),
     /// a frame the client can't parse: a non-Modbus protocol id over TCP, which ends the session,
     /// or a wrong CRC over RTU, whose bytes the client drops, so the request times out
     Garbage,
@@ -100,7 +125,8 @@ enum Kind {
     OtherUnitThenAnswer,
     OtherTxThenAnswer(Adjacent),
     Silence,
-    LateAfterTimeout,
+    /// a late answer that a request follows after the pause
+    LateThenRequest(Pause),
     Garbage,
     DecodeLevel,
     Enable,
@@ -108,8 +134,10 @@ enum Kind {
 }
 
 impl Step {
-    fn kind(self) -> Kind {
-        match self {
+    /// The kind of this step, unless it is a late answer that no request follows: `next` is the
+    /// step after this one, if the session is still running
+    fn kind(self, next: Option<Step>) -> Option<Kind> {
+        let kind = match self {
             Step::Request { reply, .. } => match reply {
                 Reply::Answer(_) => Kind::Answer,
                 Reply::Exception(..) => Kind::Exception,
@@ -117,13 +145,17 @@ impl Step {
                 Reply::OtherUnitThenAnswer { .. } => Kind::OtherUnitThenAnswer,
                 Reply::OtherTxThenAnswer { tx, .. } => Kind::OtherTxThenAnswer(tx),
                 Reply::Silence => Kind::Silence,
-                Reply::LateAfterTimeout(_) => Kind::LateAfterTimeout,
+                Reply::LateAfterTimeout(_, pause) => match next {
+                    Some(Step::Request { .. }) => Kind::LateThenRequest(pause),
+                    None | Some(Step::Setting(_)) => return None,
+                },
                 Reply::Garbage => Kind::Garbage,
             },
             Step::Setting(Change::DecodeLevel(_)) => Kind::DecodeLevel,
             Step::Setting(Change::Enable) => Kind::Enable,
             Step::Setting(Change::Disable) => Kind::Disable,
-        }
+        };
+        Some(kind)
     }
 }
 
@@ -135,12 +167,78 @@ enum Ending {
     Ended(SessionEnd),
 }
 
-/// What the model expects of a request
-#[derive(Debug, PartialEq)]
-struct Outcome {
-    result: Result<Vec<Indexed<u16>>, RequestError>,
-    /// how long after the request was made its result is reported
-    elapsed: Duration,
+/// What a request reports
+type Outcome = Result<Vec<Indexed<u16>>, RequestError>;
+
+/// When the model expects a session to write its requests
+enum Line {
+    /// at once
+    Tcp,
+    /// once the line has been quiet for t3.5
+    #[cfg(feature = "serial")]
+    Rtu { quiet_from: Instant },
+}
+
+impl Line {
+    /// The line of a session that starts now
+    fn new(link: Link) -> Self {
+        match link {
+            Link::Tcp => Self::Tcp,
+            #[cfg(feature = "serial")]
+            Link::Rtu => Self::Rtu {
+                quiet_from: Instant::now(),
+            },
+        }
+    }
+
+    /// How late a wait for this line may end
+    fn resolution(&self) -> Duration {
+        match self {
+            Self::Tcp => Duration::ZERO,
+            #[cfg(feature = "serial")]
+            Self::Rtu { .. } => TIMER_RESOLUTION,
+        }
+    }
+
+    /// How long a request made now may wait until it's written
+    fn gap(&self) -> RangeInclusive<Duration> {
+        match self {
+            Self::Tcp => Duration::ZERO..=Duration::ZERO,
+            #[cfg(feature = "serial")]
+            Self::Rtu { quiet_from } => {
+                let ready_at = quiet_from.checked_add(T3_5_AT_9600).unwrap();
+                let gap = ready_at.saturating_duration_since(Instant::now());
+                let late = if gap.is_zero() {
+                    Duration::ZERO
+                } else {
+                    self.resolution()
+                };
+                gap..=gap.checked_add(late).unwrap()
+            }
+        }
+    }
+
+    /// `length` bytes were just written; returns how long they take to send
+    fn wrote(&mut self, length: usize) -> Duration {
+        match (self, length) {
+            (Self::Tcp, _) => Duration::ZERO,
+            #[cfg(feature = "serial")]
+            (Self::Rtu { quiet_from }, length) => {
+                let sending = rtu::on_the_line(length);
+                *quiet_from = Instant::now().checked_add(sending).unwrap();
+                sending
+            }
+        }
+    }
+
+    /// The client just read a frame, with none of its own on the line
+    fn read(&mut self) {
+        match self {
+            Self::Tcp => {}
+            #[cfg(feature = "serial")]
+            Self::Rtu { quiet_from } => *quiet_from = Instant::now(),
+        }
+    }
 }
 
 /// The session as the model sees it
@@ -177,18 +275,14 @@ impl Model {
             Reply::Garbage if self.link != Link::Tcp => Err(RequestError::ResponseTimeout),
             Reply::Garbage => {
                 let (_, error) = garbage(self.link, tx_id, unit);
-                let outcome = Outcome {
-                    result: Err(RequestError::BadFrame(error)),
-                    elapsed: Duration::ZERO,
-                };
                 return (
                     tx_id,
-                    outcome,
+                    Err(RequestError::BadFrame(error)),
                     Some(SessionEnd::Failed(SessionFailure::BadFrame)),
                 );
             }
             _ if self.is_broadcast(unit) => Err(RequestError::ResponseTimeout),
-            Reply::Silence | Reply::LateAfterTimeout(_) => Err(RequestError::ResponseTimeout),
+            Reply::Silence | Reply::LateAfterTimeout(..) => Err(RequestError::ResponseTimeout),
             Reply::Answer(value)
             | Reply::OtherUnitThenAnswer { value, .. }
             | Reply::OtherTxThenAnswer { value, .. } => Ok(vec![Indexed::new(REGISTER, value)]),
@@ -203,18 +297,10 @@ impl Model {
                 .max_timeouts
                 .filter(|max| self.timeouts >= max.get())
                 .map(|max| SessionEnd::Failed(SessionFailure::MaxTimeouts(max.get())));
-            let outcome = Outcome {
-                result,
-                elapsed: TIMEOUT,
-            };
-            (tx_id, outcome, ends)
+            (tx_id, result, ends)
         } else {
             self.timeouts = 0;
-            let outcome = Outcome {
-                result,
-                elapsed: Duration::ZERO,
-            };
-            (tx_id, outcome, None)
+            (tx_id, result, None)
         }
     }
 
@@ -288,7 +374,7 @@ fn reply_bytes(link: Link, tx_id: u16, unit: u8, reply: Reply) -> Vec<u8> {
             answer(value),
         ]
         .concat(),
-        Reply::Silence | Reply::LateAfterTimeout(_) => vec![],
+        Reply::Silence | Reply::LateAfterTimeout(..) => vec![],
         Reply::Garbage => garbage(link, tx_id, unit).0,
     }
 }
@@ -305,14 +391,16 @@ struct Exchange {
 /// and the result against the model, and return the bytes exchanged and how the session ends
 /// with it, if it does
 async fn request(
-    link: Link,
     model: &mut Model,
+    line: &mut Line,
     channel: &Channel,
     session: &mut Session,
     unit: u8,
     reply: Reply,
 ) -> (Exchange, Option<SessionEnd>) {
+    let link = model.link;
     let (tx_id, expected, ends) = model.request(unit, reply);
+    let gap = line.gap();
     let started = Instant::now();
     let request = {
         let request = read_register(channel, unit);
@@ -322,30 +410,36 @@ async fn request(
         request: frame(link, tx_id, unit, &READ_REGISTER),
         reply: reply_bytes(link, tx_id, unit, reply),
     };
-    session.expect(&exchange.request).await;
+    let written = session.expect(&exchange.request).await;
+    let waited = written.duration_since(started);
+    assert!(gap.contains(&waited), "waited {waited:?}, not {gap:?}");
+    let sending = line.wrote(exchange.request.len());
     session.send(&exchange.reply).await;
 
-    // a result is due at once, or at the deadline
-    let wait = if expected.elapsed == TIMEOUT {
-        PAST_TIMEOUT
+    // a result is due once the request is written, or at its deadline. When a serial client starts
+    // the timeout isn't checked: anywhere from the request until it has been sent
+    let (wait, due) = if expected == Err(RequestError::ResponseTimeout) {
+        let latest = [sending, TIMEOUT, line.resolution()]
+            .into_iter()
+            .fold(waited, Duration::saturating_add);
+        (PAST_TIMEOUT, TIMEOUT..=latest)
     } else {
-        TICK
+        (TICK, waited..=waited)
     };
     tokio::time::sleep(wait).await;
     assert!(request.is_finished(), "no result after {wait:?}");
     let (result, reported) = request.await.unwrap();
-    let outcome = Outcome {
-        result,
-        elapsed: reported.duration_since(started),
-    };
-    assert_eq!(outcome, expected);
+    assert_eq!(result, expected);
+    let elapsed = reported.duration_since(started);
+    assert!(due.contains(&elapsed), "{elapsed:?} isn't in {due:?}");
 
     // a late answer reaches only a session that is still running
-    if let (Reply::LateAfterTimeout(value), None) = (reply, &ends) {
+    if let (Reply::LateAfterTimeout(value, pause), None) = (reply, &ends) {
         session
             .send(&frame(link, tx_id, unit, &register_value(value)))
             .await;
-        tokio::time::sleep(TICK).await;
+        line.read();
+        tokio::time::sleep(pause.duration()).await;
     }
     (exchange, ends)
 }
@@ -388,6 +482,7 @@ async fn execute(
     // a session runs once the channel is enabled; a setting received while disabled ends it
     client_loop.change_setting(Setting::Enable);
     let mut session = Session::run(client_loop, PIPE);
+    let mut line = Line::new(link);
     let mut model = Model::new(link, max_timeouts);
     let mut exchanges = vec![];
 
@@ -395,7 +490,7 @@ async fn execute(
         let ends = match *step {
             Step::Request { unit, reply } => {
                 let (exchange, ends) =
-                    request(link, &mut model, &channel, &mut session, unit, reply).await;
+                    request(&mut model, &mut line, &channel, &mut session, unit, reply).await;
                 exchanges.push(exchange);
                 ends
             }
@@ -417,8 +512,8 @@ async fn execute(
 
     // the session is still running: it answers a request, then ends once the channel is dropped
     let (_, ends) = request(
-        link,
         &mut model,
+        &mut line,
         &channel,
         &mut session,
         1,
@@ -465,7 +560,11 @@ fn unit() -> impl Strategy<Value = u8> {
 fn timeout() -> impl Strategy<Value = Reply> {
     prop_oneof![
         Just(Reply::Silence),
-        any::<u16>().prop_map(Reply::LateAfterTimeout),
+        (
+            any::<u16>(),
+            prop::sample::select(vec![Pause::WithinGap, Pause::PastGap]),
+        )
+            .prop_map(|(value, pause)| Reply::LateAfterTimeout(value, pause)),
     ]
 }
 
@@ -558,46 +657,44 @@ proptest! {
     }
 }
 
-/// Check that cases drawn as the property tests draw them run every kind of step, and end in
-/// every way, by the model
-fn assert_generator_reaches_everything(link: Link, kinds: &[Kind], endings_reached: &[Ending]) {
+/// Check that cases drawn as the property tests draw them, with limits from `max_timeouts`, run
+/// exactly these kinds of steps, and end in exactly these ways, by the model
+fn assert_generator_reaches<M>(link: Link, max_timeouts: M, kinds: &[Kind], endings: &[Ending])
+where
+    M: Strategy<Value = Option<NonZeroUsize>>,
+{
     let mut runner = TestRunner::deterministic();
-    let strategy = (max_timeouts(), steps(link));
+    let strategy = (max_timeouts, steps(link));
     let mut seen = std::collections::BTreeSet::new();
-    let mut endings = vec![];
+    let mut reached = vec![];
     for _ in 0..128 {
         let (max_timeouts, steps) = strategy.new_tree(&mut runner).unwrap().current();
         // the session runs no step after the one that ends it
         let (run, ending) = predict(link, max_timeouts, &steps);
-        seen.extend(run.iter().map(|step| step.kind()));
-        endings.push(ending);
+        // a session still running after the last step answers one more request
+        let last = (ending == Ending::Running).then_some(ANSWERED);
+        let next = run.iter().skip(1).copied().map(Some).chain([last]);
+        seen.extend(
+            run.iter()
+                .zip(next)
+                .filter_map(|(step, next)| step.kind(next)),
+        );
+        if !reached.contains(&ending) {
+            reached.push(ending);
+        }
     }
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), kinds);
-    for ending in endings_reached {
-        assert!(endings.contains(ending), "no case ends {ending:?}");
+    for ending in endings {
+        assert!(reached.contains(ending), "no case ends {ending:?}");
     }
-}
-
-/// The endings every link reaches, and a bad frame if `bad_frame`
-fn endings(bad_frame: bool) -> Vec<Ending> {
-    let mut endings = vec![
-        Ending::Running,
-        Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(1))),
-        Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(2))),
-        Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(3))),
-        Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(4))),
-        Ending::Ended(SessionEnd::Stopped(StateChange::Disable)),
-    ];
-    if bad_frame {
-        endings.push(Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame)));
-    }
-    endings
+    assert_eq!(reached.len(), endings.len(), "{reached:?}");
 }
 
 #[test]
 fn the_tcp_generator_reaches_every_step_and_ending() {
-    assert_generator_reaches_everything(
+    assert_generator_reaches(
         Link::Tcp,
+        max_timeouts(),
         &[
             Kind::Answer,
             Kind::Exception,
@@ -606,13 +703,22 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
             Kind::OtherTxThenAnswer(Adjacent::Previous),
             Kind::OtherTxThenAnswer(Adjacent::Next),
             Kind::Silence,
-            Kind::LateAfterTimeout,
+            Kind::LateThenRequest(Pause::WithinGap),
+            Kind::LateThenRequest(Pause::PastGap),
             Kind::Garbage,
             Kind::DecodeLevel,
             Kind::Enable,
             Kind::Disable,
         ],
-        &endings(true),
+        &[
+            Ending::Running,
+            Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(1))),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(2))),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(3))),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(4))),
+            Ending::Ended(SessionEnd::Stopped(StateChange::Disable)),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame)),
+        ],
     );
 }
 
@@ -688,7 +794,7 @@ fn disabling_the_channel_ends_the_session_and_other_settings_dont() {
 fn a_late_answer_while_idle_is_ignored() {
     let late = Step::Request {
         unit: 1,
-        reply: Reply::LateAfterTimeout(0x1234),
+        reply: Reply::LateAfterTimeout(0x1234, Pause::PastGap),
     };
     // the next request is answered with its own transaction id
     assert_eq!(check(Link::Tcp, None, &[late]), Ending::Running);
@@ -797,30 +903,35 @@ mod rtu_cases {
         #![proptest_config(ProptestConfig::with_cases(128))]
 
         #[test]
-        fn rtu_sessions_match_the_model(max_timeouts in max_timeouts(), steps in steps(Link::Rtu)) {
-            check(Link::Rtu, max_timeouts, &steps);
+        fn rtu_sessions_match_the_model(steps in steps(Link::Rtu)) {
+            check(Link::Rtu, None, &steps);
         }
     }
 
-    /// RTU sessions drop the bytes of a bad frame rather than end
+    /// RTU sessions have no limit on consecutive timeouts, and drop the bytes of a bad frame
+    /// rather than end
     #[test]
-    fn the_rtu_generator_reaches_every_step_but_another_transaction_and_every_ending_but_a_bad_frame(
-    ) {
-        assert_generator_reaches_everything(
+    fn the_rtu_generator_reaches_every_step_but_another_transaction_and_ends_only_when_disabled() {
+        assert_generator_reaches(
             Link::Rtu,
+            Just(None),
             &[
                 Kind::Answer,
                 Kind::Exception,
                 Kind::WrongFunction,
                 Kind::OtherUnitThenAnswer,
                 Kind::Silence,
-                Kind::LateAfterTimeout,
+                Kind::LateThenRequest(Pause::WithinGap),
+                Kind::LateThenRequest(Pause::PastGap),
                 Kind::Garbage,
                 Kind::DecodeLevel,
                 Kind::Enable,
                 Kind::Disable,
             ],
-            &endings(false),
+            &[
+                Ending::Running,
+                Ending::Ended(SessionEnd::Stopped(StateChange::Disable)),
+            ],
         );
     }
 
