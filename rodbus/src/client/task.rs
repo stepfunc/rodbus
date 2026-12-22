@@ -866,6 +866,33 @@ mod tests {
         .await;
     }
 
+    // catches a loop that counts any frame it reads as an answer; the session model covers one
+    // read while idle
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_skipped_during_a_request_doesnt_reset_the_consecutive_timeouts() {
+        watchdog(async {
+            // from another transaction, then from another unit
+            for (tx_id, unit) in [(7, 1), (1, 2)] {
+                let (channel, mut session) =
+                    Setup::tcp().max_timeouts(NonZeroUsize::new(2)).spawn();
+                a_read_of_coils_times_out(&channel, &mut session).await;
+
+                let request = read_coils(&channel);
+                session.expect(&mbap(1, 1, &READ_COILS)).await;
+                session.send(&mbap(tx_id, unit, &COILS_ON_OFF)).await;
+                assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
+
+                // a session still running ends with a shutdown instead
+                drop(channel);
+                assert_eq!(
+                    session.ended().await,
+                    SessionEnd::Failed(SessionFailure::MaxTimeouts(2))
+                );
+            }
+        })
+        .await;
+    }
+
     /// The first connection ends after the peer sent `partial` of a response; a request over the
     /// second connection is answered in full
     async fn a_partial_response_doesnt_reach_the_next_connection(partial: &[u8]) {

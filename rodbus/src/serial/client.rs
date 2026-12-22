@@ -159,21 +159,22 @@ impl SerialChannelTask {
 mod tests {
     use std::time::Duration;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::Instant;
 
-    use crate::client::{Channel, RequestParam};
+    use crate::client::{Channel, NullListener, RequestParam};
     use crate::common::phys::PhysLayer;
     use crate::common::test_support::watchdog;
     use crate::maybe_async::MaybeAsync;
     use crate::retry::default_retry_strategy;
-    use crate::{AddressRange, RequestError, UnitId};
+    use crate::{AddressRange, Indexed, RequestError, UnitId};
 
     use crate::client::message::Setting;
 
     use super::*;
-    use crate::serial::test_util::{RecordingRetry, RetryCall, DELAY, UNOPENABLE};
+    use crate::serial::test_util::{rtu, RecordingRetry, RetryCall, DELAY, UNOPENABLE};
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
     const NEVER: Duration = Duration::from_secs(3600);
@@ -324,6 +325,53 @@ mod tests {
             // the listener and the strategy went with the task, so nothing followed
             assert_eq!(states.recv().await, None);
             assert_eq!(retry.recv().await, None);
+        })
+        .await;
+    }
+
+    // catches a session timed for another baud rate than the port's settings: the silence that ends
+    // a partial frame is 50 ms at 1200 baud and above
+    #[tokio::test(start_paused = true)]
+    async fn an_open_port_is_read_at_the_baud_rate_of_its_settings() {
+        // t3.5 is 128 ms
+        const BAUD_RATE: u32 = 300;
+        watchdog(async {
+            let (tx, rx) = crate::channel::bounded(1);
+            let channel = Channel {
+                tx,
+                shutdown: crate::common::cancellation::pair().0,
+            };
+            let mut task = SerialChannelTask::new(
+                "unused",
+                SerialSettings {
+                    baud_rate: BAUD_RATE,
+                    ..SerialSettings::default()
+                },
+                rx,
+                default_retry_strategy(),
+                DecodeLevel::nothing(),
+                NullListener::create(),
+            );
+            let (port, mut peer) = tokio::io::duplex(64);
+            tokio::spawn(async move {
+                let port = PhysLayer::new_serial_duplex(port, BAUD_RATE);
+                task.run_port(OpenPort::Phys(port)).await
+            });
+
+            let (result, ()) = tokio::join!(
+                channel.read_holding_registers(
+                    RequestParam::new(UnitId::new(1), Duration::from_secs(1)),
+                    AddressRange::try_from(0x10, 1).unwrap(),
+                ),
+                async {
+                    peer.read_exact(&mut [0; 8]).await.unwrap();
+                    let response = rtu(1, &[0x03, 0x02, 0x12, 0x34]);
+                    peer.write_all(&response[..3]).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    peer.write_all(&response[3..]).await.unwrap();
+                }
+            );
+            assert_eq!(result, Ok(vec![Indexed::new(0x10, 0x1234)]));
         })
         .await;
     }
