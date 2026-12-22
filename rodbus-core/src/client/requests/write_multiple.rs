@@ -124,8 +124,8 @@ where
 }
 
 impl LimitedWrite<bool> {
-    /// A write of multiple coils, of at most 1968 (MODBUS Application Protocol Specification
-    /// V1.1b3 6.11)
+    /// A write of multiple coils, of at most 1968
+    // MODBUS Application Protocol Specification V1.1b3 6.11
     pub fn coils(write: WriteMultiple<bool>) -> Result<Self, InvalidRange> {
         Ok(Self {
             range: write.range.of_write_coils()?,
@@ -135,8 +135,8 @@ impl LimitedWrite<bool> {
 }
 
 impl LimitedWrite<u16> {
-    /// A write of multiple registers, of at most 123 (MODBUS Application Protocol Specification
-    /// V1.1b3 6.12)
+    /// A write of multiple registers, of at most 123
+    // MODBUS Application Protocol Specification V1.1b3 6.12
     pub fn registers(write: WriteMultiple<u16>) -> Result<Self, InvalidRange> {
         Ok(Self {
             range: write.range.of_write_registers()?,
