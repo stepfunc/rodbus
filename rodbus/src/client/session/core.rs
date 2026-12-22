@@ -179,9 +179,13 @@ impl<S: Completions> Client<S> {
 
     /// Complete the request `frame` answers, or drop the frame if it answers none
     ///
+    /// The unit must match on TCP as well as RTU, since one TCP server may serve several units; TCP
+    /// also pairs by transaction id. No frame answers a broadcast: a request to address 0 has the
+    /// header `Rtu(UnitId(0))`, while a frame from address 0 is read as `Rtu(Broadcast)`.
+    ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
     fn receive(&mut self, frame: &Frame) {
-        let answered = self.sent.take_if(|sent| answers(frame.header, sent.header));
+        let answered = self.sent.take_if(|sent| frame.header == sent.header);
         let Some(Sent { span, request, .. }) = answered else {
             // a late answer to an earlier request, whose timeout was already reported
             let expected = self.sent.as_ref().map(|sent| sent.header);
@@ -281,15 +285,6 @@ impl<S: Completions> Read<'_, Client<S>> {
 fn fail<S: Completions>(request: Request<S>, error: RequestError) {
     tracing::warn!("request error: {error}");
     request.fail(error);
-}
-
-/// Whether a frame with `header` is the response to the request sent with `request`
-///
-/// The unit must match on TCP as well as RTU, since one TCP server may serve several units; TCP
-/// also pairs by transaction id. No frame answers a broadcast: a request to address 0 has the
-/// header `Rtu(UnitId(0))`, while a frame from address 0 is read as `Rtu(Broadcast)`.
-pub(super) fn answers(header: FrameHeader, request: FrameHeader) -> bool {
-    header == request
 }
 
 /// The consecutive response timeouts of a session, against the limit that ends it
