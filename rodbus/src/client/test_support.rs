@@ -20,14 +20,7 @@ use crate::common::core_harness::fill;
 use crate::common::core_test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
-use crate::error::RequestErrorDetail;
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
-
-/// What a request without a response in time fails with
-pub(crate) const TIMED_OUT: RequestError = RequestError(RequestErrorDetail::ResponseTimeout);
-
-/// What a request without a connection fails with
-pub(crate) const NO_CONNECTION: RequestError = RequestError(RequestErrorDetail::NoConnection);
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {
