@@ -6,8 +6,6 @@
 
 //! Why a session ends: what a core finds wrong, and what the I/O loop tells a client core
 
-use std::io::ErrorKind;
-
 use thiserror::Error;
 
 use crate::app::error::{FrameParseError, RequestErrorDetail};
@@ -41,12 +39,25 @@ impl From<FrameParseError> for Fault {
 }
 
 /// An I/O failure of the connection or port
+///
+/// Built from a `std::io::ErrorKind` with the `std` feature. Without it, report a lost connection
+/// as [`EndReason::Disconnected`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("{0}")]
-pub struct IoFault(ErrorKind);
+pub struct IoFault(IoRepr);
 
-impl From<ErrorKind> for IoFault {
-    fn from(kind: ErrorKind) -> Self {
+/// What an [`IoFault`] holds: the kind of the I/O error
+#[cfg(feature = "std")]
+type IoRepr = std::io::ErrorKind;
+
+/// What an [`IoFault`] holds: nothing, since only `std` has I/O errors
+#[cfg(not(feature = "std"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+enum IoRepr {}
+
+#[cfg(feature = "std")]
+impl From<std::io::ErrorKind> for IoFault {
+    fn from(kind: std::io::ErrorKind) -> Self {
         Self(kind)
     }
 }

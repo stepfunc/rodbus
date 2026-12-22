@@ -38,4 +38,6 @@ crc = "3"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
+# I/O errors from std::io, and RequestHandler::wrap
+std = ["tracing/std", "serde?/std"]
 serialization = ["dep:serde"]

@@ -18,10 +18,10 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-rodbus-core = { path = "../rodbus-core", version = "=1.0.0-M1" }
+rodbus-core = { path = "../rodbus-core", version = "=1.0.0-M1", features = ["std"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
 tokio-util = { workspace = true }
-tracing = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
 
 # TLS dependencies
 der = { version = "0.8", default-features = false, optional = true }

@@ -242,7 +242,6 @@ mod tests {
     #[test]
     fn a_session_that_ends_gives_its_requests_the_kind_for_its_reason() {
         let bad_frame = Fault::from(FrameParseError::MbapLengthZero);
-        let broken_pipe = std::io::ErrorKind::BrokenPipe.into();
         for (reason, expected) in [
             (EndReason::Disconnected, RequestErrorKind::NoConnection),
             (EndReason::Disabled, RequestErrorKind::NoConnection),
@@ -252,7 +251,11 @@ mod tests {
                 EndReason::Fault(Fault::max_timeouts(3)),
                 RequestErrorKind::NoConnection,
             ),
-            (EndReason::Io(broken_pipe), RequestErrorKind::Io),
+            #[cfg(feature = "std")]
+            (
+                EndReason::Io(std::io::ErrorKind::BrokenPipe.into()),
+                RequestErrorKind::Io,
+            ),
         ] {
             assert_eq!(RequestError(reason.into()).kind(), expected, "{reason:?}");
         }

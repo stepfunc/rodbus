@@ -370,20 +370,34 @@ fn a_bad_header_read_with_a_request_closes_the_session_before_the_request_is_off
 }
 
 // catches an end that drops the request it finds without completing it, misses one, or fails it with
-// another I/O error than the one that ended the session
+// another error than the one that ended the session
 #[test]
 fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
+    #[cfg(feature = "std")]
     use std::io::ErrorKind;
 
+    #[cfg(feature = "std")]
+    fn io(kind: ErrorKind) -> (EndReason, RequestErrorDetail) {
+        (
+            EndReason::Io(kind.into()),
+            RequestErrorDetail::Io(kind.into()),
+        )
+    }
+
     let reads = Reads::new();
-    for kind in [
-        ErrorKind::BrokenPipe,
-        ErrorKind::ConnectionReset,
-        ErrorKind::TimedOut,
-        ErrorKind::UnexpectedEof,
+    for (reason, detail) in [
+        (EndReason::Disconnected, RequestErrorDetail::NoConnection),
+        (EndReason::Shutdown, RequestErrorDetail::Shutdown),
+        #[cfg(feature = "std")]
+        io(ErrorKind::BrokenPipe),
+        #[cfg(feature = "std")]
+        io(ErrorKind::ConnectionReset),
+        #[cfg(feature = "std")]
+        io(ErrorKind::TimedOut),
+        #[cfg(feature = "std")]
+        io(ErrorKind::UnexpectedEof),
     ] {
-        let reason = EndReason::Io(kind.into());
-        let error = RequestErrorDetail::Io(kind.into()).into();
+        let error = detail.into();
 
         let mut staged = Client::tcp(None);
         send(&mut staged, read(&reads, 1));

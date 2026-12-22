@@ -55,7 +55,7 @@
 )]
 
 extern crate alloc;
-#[cfg(not(test))]
+#[cfg(all(feature = "std", not(test)))]
 extern crate std;
 
 pub mod app;
