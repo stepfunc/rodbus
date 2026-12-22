@@ -42,6 +42,9 @@ pub enum RequestError {
     ResponseTimeout,
     /// The channel had no connection (or open serial port) for the request: it was disabled,
     /// connecting, or waiting to retry
+    ///
+    /// A request also fails with this if the channel is disabled before its response arrives. The
+    /// server may have executed that request.
     #[error("no connection to server")]
     NoConnection,
     /// Task processing requests has been shutdown

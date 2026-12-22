@@ -4,12 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::message::{Command, Promise, RequestDetails, Setting};
+use crate::channel::Sender;
+use crate::client::channel::wrap;
+use crate::client::message::{Command, Promise, RequestDetails};
 use crate::client::requests::read_bits;
 use crate::client::requests::read_registers;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
-use crate::common::cancellation::ShutdownHandle;
 use crate::{
     AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
 };
@@ -20,8 +21,7 @@ use tokio::sync::mpsc::error::TrySendError;
 /// No semver guarantees are applied to this type.
 #[derive(Debug, Clone)]
 pub struct FfiChannel {
-    tx: tokio::sync::mpsc::Sender<Command>,
-    shutdown: ShutdownHandle,
+    tx: Sender<Command>,
 }
 
 /// Errors returned on methods of the [`FfiChannel`]
@@ -38,30 +38,29 @@ pub enum FfiChannelError {
 impl FfiChannel {
     /// Create a [FfiChannel] from a [Channel]
     pub fn new(channel: Channel) -> Self {
-        Self {
-            tx: channel.tx,
-            shutdown: channel.shutdown,
-        }
+        Self { tx: channel.tx }
     }
 
     /// Shut down the channel's task, as [`Channel::shutdown`] does
     pub fn shutdown(&self) {
-        self.shutdown.cancel();
+        self.tx.control().shutdown();
     }
 
-    /// Enable the channel
+    /// Enable the channel, as [`Channel::enable`] does. This never fails
     pub fn enable(&mut self) -> Result<(), FfiChannelError> {
-        self.send(Command::Setting(Setting::Enable))
+        self.tx.control().enable();
+        Ok(())
     }
 
-    /// Disable the channel
+    /// Disable the channel, as [`Channel::disable`] does. This never fails
     pub fn disable(&mut self) -> Result<(), FfiChannelError> {
-        self.send(Command::Setting(Setting::Disable))
+        self.tx.control().disable();
+        Ok(())
     }
 
     /// Set the decode level for the channel
     pub fn set_decode_level(&mut self, level: DecodeLevel) -> Result<(), FfiChannelError> {
-        self.send(Command::Setting(Setting::DecodeLevel(level)))
+        self.send(|| Command::DecodeLevel(level))
     }
 
     /// Read coils from the server
@@ -146,10 +145,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(crate::client::channel::wrap(
-            param,
-            RequestDetails::write_single_coil(value, Promise::new(callback)),
-        ))
+        self.send(|| {
+            let details = RequestDetails::write_single_coil(value, Promise::new(callback));
+            wrap(param, details)
+        })
     }
 
     /// Write a single register to the server
@@ -162,10 +161,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
     {
-        self.send(crate::client::channel::wrap(
-            param,
-            RequestDetails::write_single_register(value, Promise::new(callback)),
-        ))
+        self.send(|| {
+            let details = RequestDetails::write_single_register(value, Promise::new(callback));
+            wrap(param, details)
+        })
     }
 
     /// Write multiple contiguous registers to the server
@@ -198,9 +197,7 @@ impl FfiChannel {
         })
     }
 
-    /// Queue a read or a write of multiple values once its range is valid. The callback only
-    /// becomes a promise, which completes it however the request ends, inside `request`, so a
-    /// rejected range never calls it.
+    /// Queue a read or a write of multiple values once its range is valid, as [`Self::send`] does
     fn queue<R>(
         &mut self,
         param: RequestParam,
@@ -208,12 +205,13 @@ impl FfiChannel {
         request: impl FnOnce(R) -> RequestDetails,
     ) -> Result<(), FfiChannelError> {
         let range = range?;
-        self.send(crate::client::channel::wrap(param, request(range)))
+        self.send(|| wrap(param, request(range)))
     }
 
-    fn send(&mut self, command: Command) -> Result<(), FfiChannelError> {
-        // dropping the command will automatically fail requests with SHUTDOWN
-        self.tx.try_send(command)?;
+    /// Queue the command `build` makes. A callback only becomes a promise, which completes it
+    /// however the request ends, inside `build`, so a refused request never calls it.
+    fn send<F: FnOnce() -> Command>(&mut self, build: F) -> Result<(), FfiChannelError> {
+        self.tx.try_send_with(build)?;
         Ok(())
     }
 }
@@ -240,7 +238,9 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
+    use crate::channel::Receiver;
     use crate::client::message::Request;
+    use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;
     use crate::UnitId;
@@ -270,15 +270,15 @@ mod tests {
     }
 
     /// An [`FfiChannel`] with no task: the test is the receiving end of its queue
-    fn channel(capacity: usize) -> (FfiChannel, tokio::sync::mpsc::Receiver<Command>) {
+    fn channel(capacity: usize) -> (FfiChannel, Receiver<Command>) {
         let (channel, rx) = test_support::channel(capacity);
         (FfiChannel::new(channel), rx)
     }
 
-    fn next_request(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Request {
-        match rx.try_recv() {
+    fn next_request(rx: &mut Receiver<Command>) -> Request {
+        match rx.queue.try_recv() {
             Ok(Command::Request(request)) => request,
-            Ok(Command::Setting(_)) => panic!("expected a request, got a setting"),
+            Ok(Command::DecodeLevel(_)) => panic!("expected a request, got a decode level"),
             Err(err) => panic!("expected a request, got {err:?}"),
         }
     }
@@ -292,8 +292,10 @@ mod tests {
         queued
     }
 
+    // catches a request whose callback becomes a promise before there is room for it, which then
+    // completes it as well as refusing the call
     #[test]
-    fn every_request_on_a_full_queue_is_rejected_and_completes_with_shutdown() {
+    fn every_request_on_a_full_queue_is_rejected_and_never_calls_its_callback() {
         let (mut channel, mut rx) = channel(1);
         let queued = fill(&mut channel);
 
@@ -302,31 +304,31 @@ mod tests {
             outcome(channel.read_coils(param(), range(0, 1), bits.bits())),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(bits.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(bits.take(), []);
         assert_eq!(
             outcome(channel.read_discrete_inputs(param(), range(0, 1), bits.bits())),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(bits.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(bits.take(), []);
 
         let registers = Completions::new();
         assert_eq!(
             outcome(channel.read_holding_registers(param(), range(0, 1), registers.registers())),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(registers.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(registers.take(), []);
         assert_eq!(
             outcome(channel.read_input_registers(param(), range(0, 1), registers.registers())),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(registers.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(registers.take(), []);
 
         let coil = Completions::new();
         assert_eq!(
             outcome(channel.write_single_coil(param(), Indexed::new(0, true), coil.callback())),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(coil.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(coil.take(), []);
 
         let register = Completions::new();
         assert_eq!(
@@ -337,7 +339,7 @@ mod tests {
             )),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(register.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(register.take(), []);
 
         let multiple = Completions::new();
         assert_eq!(
@@ -348,7 +350,7 @@ mod tests {
             )),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(multiple.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(multiple.take(), []);
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
@@ -357,55 +359,76 @@ mod tests {
             )),
             Err(Rejected::ChannelFull)
         );
-        assert_eq!(multiple.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(multiple.take(), []);
 
         // the queued request is untouched and is the only thing queued
         assert_eq!(queued.take(), []);
         let _request = next_request(&mut rx);
-        assert_eq!(rx.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
+    // catches an enable or a disable that waits behind the queue
     #[test]
-    fn settings_on_a_full_queue_are_rejected_with_channel_full() {
+    fn a_full_queue_still_takes_an_enable_and_a_disable_but_not_a_decode_level() {
         let (mut channel, mut rx) = channel(1);
         let _queued = fill(&mut channel);
 
-        assert_eq!(outcome(channel.enable()), Err(Rejected::ChannelFull));
-        assert_eq!(outcome(channel.disable()), Err(Rejected::ChannelFull));
+        assert_eq!(outcome(channel.enable()), Ok(()));
+        assert!(rx.run.begin());
+        assert_eq!(outcome(channel.disable()), Ok(()));
+        assert_eq!(rx.run.stop(), Some(StopReason::Disable));
         assert_eq!(
             outcome(channel.set_decode_level(DecodeLevel::nothing())),
             Err(Rejected::ChannelFull)
         );
 
-        // once there is room, a setting is queued
+        // once there is room, a decode level is queued
         let _request = next_request(&mut rx);
-        assert_eq!(outcome(channel.disable()), Ok(()));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(Command::Setting(Setting::Disable))
-        ));
+        let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+        assert_eq!(outcome(channel.set_decode_level(level)), Ok(()));
+        let Ok(Command::DecodeLevel(queued)) = rx.queue.try_recv() else {
+            panic!("expected a decode level");
+        };
+        assert_eq!(queued, level);
     }
 
-    #[test]
-    fn requests_after_the_receiver_is_dropped_are_rejected_and_complete_with_shutdown() {
-        let (mut channel, rx) = channel(1);
-        drop(rx);
-
+    /// Check that a read and a write are rejected as closed and never call their callbacks
+    fn assert_closed(channel: &mut FfiChannel) {
         let bits = Completions::new();
         assert_eq!(
             outcome(channel.read_coils(param(), range(0, 1), bits.bits())),
             Err(Rejected::ChannelClosed)
         );
-        assert_eq!(bits.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(bits.take(), []);
 
         let coil = Completions::new();
         assert_eq!(
             outcome(channel.write_single_coil(param(), Indexed::new(0, true), coil.callback())),
             Err(Rejected::ChannelClosed)
         );
-        assert_eq!(coil.take(), [Err(RequestError::Shutdown)]);
+        assert_eq!(coil.take(), []);
+    }
 
-        assert_eq!(outcome(channel.enable()), Err(Rejected::ChannelClosed));
+    // catches a refused request that calls its callback too, and an enable or a disable that fails
+    // where they no longer can
+    #[test]
+    fn requests_after_the_receiver_is_dropped_are_rejected_and_never_call_their_callbacks() {
+        let (mut channel, rx) = channel(1);
+        drop(rx);
+
+        assert_closed(&mut channel);
+        assert_eq!(outcome(channel.enable()), Ok(()));
+        assert_eq!(outcome(channel.disable()), Ok(()));
+    }
+
+    // catches a request accepted because the task hasn't closed its queue yet
+    #[test]
+    fn requests_after_a_shutdown_the_task_hasnt_seen_are_rejected() {
+        let (mut channel, mut rx) = channel(1);
+        channel.clone().shutdown();
+
+        assert_closed(&mut channel);
+        assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
     #[test]
@@ -524,7 +547,7 @@ mod tests {
             assert_eq!(registers.take(), []);
         }
 
-        assert_eq!(rx.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
     // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12
@@ -557,7 +580,7 @@ mod tests {
             )))
         );
         assert_eq!(registers.take(), []);
-        assert_eq!(rx.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
 
         // the most each write carries is queued
         assert_eq!(

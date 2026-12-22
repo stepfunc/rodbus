@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use scursor::WriteCursor;
 
+use crate::channel::Receiver;
 use crate::client::message::{Command, Request};
 use crate::client::Channel;
 use crate::common::traits::Serialize;
@@ -64,10 +65,9 @@ impl Completions<Vec<Indexed<u16>>> {
 }
 
 /// A [`Channel`] with no task and a queue of `capacity`: the test is the receiving end
-pub(crate) fn channel(capacity: usize) -> (Channel, tokio::sync::mpsc::Receiver<Command>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
-    let (shutdown, _) = crate::common::cancellation::pair();
-    (Channel { tx, shutdown }, rx)
+pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Command>) {
+    let (tx, rx) = crate::channel::bounded(capacity);
+    (Channel { tx }, rx)
 }
 
 /// The PDU `request` is sent as: its function code, then its fields

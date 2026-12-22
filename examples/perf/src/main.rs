@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .listener(Box::new(listener))
             .task();
         tokio::spawn(task.run());
-        channel.enable().await.unwrap();
+        channel.enable();
         wait_for_connected(&mut rx).await;
         let params = RequestParam::new(UnitId::new(1), Duration::from_secs(1));
 

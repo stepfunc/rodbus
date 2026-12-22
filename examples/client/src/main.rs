@@ -64,7 +64,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ => usage(),
     };
 
-    channel.enable().await?;
+    channel.enable();
 
     // ANCHOR: request_param
     let params = RequestParam::new(UnitId::new(UNIT_ID), REQUEST_TIMEOUT);
@@ -185,9 +185,15 @@ fn print_help() {
 
 async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
     match cmd {
-        // the settings commands only queue the change; the listener shows the channel's state
-        "ec" => print_requested(cmd, channel.enable().await),
-        "dc" => print_requested(cmd, channel.disable().await),
+        // these commands only request the change; the listener shows the channel's state
+        "ec" => {
+            channel.enable();
+            print_requested(cmd, Ok(()));
+        }
+        "dc" => {
+            channel.disable();
+            print_requested(cmd, Ok(()));
+        }
         "ed" => print_requested(
             cmd,
             channel

@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use tracing::{Instrument, Span};
 
-use crate::client::message::{Command, Request, RequestDetails, Setting};
+use crate::channel::Sender;
+use crate::client::connection::run_connection;
+use crate::client::message::{Command, Request, RequestDetails};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::common::cancellation::{ShutdownHandle, ShutdownSignal};
 use crate::error::*;
 use crate::types::{AddressRange, Indexed, UnitId};
 use crate::DecodeLevel;
@@ -23,8 +24,7 @@ pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: usize = 16;
 /// dropped or [`Channel::shutdown`] is called.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    pub(crate) tx: tokio::sync::mpsc::Sender<Command>,
-    pub(crate) shutdown: ShutdownHandle,
+    pub(crate) tx: Sender<Command>,
 }
 
 /// A client's task, which neither connects nor answers requests until it runs
@@ -40,7 +40,6 @@ pub struct Channel {
 /// call `task` inside that span: one that instruments [`run`](ClientTask::run) isn't its parent.
 pub struct ClientTask {
     inner: ClientTaskInner,
-    shutdown: ShutdownSignal,
     span: Span,
 }
 
@@ -52,46 +51,22 @@ impl std::fmt::Debug for ClientTask {
 
 enum ClientTaskInner {
     Tcp(crate::tcp::client::TcpChannelTask),
-    #[cfg(test)]
-    Memory(crate::tcp::client::TcpChannelTask<crate::tcp::client::test_util::MemoryConnector>),
     #[cfg(feature = "serial")]
     Serial(crate::serial::client::SerialChannelTask),
 }
 
 impl ClientTask {
-    pub(crate) fn tcp(
-        task: crate::tcp::client::TcpChannelTask,
-        shutdown: ShutdownSignal,
-        span: Span,
-    ) -> Self {
+    pub(crate) fn tcp(task: crate::tcp::client::TcpChannelTask, span: Span) -> Self {
         Self {
             inner: ClientTaskInner::Tcp(task),
-            shutdown,
             span,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn memory(
-        task: crate::tcp::client::TcpChannelTask<crate::tcp::client::test_util::MemoryConnector>,
-        shutdown: ShutdownSignal,
-    ) -> Self {
-        Self {
-            inner: ClientTaskInner::Memory(task),
-            shutdown,
-            span: Span::none(),
-        }
-    }
-
     #[cfg(feature = "serial")]
-    pub(crate) fn serial(
-        task: crate::serial::client::SerialChannelTask,
-        shutdown: ShutdownSignal,
-        span: Span,
-    ) -> Self {
+    pub(crate) fn serial(task: crate::serial::client::SerialChannelTask, span: Span) -> Self {
         Self {
             inner: ClientTaskInner::Serial(task),
-            shutdown,
             span,
         }
     }
@@ -99,19 +74,15 @@ impl ClientTask {
     /// Run the channel task until every [`Channel`] handle is dropped or [`Channel::shutdown`] is
     /// called.
     pub fn run(self) -> impl Future<Output = ()> + Send {
-        self.inner.run(self.shutdown).instrument(self.span)
-    }
-}
-
-impl ClientTaskInner {
-    async fn run(self, shutdown: ShutdownSignal) {
-        match self {
-            Self::Tcp(task) => task.run_until_shutdown(shutdown).await,
-            #[cfg(test)]
-            Self::Memory(task) => task.run_until_shutdown(shutdown).await,
-            #[cfg(feature = "serial")]
-            Self::Serial(task) => task.run_until_shutdown(shutdown).await,
+        let Self { mut inner, span } = self;
+        async move {
+            match &mut inner {
+                ClientTaskInner::Tcp(task) => run_connection(task).await,
+                #[cfg(feature = "serial")]
+                ClientTaskInner::Serial(task) => run_connection(task).await,
+            }
         }
+        .instrument(span)
     }
 }
 
@@ -152,27 +123,40 @@ impl Channel {
     /// Enable communications
     ///
     /// A channel is created disabled: it doesn't connect (or open its serial port) until this is
-    /// called, and until then its requests fail with [`RequestError::NoConnection`].
-    pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.send_setting(Setting::Enable).await
+    /// called, and until then its requests fail with [`RequestError::NoConnection`]. This returns
+    /// at once, without waiting for the connection. It has no effect on a channel that is enabled
+    /// already or shut down.
+    pub fn enable(&self) {
+        self.tx.control().enable();
     }
 
     /// Disable communications
-    pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.send_setting(Setting::Disable).await
+    ///
+    /// This returns at once. The task then closes its connection (or serial port), or abandons its
+    /// attempt to open one, without finishing what it was doing. Requests that are queued or waiting
+    /// for a response fail with [`RequestError::NoConnection`], and the server may still execute one
+    /// that was sent. To let them finish, await them before you call this. It has no effect on a
+    /// channel that is disabled already or shut down.
+    ///
+    /// Don't enable the channel again right after this. A request that was still queued can then be
+    /// sent on the next connection, and on a serial port a late response to a request that was cut
+    /// short can be taken for the response to the next one.
+    pub fn disable(&self) {
+        self.tx.control().disable();
     }
 
     /// Begin shutting down the channel task, even if one or more [`Channel`] handles are still alive
     ///
-    /// Active work is cancelled at its next suspension point. A request already on the wire is
-    /// abandoned, and every queued request fails with [`RequestError::Shutdown`]. A write that was
-    /// already transmitted may still be applied by the server, so its outcome is indeterminate.
+    /// This returns at once. Requests that are queued or waiting for a response fail with
+    /// [`RequestError::Shutdown`], as does every later one. A write that was already transmitted may
+    /// still be applied by the server, so its outcome is indeterminate.
     ///
-    /// The task reports the terminal state to its listener before completing, so a
-    /// [`Listener`](crate::client::Listener) that never completes that update keeps the task alive.
-    /// Calling this more than once, or after the task has already terminated, has no effect.
+    /// The task reports the terminal state to its listener before completing. It awaits every
+    /// update it makes, so a [`Listener`](crate::client::Listener) that never completes one keeps
+    /// the task alive. Calling this more than once, or after the task has already terminated, has
+    /// no effect.
     pub fn shutdown(&self) {
-        self.shutdown.cancel();
+        self.tx.control().shutdown();
     }
 
     /// Read coils from the server
@@ -289,7 +273,7 @@ impl Channel {
 
     /// Dynamically change the protocol decoding level of the channel
     pub async fn set_decode_level(&self, level: DecodeLevel) -> Result<(), Shutdown> {
-        self.send_setting(Setting::DecodeLevel(level)).await
+        self.tx.send(Command::DecodeLevel(level)).await
     }
 
     /// Queue a request made by `details` from its validated parameters `input` and a promise
@@ -306,13 +290,9 @@ impl Channel {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.tx
             .send(wrap(param, details(input, P::from(tx))))
-            .await?;
-        rx.await?
-    }
-
-    async fn send_setting(&self, setting: Setting) -> Result<(), Shutdown> {
-        self.tx.send(Command::Setting(setting)).await?;
-        Ok(())
+            .await
+            .map_err(|Shutdown| RequestError::Shutdown)?;
+        self.tx.reply(rx).await
     }
 }
 
@@ -327,6 +307,7 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
+    use crate::channel::Receiver;
     use crate::client::test_support::{self, pdu};
     use crate::common::test_support::watchdog;
     use crate::decode::AppDecodeLevel;
@@ -340,20 +321,20 @@ mod tests {
     }
 
     /// A [`Channel`] with no task: the test is the receiving end of its queue
-    fn channel() -> (Channel, tokio::sync::mpsc::Receiver<Command>) {
+    fn channel() -> (Channel, Receiver<Command>) {
         test_support::channel(1)
     }
 
     /// The next request in the queue
-    async fn next_request(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Request {
-        let Some(Command::Request(request)) = rx.recv().await else {
+    async fn next_request(rx: &mut Receiver<Command>) -> Request {
+        let Some(Command::Request(request)) = rx.queue.recv().await else {
             panic!("expected a request");
         };
         request
     }
 
     /// Answers the next request in the queue with `payload`
-    async fn answer(rx: &mut tokio::sync::mpsc::Receiver<Command>, payload: &[u8]) {
+    async fn answer(rx: &mut Receiver<Command>, payload: &[u8]) {
         let request = next_request(rx).await;
         assert_eq!(
             request.handle_response(payload, AppDecodeLevel::Nothing),
@@ -362,14 +343,14 @@ mod tests {
     }
 
     /// Takes the next request in the queue and drops it unanswered
-    async fn drop_next_request(rx: &mut tokio::sync::mpsc::Receiver<Command>) {
+    async fn drop_next_request(rx: &mut Receiver<Command>) {
         drop(next_request(rx).await);
     }
 
     /// The PDU of the request `call` queues; the request is then dropped unanswered
     async fn sent<T>(
         call: impl Future<Output = Result<T, RequestError>>,
-        rx: &mut tokio::sync::mpsc::Receiver<Command>,
+        rx: &mut Receiver<Command>,
     ) -> Vec<u8> {
         let (_, pdu) = tokio::join!(call, async { pdu(&next_request(rx).await) });
         pdu
@@ -503,7 +484,7 @@ mod tests {
                 channel.write_multiple_registers(param(), registers).await,
                 Err(too_many(124, 123))
             );
-            assert_eq!(rx.try_recv().err(), Some(TryRecvError::Empty));
+            assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
         })
         .await;
     }
@@ -514,7 +495,7 @@ mod tests {
         let param = RequestParam::new(UnitId::new(1), response_timeout);
         let queued = async {
             // dropping the request fails the read with Shutdown
-            match rx.recv().await {
+            match rx.queue.recv().await {
                 Some(Command::Request(request)) => Some(request.timeout()),
                 _ => None,
             }

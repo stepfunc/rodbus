@@ -325,7 +325,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
         .task();
     tokio::spawn(task.run());
 
-    channel.enable().await?;
+    channel.enable();
 
     'connect: loop {
         let state = rx.recv().await.expect("should never be empty");
@@ -353,7 +353,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
         .task();
     tokio::spawn(task.run());
 
-    channel.enable().await?;
+    channel.enable();
 
     'connect: loop {
         let state = rx.recv().await.expect("should never be empty");

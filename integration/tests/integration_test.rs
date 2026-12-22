@@ -140,7 +140,7 @@ async fn test_requests_and_responses() {
         .task();
     tokio::spawn(task.run());
 
-    channel.enable().await.unwrap();
+    channel.enable();
 
     // wait until we're connected
     loop {
