@@ -154,18 +154,13 @@ where
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let response = super::parse_echo(cursor, &self.request.range());
-
-        if let Ok(echo) = &response {
-            if decode.data_headers() {
-                tracing::info!("PDU RX - {} {}", function, echo);
-            } else if decode.enabled() {
-                tracing::info!("PDU RX - {}", function);
-            }
-        }
-
-        self.promise.complete(response);
-        response.map(|_| ())
+        super::complete_echo(
+            self.promise,
+            cursor,
+            &self.request.range(),
+            function,
+            decode,
+        )
     }
 }
 

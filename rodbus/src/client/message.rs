@@ -539,7 +539,7 @@ mod test {
     /// What a promise delivered, in order
     type Delivered = Vec<Result<Outcome, RequestError>>;
 
-    /// What the callbacks delivered since the last call
+    /// What the callbacks delivered
     fn taken<T>(completions: &Completions<T>, wrap: fn(T) -> Outcome) -> Delivered
     where
         T: Send + 'static,
@@ -551,7 +551,7 @@ mod test {
             .collect()
     }
 
-    /// What the oneshot delivered since the last call
+    /// What the oneshot delivered
     fn received<T>(
         rx: &mut tokio::sync::oneshot::Receiver<Result<T, RequestError>>,
         wrap: fn(T) -> Outcome,
@@ -568,7 +568,7 @@ mod test {
     fn exchange(
         details: RequestDetails,
         payload: &[u8],
-        mut delivered: impl FnMut() -> Delivered,
+        delivered: impl FnOnce() -> Delivered,
     ) -> Outcome {
         let request = Request::new(UnitId::new(1), Duration::from_secs(1), details);
         let result = request.handle_response(payload, AppDecodeLevel::Nothing);
@@ -1524,7 +1524,7 @@ mod test {
             #![proptest_config(ProptestConfig::with_cases(512))]
 
             #[test]
-            fn any_payload_completes_the_request_once_and_only_if_the_model_accepts_it(
+            fn any_payload_completes_the_request_once_and_succeeds_only_if_the_model_accepts_it(
                 (answered, payload) in arbitrary_payloads(),
             ) {
                 let accepted = accepted(&answered, &payload);
