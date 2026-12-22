@@ -236,37 +236,33 @@ impl<S: Completions> Request<S> {
         expected_function: FunctionCode,
         mut cursor: ReadCursor,
     ) -> RequestError {
-        if function == expected_function.as_error() {
-            match cursor.read_u8() {
-                Ok(x) => {
-                    let exception = ExceptionCode::from(x);
-                    if cursor.is_empty() {
-                        tracing::debug!(
-                            "PDU RX - Modbus exception {:?} ({:#04X})",
-                            exception,
-                            u8::from(exception)
-                        );
-                        exception.into()
-                    } else {
-                        tracing::debug!("invalid modbus exception");
-                        AduParseError::TrailingBytes(cursor.remaining()).into()
-                    }
-                }
-                Err(err) => AduParseError::from(err).into(),
-            }
-        } else {
+        if function != expected_function.as_error() {
             tracing::debug!(
                 "function code {:#04X} does not match the expected {:#04X}",
                 function,
                 expected_function.get_value()
             );
-            AduParseError::UnknownResponseFunction(
+            return AduParseError::UnknownResponseFunction(
                 function,
                 expected_function.get_value(),
                 expected_function.as_error(),
             )
-            .into()
+            .into();
         }
+        let exception = match cursor.read_u8() {
+            Ok(x) => ExceptionCode::from(x),
+            Err(err) => return AduParseError::from(err).into(),
+        };
+        if !cursor.is_empty() {
+            tracing::debug!("invalid modbus exception");
+            return AduParseError::TrailingBytes(cursor.remaining()).into();
+        }
+        tracing::debug!(
+            "PDU RX - Modbus exception {:?} ({:#04X})",
+            exception,
+            u8::from(exception)
+        );
+        exception.into()
     }
 }
 
@@ -359,45 +355,21 @@ impl<'a, S: Completions> RequestDetailsDisplay<'a, S> {
 
 impl<S: Completions> core::fmt::Display for RequestDetailsDisplay<'_, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if self.level.data_headers() {
-            match self.request {
-                RequestDetails::ReadCoils(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadDiscreteInputs(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadHoldingRegisters(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadInputRegisters(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::WriteSingleCoil(details) => {
-                    write!(f, "{}", details.request)?;
-                }
-                RequestDetails::WriteSingleRegister(details) => {
-                    write!(f, "{}", details.request)?;
-                }
-                RequestDetails::WriteMultipleCoils(details) => {
-                    write!(f, "{}", details.request.range())?;
-                    if self.level.data_values() {
-                        for x in details.request.iter() {
-                            write!(f, "\n{x}")?;
-                        }
-                    }
-                }
-                RequestDetails::WriteMultipleRegisters(details) => {
-                    write!(f, "{}", details.request.range())?;
-                    if self.level.data_values() {
-                        for x in details.request.iter() {
-                            write!(f, "\n{x}")?;
-                        }
-                    }
-                }
-            }
+        if !self.level.data_headers() {
+            return Ok(());
         }
-
-        Ok(())
+        match self.request {
+            RequestDetails::ReadCoils(details) | RequestDetails::ReadDiscreteInputs(details) => {
+                write!(f, "{}", details.request.get())
+            }
+            RequestDetails::ReadHoldingRegisters(details)
+            | RequestDetails::ReadInputRegisters(details) => {
+                write!(f, "{}", details.request.get())
+            }
+            RequestDetails::WriteSingleCoil(details) => write!(f, "{}", details.request),
+            RequestDetails::WriteSingleRegister(details) => write!(f, "{}", details.request),
+            RequestDetails::WriteMultipleCoils(details) => details.request.log(self.level, f),
+            RequestDetails::WriteMultipleRegisters(details) => details.request.log(self.level, f),
+        }
     }
 }

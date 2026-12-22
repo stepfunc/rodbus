@@ -103,6 +103,26 @@ impl<T> LimitedWrite<T> {
     }
 }
 
+impl<T: Copy> LimitedWrite<T>
+where
+    Indexed<T>: core::fmt::Display,
+{
+    /// Write the range and, if `level` shows them, the values to a log line
+    pub(crate) fn log(
+        &self,
+        level: AppDecodeLevel,
+        f: &mut core::fmt::Formatter<'_>,
+    ) -> core::fmt::Result {
+        write!(f, "{}", self.range())?;
+        if level.data_values() {
+            for x in self.iter() {
+                write!(f, "\n{x}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl LimitedWrite<bool> {
     /// A write of multiple coils, of at most 1968 (MODBUS Application Protocol Specification
     /// V1.1b3 6.11)
