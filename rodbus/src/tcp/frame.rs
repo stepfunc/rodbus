@@ -113,10 +113,6 @@ impl MbapParser {
         self.state = ParseState::Begin;
         Ok(Some((frame, FrameType::Mbap(header))))
     }
-
-    pub(crate) fn reset(&mut self) {
-        self.state = ParseState::Begin;
-    }
 }
 
 pub(crate) fn format_mbap<T: Serialize>(
@@ -319,7 +315,6 @@ mod tests {
 
     mod properties {
         use proptest::prelude::*;
-        use proptest::sample::Index;
 
         use crate::common::test_support::mbap;
 
@@ -481,8 +476,8 @@ mod tests {
         ///
         /// It refuses an unknown protocol id first, then a length too big to be a frame, then a
         /// length of zero, which can't count the unit id; otherwise it reads a frame whose PDU is
-        /// the rest of the length, once all of it has arrived. After a refused header the reader
-        /// is reset, as sessions do, so how much of the stream the error consumed isn't pinned.
+        /// the rest of the length, once all of it has arrived. A refused header ends the
+        /// session, so how much of the stream it consumed isn't pinned.
         fn check_header(header: [u8; 7], split_at: usize, body: &[u8], next: &MbapFrame) {
             let [_, _, protocol_high, protocol_low, length_high, length_low, _] = header;
             let protocol_id = u16::from_be_bytes([protocol_high, protocol_low]);
@@ -509,8 +504,6 @@ mod tests {
                         read_chunks(&mut reader, &chunks),
                         [(1, Outcome::Error(error))]
                     );
-                    // sessions reset the reader after an error before reading again
-                    reader.reset();
                 }
                 None => {
                     let pdu_length = usize::from(length).checked_sub(1).unwrap();
@@ -533,7 +526,7 @@ mod tests {
                 }
             }
 
-            // the reader starts over after the frame, or after the reset that follows the error
+            // the reader starts over after the frame
             check_reads_frames(&mut reader, std::slice::from_ref(next), &[usize::MAX]);
         }
 
@@ -560,31 +553,6 @@ mod tests {
                 })
                 .collect();
             assert_eq!(read_chunks(&mut FramedReader::tcp(), &chunks), expected);
-        }
-
-        /// After a reset, the reader forgets the part of `first` it read and reads what follows
-        fn check_reset_drops_partial_frame(
-            first: &MbapFrame,
-            in_header: bool,
-            cut: Index,
-            frames: &[MbapFrame],
-            sizes: &[usize],
-        ) {
-            let first = first.encode();
-            let pdu_length = first.len().checked_sub(HEADER_LENGTH).unwrap();
-            let cut = if in_header || pdu_length == 0 {
-                // within the header
-                cut.index(HEADER_LENGTH.checked_sub(1).unwrap())
-                    .checked_add(1)
-                    .unwrap()
-            } else {
-                // the whole header and part of the PDU
-                cut.index(pdu_length).checked_add(HEADER_LENGTH).unwrap()
-            };
-            let mut reader = FramedReader::tcp();
-            assert_eq!(read_chunks(&mut reader, &[&first[..cut]]), []);
-            reader.reset();
-            check_reads_frames(&mut reader, frames, sizes);
         }
 
         proptest! {
@@ -620,21 +588,6 @@ mod tests {
                 sizes in chunk_sizes(),
             ) {
                 check_chunking_doesnt_matter(&stream, &sizes);
-            }
-        }
-
-        proptest! {
-            #![proptest_config(ProptestConfig::with_cases(256))]
-
-            #[test]
-            fn reset_drops_a_partial_frame(
-                first in frame(),
-                in_header in any::<bool>(),
-                cut in any::<Index>(),
-                frames in prop::collection::vec(frame(), 1..=4),
-                sizes in chunk_sizes(),
-            ) {
-                check_reset_drops_partial_frame(&first, in_header, cut, &frames, &sizes);
             }
         }
     }

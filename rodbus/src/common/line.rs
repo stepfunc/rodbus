@@ -4,11 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+#[cfg(feature = "serial")]
+use crate::common::frame::FrameDestination;
+use crate::common::frame::{FrameHeader, TxId};
 use crate::common::time::MonotonicTime;
 #[cfg(feature = "serial")]
 use crate::serial::timing::InterFrameGap;
+use crate::types::UnitId;
 
-/// The line a session's frames go out on, which decides when one may be written
+/// The line a session's frames go out on, which decides when one may be written and how a request
+/// is addressed
 pub(crate) enum Line {
     /// TCP or TLS: at once
     Tcp,
@@ -36,12 +41,29 @@ impl Line {
         }
     }
 
-    /// A frame of `length` bytes was written at `now`
-    pub(crate) fn written(&mut self, length: usize, now: MonotonicTime) {
-        match (self, length, now) {
-            (Self::Tcp, _, _) => {}
+    /// A frame of `length` bytes was written at `now`; returns when its last byte is sent, which on
+    /// a serial line is an estimate, since the driver may still be sending
+    pub(crate) fn written(&mut self, length: usize, now: MonotonicTime) -> MonotonicTime {
+        match (self, length) {
+            (Self::Tcp, _) => now,
             #[cfg(feature = "serial")]
-            (Self::Rtu(gap), length, now) => gap.after_write(length, now),
+            (Self::Rtu(gap), length) => gap.after_write(length, now),
         }
+    }
+
+    /// The header of a request to `unit_id`
+    pub(crate) fn request_header(&self, unit_id: UnitId, tx_id: TxId) -> FrameHeader {
+        match self {
+            Self::Tcp => FrameHeader::new_tcp_header(unit_id, tx_id),
+            // a request to address 0 is a broadcast, which nothing answers
+            #[cfg(feature = "serial")]
+            Self::Rtu(_) => FrameHeader::new_rtu_header(FrameDestination::UnitId(unit_id)),
+        }
+    }
+
+    /// Whether a request to `unit_id` is a broadcast, which nothing answers: address 0 on a serial
+    /// line. TCP has no broadcast
+    pub(crate) fn is_broadcast(&self, unit_id: UnitId) -> bool {
+        unit_id == UnitId::broadcast() && !matches!(self, Self::Tcp)
     }
 }

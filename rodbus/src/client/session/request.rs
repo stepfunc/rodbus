@@ -60,7 +60,7 @@ impl<S: Completions> Request<S> {
         }
     }
 
-    /// The response timeout, which covers sending the request and receiving the response
+    /// The response timeout, which starts once the request was sent
     pub(crate) fn timeout(&self) -> Duration {
         self.timeout
     }
@@ -80,6 +80,30 @@ impl<S: Completions> Request<S> {
                 Err(err)
             }
         }
+    }
+
+    /// Complete the request, whose deadline passed without an answer, as a timeout, which is also
+    /// returned
+    ///
+    /// Nothing answers a `broadcast`, so a write sent as one succeeds instead, with what a response
+    /// would have given. A read has no result without a response.
+    pub(crate) fn expire(self, broadcast: bool) -> Result<(), RequestError> {
+        match self.details {
+            RequestDetails::WriteSingleCoil(x) if broadcast => x.complete_unanswered(),
+            RequestDetails::WriteSingleRegister(x) if broadcast => x.complete_unanswered(),
+            RequestDetails::WriteMultipleCoils(x) if broadcast => x.complete_unanswered(),
+            RequestDetails::WriteMultipleRegisters(x) if broadcast => x.complete_unanswered(),
+            details => {
+                details.fail(RequestError::ResponseTimeout);
+                return Err(RequestError::ResponseTimeout);
+            }
+        }
+        Ok(())
+    }
+
+    /// Complete the request, which has no answer, with `error`
+    pub(crate) fn fail(self, error: RequestError) {
+        self.details.fail(error);
     }
 
     /// What follows the function code of the response in `payload`, which must be `expected`
@@ -188,7 +212,7 @@ impl<S: Completions> RequestDetails<S> {
         }
     }
 
-    pub(crate) fn fail(self, err: RequestError) {
+    fn fail(self, err: RequestError) {
         match self {
             RequestDetails::ReadCoils(x) => x.fail(err),
             RequestDetails::ReadDiscreteInputs(x) => x.fail(err),
@@ -198,33 +222,6 @@ impl<S: Completions> RequestDetails<S> {
             RequestDetails::WriteSingleRegister(x) => x.fail(err),
             RequestDetails::WriteMultipleCoils(x) => x.fail(err),
             RequestDetails::WriteMultipleRegisters(x) => x.fail(err),
-        }
-    }
-
-    /// Whether this is a write, the only kind of request a broadcast can carry
-    pub(crate) fn is_write(&self) -> bool {
-        matches!(
-            self,
-            RequestDetails::WriteSingleCoil(_)
-                | RequestDetails::WriteSingleRegister(_)
-                | RequestDetails::WriteMultipleCoils(_)
-                | RequestDetails::WriteMultipleRegisters(_)
-        )
-    }
-
-    /// Complete a write that nothing answers, a broadcast, with what a response would have given
-    ///
-    /// A read has no result without a response, so it times out
-    pub(crate) fn complete_unanswered(self) {
-        match self {
-            RequestDetails::ReadCoils(_)
-            | RequestDetails::ReadDiscreteInputs(_)
-            | RequestDetails::ReadHoldingRegisters(_)
-            | RequestDetails::ReadInputRegisters(_) => self.fail(RequestError::ResponseTimeout),
-            RequestDetails::WriteSingleCoil(x) => x.complete_unanswered(),
-            RequestDetails::WriteSingleRegister(x) => x.complete_unanswered(),
-            RequestDetails::WriteMultipleCoils(x) => x.complete_unanswered(),
-            RequestDetails::WriteMultipleRegisters(x) => x.complete_unanswered(),
         }
     }
 

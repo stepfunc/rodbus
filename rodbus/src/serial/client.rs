@@ -79,9 +79,10 @@ impl SerialChannelTask {
             retry,
             client_loop: ClientLoop::new(
                 rx,
-                ClientFraming::rtu(serial_settings.baud_rate),
+                ClientFraming::Rtu {
+                    baud_rate: serial_settings.baud_rate,
+                },
                 decode,
-                None,
             ),
             listener,
         }
@@ -174,7 +175,9 @@ mod tests {
     use crate::client::message::Setting;
 
     use super::*;
-    use crate::serial::test_util::{rtu, RecordingRetry, RetryCall, DELAY, UNOPENABLE};
+    use crate::serial::test_util::{
+        assert_waited, rtu, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
+    };
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
     const NEVER: Duration = Duration::from_secs(3600);
@@ -329,11 +332,14 @@ mod tests {
         .await;
     }
 
-    // catches a session timed for another baud rate than the port's settings: the silence that ends
-    // a partial frame is t3.5, 128 ms at 300 baud and 64 ms at 600, but never less than 50 ms
+    // catches a session timed for another baud rate than the port's settings, in the gap before a
+    // request or in the silence that ends a partial frame: that one is t3.5, 128 ms at 300 baud and
+    // 64 ms at 600, but never less than 50 ms
     #[tokio::test(start_paused = true)]
-    async fn an_open_port_is_read_at_the_baud_rate_of_its_settings() {
+    async fn an_open_port_is_written_and_read_at_the_baud_rate_of_its_settings() {
         const BAUD_RATE: u32 = 600;
+        // t3.5 at that rate, in whole nanoseconds
+        const T3_5: Duration = Duration::from_nanos(64_166_665);
         watchdog(async {
             let (tx, rx) = crate::channel::bounded(1);
             let channel = Channel {
@@ -353,9 +359,10 @@ mod tests {
             );
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
-                let port = PhysLayer::new_serial_duplex(port, BAUD_RATE);
+                let port = PhysLayer::new_duplex(port);
                 task.run_port(OpenPort::Phys(port)).await
             });
+            let opened = Instant::now();
 
             let (result, ()) = tokio::join!(
                 channel.read_holding_registers(
@@ -364,6 +371,7 @@ mod tests {
                 ),
                 async {
                     peer.read_exact(&mut [0; 8]).await.unwrap();
+                    assert_waited(opened.elapsed(), T3_5);
                     // a response that never completes, dropped before the next bytes
                     peer.write_all(&[1, 0x03, 0xFB]).await.unwrap();
                     tokio::time::sleep(Duration::from_millis(70)).await;

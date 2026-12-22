@@ -73,12 +73,7 @@ fn read_frames(parser: &mut FrameParser, buffer: &mut ReadBuffer) -> usize {
                 std::hint::black_box((frame.header, frame.payload(), frame_type));
                 frames = frames.saturating_add(1);
             }
-            Ok(None) => return frames,
-            Err(_) => {
-                parser.reset();
-                buffer.reset();
-                return frames;
-            }
+            Ok(None) | Err(_) => return frames,
         }
     }
 }

@@ -7,7 +7,6 @@
 //! What the synchronous harnesses of the session cores share: a clock that moves only when a test
 //! advances it, the polls it allows at one instant, and the reads
 
-#[cfg(feature = "serial")]
 use std::time::Duration;
 
 use crate::common::test_support::{arm, copy_into, Finished};
@@ -39,7 +38,6 @@ pub(crate) struct Pace {
     budget: usize,
     /// the deadline of the core's last wait: the next time an I/O loop would poll it, unless bytes
     /// arrive first
-    #[cfg(feature = "serial")]
     waits_until: Option<MonotonicTime>,
     /// aborts the process if the harness outlives the test's wall-clock bound, since nothing can
     /// make a call into the core that never returns fail
@@ -52,7 +50,6 @@ impl Pace {
         Self {
             now: MonotonicTime::default(),
             budget: BUDGET,
-            #[cfg(feature = "serial")]
             waits_until: None,
             _bound: arm(|| {}),
         }
@@ -65,13 +62,10 @@ impl Pace {
             match poll(self.now) {
                 Outcome::Progressed => self.spend(),
                 Outcome::Waits(Some(deadline)) if deadline <= self.now => self.spend(),
-                #[cfg(feature = "serial")]
                 Outcome::Waits(deadline) => {
                     self.waits_until = deadline;
                     return;
                 }
-                #[cfg(not(feature = "serial"))]
-                Outcome::Waits(_) => return,
             }
         }
     }
@@ -81,7 +75,6 @@ impl Pace {
     ///
     /// The core is polled only at those deadlines, since an I/O loop would be asleep between
     /// them: not when the advance starts, nor at its end unless a deadline falls there.
-    #[cfg(feature = "serial")]
     pub(crate) fn advance<P: FnMut(MonotonicTime) -> Outcome>(
         &mut self,
         by: Duration,
@@ -104,7 +97,6 @@ impl Pace {
     }
 
     /// Move the clock to `time`, with the whole budget if it moved
-    #[cfg(feature = "serial")]
     fn move_to(&mut self, time: MonotonicTime) {
         if time != self.now {
             self.now = time;

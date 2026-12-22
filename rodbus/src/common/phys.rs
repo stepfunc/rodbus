@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::fmt::Write;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::time::Duration;
 
@@ -85,20 +84,15 @@ impl Socket for tokio::io::DuplexStream {
 pub(crate) enum PhysLayerImpl {
     Tcp(tokio::net::TcpStream),
     #[cfg(feature = "serial")]
-    Serial(crate::serial::timing::SerialPort),
+    Serial(tokio_serial::SerialStream),
     // TLS type is boxed because its size is huge
     #[cfg(feature = "enable-tls")]
     Tls(Box<tokio_rustls::TlsStream<tokio::net::TcpStream>>),
-    #[cfg(test)]
-    Mock(sfio_tokio_mock_io::Mock),
-    /// unlike `Mock`, writes stay pending while the pipe is full
+    /// an in-memory pipe, whose writes stay pending while it's full
     #[cfg(test)]
     Duplex(tokio::io::DuplexStream),
     #[cfg(all(test, feature = "enable-tls"))]
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
-    /// a pipe timed as a serial line at a baud rate
-    #[cfg(all(test, feature = "serial"))]
-    SerialDuplex(crate::serial::timing::SerialPort<tokio::io::DuplexStream>),
 }
 
 impl std::fmt::Debug for PhysLayer {
@@ -110,13 +104,9 @@ impl std::fmt::Debug for PhysLayer {
             #[cfg(feature = "enable-tls")]
             PhysLayerImpl::Tls(_) => f.write_str("Tls"),
             #[cfg(test)]
-            PhysLayerImpl::Mock(_) => f.write_str("Mock"),
-            #[cfg(test)]
             PhysLayerImpl::Duplex(_) => f.write_str("Duplex"),
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(_) => f.write_str("TlsDuplex"),
-            #[cfg(all(test, feature = "serial"))]
-            PhysLayerImpl::SerialDuplex(_) => f.write_str("SerialDuplex"),
         }
     }
 }
@@ -128,11 +118,11 @@ impl PhysLayer {
         }
     }
 
-    /// A layer on a serial port, timed for the `baud_rate` the port was configured with
+    /// A layer on a serial port. The session's core keeps the silence between frames
     #[cfg(feature = "serial")]
-    pub(crate) fn new_serial(stream: tokio_serial::SerialStream, baud_rate: u32) -> Self {
+    pub(crate) fn new_serial(stream: tokio_serial::SerialStream) -> Self {
         Self {
-            layer: PhysLayerImpl::Serial(crate::serial::timing::SerialPort::new(stream, baud_rate)),
+            layer: PhysLayerImpl::Serial(stream),
         }
     }
 
@@ -144,26 +134,9 @@ impl PhysLayer {
     }
 
     #[cfg(test)]
-    pub(crate) fn new_mock(mock: sfio_tokio_mock_io::Mock) -> Self {
-        Self {
-            layer: PhysLayerImpl::Mock(mock),
-        }
-    }
-
-    #[cfg(test)]
     pub(crate) fn new_duplex(stream: tokio::io::DuplexStream) -> Self {
         Self {
             layer: PhysLayerImpl::Duplex(stream),
-        }
-    }
-
-    /// A pipe timed as a serial line at `baud_rate` that opens now
-    #[cfg(all(test, feature = "serial"))]
-    pub(crate) fn new_serial_duplex(stream: tokio::io::DuplexStream, baud_rate: u32) -> Self {
-        Self {
-            layer: PhysLayerImpl::SerialDuplex(crate::serial::timing::SerialPort::new(
-                stream, baud_rate,
-            )),
         }
     }
 
@@ -179,13 +152,9 @@ impl PhysLayer {
             #[cfg(feature = "enable-tls")]
             PhysLayerImpl::Tls(x) => x.read(buffer).await?,
             #[cfg(test)]
-            PhysLayerImpl::Mock(x) => x.read(buffer).await?,
-            #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.read(buffer).await?,
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
-            #[cfg(all(test, feature = "serial"))]
-            PhysLayerImpl::SerialDuplex(x) => x.read(buffer).await?,
         };
 
         if decode_level.enabled() {
@@ -197,85 +166,41 @@ impl PhysLayer {
         Ok(length)
     }
 
-    /// When the line went, or is expected to go, quiet after the last write: for a serial port,
-    /// the estimated end of the transmission, which its driver may still be sending; otherwise now
-    pub(crate) fn quiet_from(&self) -> tokio::time::Instant {
-        #[cfg(feature = "serial")]
-        if let PhysLayerImpl::Serial(port) = &self.layer {
-            return port.quiet_from();
-        }
-        #[cfg(all(test, feature = "serial"))]
-        if let PhysLayerImpl::SerialDuplex(port) = &self.layer {
-            return port.quiet_from();
-        }
-        tokio::time::Instant::now()
-    }
-
     /// Write all of `data`, logging it first, or fail with [`ErrorKind::TimedOut`] if that takes
     /// longer than [`WRITE_TIMEOUT`]. A TLS stream is flushed within the same time
     ///
-    /// On a serial port the write starts once the line has been quiet for t3.5. A write that
-    /// fails, or is dropped before it completes, may have sent part of the data, so the session
-    /// ends.
-    pub(crate) fn write<'a>(
-        &'a mut self,
-        data: &'a [u8],
+    /// A write that fails, or is dropped before it completes, may have sent part of the data, so
+    /// the session ends.
+    pub(crate) async fn write(
+        &mut self,
+        data: &[u8],
         decode_level: PhysDecodeLevel,
-    ) -> impl Future<Output = std::io::Result<()>> + 'a {
+    ) -> std::io::Result<()> {
         log_tx(decode_level, data);
-        within_write_timeout(self.write_all(data))
-    }
 
-    /// [`Self::write`] without waiting for a serial line's gap: a server session's core keeps it
-    pub(crate) fn write_now<'a>(
-        &'a mut self,
-        data: &'a [u8],
-        decode_level: PhysDecodeLevel,
-    ) -> impl Future<Output = std::io::Result<()>> + 'a {
-        log_tx(decode_level, data);
-        within_write_timeout(self.write_all_now(data))
-    }
-
-    async fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
-        match &mut self.layer {
-            #[cfg(feature = "serial")]
-            PhysLayerImpl::Serial(x) => x.write(data).await,
-            #[cfg(all(test, feature = "serial"))]
-            PhysLayerImpl::SerialDuplex(x) => x.write(data).await,
-            _ => self.write_all_now(data).await,
+        // a peer that stops reading would otherwise hold the session in this write for as long as the
+        // connection lasts, since nothing else is done meanwhile
+        match tokio::time::timeout(WRITE_TIMEOUT, self.write_all(data)).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!("a write didn't complete within {WRITE_TIMEOUT:?}");
+                Err(ErrorKind::TimedOut.into())
+            }
         }
     }
 
-    async fn write_all_now(&mut self, data: &[u8]) -> std::io::Result<()> {
+    /// Write all of `data`, however long that takes
+    async fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
         match &mut self.layer {
             PhysLayerImpl::Tcp(x) => x.write_all(data).await,
             #[cfg(feature = "serial")]
-            PhysLayerImpl::Serial(x) => x.write_now(data).await,
+            PhysLayerImpl::Serial(x) => x.write_all(data).await,
             #[cfg(feature = "enable-tls")]
             PhysLayerImpl::Tls(x) => write_flushed(x.as_mut(), data).await,
-            #[cfg(test)]
-            PhysLayerImpl::Mock(x) => x.write_all(data).await,
             #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.write_all(data).await,
             #[cfg(all(test, feature = "enable-tls"))]
             PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
-            #[cfg(all(test, feature = "serial"))]
-            PhysLayerImpl::SerialDuplex(x) => x.write_now(data).await,
-        }
-    }
-}
-
-/// Run `write` for up to [`WRITE_TIMEOUT`]: a peer that stops reading would otherwise hold a session
-/// in it for as long as the connection lasts, since nothing else is done meanwhile
-async fn within_write_timeout<F>(write: F) -> std::io::Result<()>
-where
-    F: Future<Output = std::io::Result<()>>,
-{
-    match tokio::time::timeout(WRITE_TIMEOUT, write).await {
-        Ok(result) => result,
-        Err(_) => {
-            tracing::warn!("a write didn't complete within {WRITE_TIMEOUT:?}");
-            Err(ErrorKind::TimedOut.into())
         }
     }
 }
@@ -408,13 +333,30 @@ mod tests {
             written.unwrap();
             read.unwrap();
             assert_eq!(received, FRAME);
+        })
+        .await;
+    }
 
-            let mut write = tokio_test::task::spawn(phys.write_now(&FRAME, LEVEL));
-            assert!(write.poll().is_pending());
-            let (written, read) = tokio::join!(write, client.read_exact(&mut received));
-            written.unwrap();
-            read.unwrap();
-            assert_eq!(received, FRAME);
+    // catches a serial layer that keeps a gap of its own on top of the session core's, and covers
+    // the serial reads and writes, over a pseudo-terminal
+    #[cfg(all(unix, feature = "serial"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_serial_port_is_written_at_once_after_a_read() {
+        crate::common::test_support::watchdog(async {
+            let (mut peer, port) = tokio_serial::SerialStream::pair().unwrap();
+            let mut phys = PhysLayer::new_serial(port);
+            let mut buffer = [0; 8];
+
+            peer.write_all(&[0x01]).await.unwrap();
+            let length = phys.read(&mut buffer, PhysDecodeLevel::Nothing).await;
+            assert_eq!(length.unwrap(), 1);
+            assert_eq!(buffer[0], 0x01);
+
+            let started = tokio::time::Instant::now();
+            phys.write(&[0x02], PhysDecodeLevel::Nothing).await.unwrap();
+            assert_eq!(started.elapsed(), Duration::ZERO);
+            assert_eq!(peer.read(&mut buffer).await.unwrap(), 1);
+            assert_eq!(buffer[0], 0x02);
         })
         .await;
     }

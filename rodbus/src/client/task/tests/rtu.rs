@@ -7,17 +7,18 @@
 //! Client sessions over RTU framing
 
 use super::*;
-use crate::common::frame::FrameDestination;
 use crate::serial::test_util::{
     assert_waited, rtu, CHAR_TIME_AT_9600, T3_5_AT_9600, TIMER_RESOLUTION,
 };
 
-/// The baud rate of the sessions under test, and of the lines they run over
-pub(super) const BAUD_RATE: u32 = 9600;
+/// The baud rate of the sessions under test
+const BAUD_RATE: u32 = 9600;
 
 impl Setup {
     pub(super) fn rtu() -> Self {
-        Self::new(ClientFraming::rtu(BAUD_RATE))
+        Self::new(ClientFraming::Rtu {
+            baud_rate: BAUD_RATE,
+        })
     }
 }
 
@@ -27,44 +28,32 @@ pub(super) fn on_the_line(length: usize) -> Duration {
     CHAR_TIME_AT_9600.checked_mul(length).unwrap()
 }
 
-/// How long after a broadcast `frame` was written the client's next request may follow
+/// How long after a broadcast `frame` was written its timeout passes, and the client's next request
+/// may follow
 fn turnaround(frame: &[u8]) -> Duration {
     on_the_line(frame.len()).checked_add(TIMEOUT).unwrap()
 }
 
 /// Check that a request of 8 bytes timed out `elapsed` after it was made on a line that just
-/// opened: once [`TIMEOUT`] passed, give or take the gap before the request and the time to send
-/// it
+/// opened: once the gap before the request, the time to send it and [`TIMEOUT`] passed
 fn assert_timed_out(elapsed: Duration) {
-    // each of the two waits may end a timer's resolution late
+    // each of the two waits, for the gap and for the answer, may end a timer's resolution late
     const LATE: Duration = TIMER_RESOLUTION.saturating_mul(2);
-    let latest = TIMEOUT
-        .saturating_add(T3_5_AT_9600)
+    let expected = T3_5_AT_9600
         .saturating_add(on_the_line(8))
-        .saturating_add(LATE);
-    assert!(elapsed >= TIMEOUT, "{elapsed:?} < {TIMEOUT:?}");
+        .saturating_add(TIMEOUT);
+    let latest = expected.saturating_add(LATE);
+    assert!(elapsed >= expected, "{elapsed:?} < {expected:?}");
     assert!(elapsed <= latest, "{elapsed:?} > {latest:?}");
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_rtu_request_that_cant_be_sent_fails_at_its_deadline() {
-    a_request_that_cant_be_sent_fails_at_its_deadline(Setup::rtu()).await;
-}
-
-#[test]
-fn an_rtu_frame_answers_only_from_the_same_unit() {
-    // a request to a unit, and a frame read from that unit, carry its address
-    let to = |unit| FrameHeader::new_rtu_header(FrameDestination::UnitId(unit));
-    let unit = UnitId::new(2);
-    assert!(answers(to(unit), to(unit)));
-    assert!(!answers(to(UnitId::new(1)), to(unit)));
-    // nothing answers a broadcast: a frame from address 0 is read as a broadcast
-    let broadcast = to(UnitId::broadcast());
-    assert!(!answers(
-        FrameHeader::new_rtu_header(FrameDestination::Broadcast),
-        broadcast
-    ));
-    assert!(!answers(to(UnitId::new(1)), broadcast));
+async fn an_rtu_request_that_cant_be_written_ends_the_session_at_the_write_timeout() {
+    a_request_that_cant_be_written_ends_the_session_at_the_write_timeout(
+        Setup::rtu(),
+        T3_5_AT_9600,
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -240,19 +229,23 @@ async fn the_next_request_waits_the_turnaround_delay_after_a_broadcast_is_sent()
     .await;
 }
 
-// a read can't be broadcast, so it keeps its deadline from when it started
+// a read can't be broadcast, so nothing answers it and it times out, from the end of its
+// transmission like any request
 #[tokio::test(start_paused = true)]
-async fn a_broadcast_read_that_is_slow_to_send_still_times_out_at_its_deadline() {
+async fn a_broadcast_read_that_is_slow_to_send_times_out_from_the_end_of_its_transmission() {
+    const SENDING: Duration = Duration::from_millis(500);
     watchdog(async {
         let (channel, mut session) = Setup::rtu().capacity(SMALL_PIPE).spawn();
         let start = Instant::now();
         let request = read_register(&channel, 0);
         // the pipe holds only part of the frame, so the write lasts until the peer reads it
-        tokio::time::sleep(TIMEOUT / 2).await;
-        session.expect(&rtu(0, &READ_REGISTER)).await;
+        tokio::time::sleep(SENDING).await;
+        let read = rtu(0, &READ_REGISTER);
+        session.expect(&read).await;
 
         assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
-        assert_eq!(start.elapsed(), TIMEOUT);
+        let expected = SENDING.checked_add(turnaround(&read)).unwrap();
+        assert_waited(start.elapsed(), expected);
     })
     .await;
 }

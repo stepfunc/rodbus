@@ -329,8 +329,8 @@ mod tests {
     /// default rate shows
     const BAUD_RATE: u32 = 1200;
 
-    /// A task configured for [`BAUD_RATE`] whose port is one end of an in-memory pipe timed at
-    /// that rate, run with [`RtuServerTask::run_port`] as it is once a serial port opens
+    /// A task configured for [`BAUD_RATE`] whose port is one end of an in-memory pipe, run with
+    /// [`RtuServerTask::run_port`] as it is once a serial port opens
     struct PipePort {
         task: RtuServerTask<DefaultHandler>,
         port: OpenPort,
@@ -354,7 +354,7 @@ mod tests {
                 .build(handlers());
             Self {
                 task,
-                port: OpenPort::Phys(PhysLayer::new_serial_duplex(port, BAUD_RATE)),
+                port: OpenPort::Phys(PhysLayer::new_duplex(port)),
                 peer,
                 handle,
                 retry,

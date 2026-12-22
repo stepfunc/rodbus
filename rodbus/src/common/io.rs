@@ -23,7 +23,7 @@ pub(crate) async fn write_from<C: Core>(
     clock: TokioClock,
     tx: Transmit<'_, C>,
 ) -> std::io::Result<()> {
-    io.write_now(tx.chunk(), level).await?;
+    io.write(tx.chunk(), level).await?;
     tx.written(clock.now());
     Ok(())
 }

@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::common::phys::PhysLayer;
 use std::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
@@ -14,7 +13,7 @@ use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::{FrameParseError, RequestError};
 use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
 use crate::types::UnitId;
-use crate::{DecodeLevel, ExceptionCode, FrameDecodeLevel, PhysDecodeLevel};
+use crate::{DecodeLevel, ExceptionCode, FrameDecodeLevel};
 
 use scursor::WriteCursor;
 
@@ -43,12 +42,6 @@ pub(crate) enum ReadError {
 impl From<std::io::Error> for ReadError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err.kind())
-    }
-}
-
-impl From<FrameParseError> for ReadError {
-    fn from(err: FrameParseError) -> Self {
-        Self::BadFrame(err)
     }
 }
 
@@ -235,24 +228,12 @@ impl FrameParser {
         }
     }
 
-    /// Forget a partial frame
-    ///
-    /// A parse error leaves the state as it is: the reader is reset as a whole before it is used
-    /// again
-    pub(crate) fn reset(&mut self) {
-        match self {
-            #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.reset(),
-            FrameParser::Tcp(x) => x.reset(),
-        }
-    }
-
     /// The bytes in `buffer` are seen at `now`, before a read adds to them: an RTU parser drops a
     /// partial frame that the line's silence ended by `now`, and times the silence anew from it
     fn observe(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
         match (self, buffer, now) {
             #[cfg(feature = "serial")]
-            (FrameParser::Rtu(x), buffer, now) => x.observe(buffer, buffer.len(), now),
+            (FrameParser::Rtu(x), buffer, now) => x.observe(buffer, now),
             // MBAP frames carry their length, so time changes nothing
             (FrameParser::Tcp(_), _, _) => {}
         }
@@ -291,20 +272,6 @@ impl FrameParser {
         }
         if level.enabled() {
             frame_type.log("RX", level, frame.payload());
-        }
-    }
-
-    /// Read more bytes into `buffer`, which holds no whole frame
-    async fn read_more(
-        &mut self,
-        buffer: &mut ReadBuffer,
-        io: &mut PhysLayer,
-        level: PhysDecodeLevel,
-    ) -> Result<(), std::io::Error> {
-        match self {
-            #[cfg(feature = "serial")]
-            FrameParser::Rtu(x) => x.read_more(buffer, io, level).await,
-            FrameParser::Tcp(_) => buffer.read_some(io, level).await.map(|_| ()),
         }
     }
 }
@@ -567,40 +534,6 @@ impl FramedReader {
         }
     }
 
-    /// Forget a partial frame, so that the next connection starts clean
-    pub(crate) fn reset(&mut self) {
-        self.buffer.reset();
-        self.parser.reset();
-    }
-
-    /// Read from `io` until a whole frame is buffered, and return it
-    ///
-    /// An error leaves the reader where it occurred, possibly partway through a frame, so reset
-    /// it before reading again; sessions do when they end.
-    pub(crate) async fn next_frame(
-        &mut self,
-        io: &mut PhysLayer,
-        decode_level: DecodeLevel,
-    ) -> Result<Frame, ReadError> {
-        loop {
-            if let Some(frame) = self.parse(decode_level.frame)? {
-                return Ok(frame);
-            }
-            self.parser
-                .read_more(&mut self.buffer, io, decode_level.physical)
-                .await?;
-        }
-    }
-
-    /// The next whole frame read so far, logged at `level`
-    fn parse(&mut self, level: FrameDecodeLevel) -> Result<Option<Frame>, FrameParseError> {
-        let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
-            return Ok(None);
-        };
-        self.parser.received(&frame, &frame_type, level);
-        Ok(Some(frame))
-    }
-
     /// The space for the next read
     pub(crate) fn space(&mut self) -> &mut [u8] {
         self.buffer.free_space()
@@ -630,11 +563,12 @@ impl FramedReader {
         now: MonotonicTime,
         level: DecodeLevel,
     ) -> Result<Option<Frame>, FrameParseError> {
-        let frame = self.parse(level.frame)?;
-        if frame.is_none() {
+        let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
             self.parser.waiting(&mut self.buffer, now);
-        }
-        Ok(frame)
+            return Ok(None);
+        };
+        self.parser.received(&frame, &frame_type, level.frame);
+        Ok(Some(frame))
     }
 
     /// When the line's silence will end the partial RTU frame read so far, if there is one

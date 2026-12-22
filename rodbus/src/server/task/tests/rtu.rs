@@ -159,8 +159,8 @@ const BAUD_RATE: u32 = 1200;
 /// One character time at [`BAUD_RATE`], in whole nanoseconds
 const CHAR_TIME: Duration = Duration::from_nanos(9_166_666);
 
-/// An RTU session serving [`Values`] as unit 1 over a pipe of 64 bytes each way, timed as a
-/// serial line at [`BAUD_RATE`], running in the background; returns the peer
+/// An RTU session serving [`Values`] as unit 1 over a pipe of 64 bytes each way, at
+/// [`BAUD_RATE`], running in the background; returns the peer
 fn timed_rtu_session() -> tokio::io::DuplexStream {
     let (handle, control) = pair(DecodeLevel::nothing());
     let mut session = SessionTask::rtu(
@@ -171,9 +171,7 @@ fn timed_rtu_session() -> tokio::io::DuplexStream {
     let (local, peer) = tokio::io::duplex(64);
     tokio::spawn(async move {
         let _handle = handle;
-        session
-            .run(&mut PhysLayer::new_serial_duplex(local, BAUD_RATE))
-            .await
+        session.run(&mut PhysLayer::new_duplex(local)).await
     });
     peer
 }

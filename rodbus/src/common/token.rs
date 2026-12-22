@@ -83,6 +83,11 @@ impl<'a, C> Read<'a, C> {
     pub(crate) fn new(core: &'a mut C) -> Self {
         Self(core)
     }
+
+    /// The core, for what else it says about the read
+    pub(crate) fn core(&self) -> &C {
+        self.0
+    }
 }
 
 impl<C: Core> Read<'_, C> {

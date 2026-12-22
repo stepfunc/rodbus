@@ -22,7 +22,6 @@ impl MonotonicTime {
     }
 
     /// The time `duration` after this one, if it can be represented
-    #[cfg(feature = "serial")]
     pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
         self.0.checked_add(duration).map(Self)
     }
@@ -50,12 +49,6 @@ impl TokioClock {
     /// The time now
     pub(crate) fn now(&self) -> MonotonicTime {
         MonotonicTime(tokio::time::Instant::now().saturating_duration_since(self.epoch))
-    }
-
-    /// The Tokio instant of `time`, if it can be represented
-    #[cfg(feature = "serial")]
-    pub(crate) fn instant(&self, time: MonotonicTime) -> Option<tokio::time::Instant> {
-        self.epoch.checked_add(time.0)
     }
 
     /// Wait until `time`, or for [`MAX_DELAY`] if it's further ahead than that. A time already

@@ -67,17 +67,17 @@ impl Default for SerialSettings {
     }
 }
 
-/// Open the port at `path` with `settings`, keeping the baud rate it was configured with
+/// Open the port at `path` with `settings`
 pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result<OpenPort> {
     let builder = settings.apply(tokio_serial::new(path, settings.baud_rate));
     let stream = SerialStream::open(&builder)?;
-    Ok(OpenPort::Serial(stream, settings.baud_rate))
+    Ok(OpenPort::Serial(stream))
 }
 
 /// A port that just opened, made into a [`PhysLayer`] only once the task starts running it
 pub(crate) enum OpenPort {
-    /// a serial port and the baud rate it was configured with
-    Serial(tokio_serial::SerialStream, u32),
+    /// a serial port
+    Serial(tokio_serial::SerialStream),
     /// a port that is already a layer, such as an in-memory pipe
     #[cfg(test)]
     Phys(PhysLayer),
@@ -86,7 +86,7 @@ pub(crate) enum OpenPort {
 impl OpenPort {
     pub(crate) fn into_phys(self) -> PhysLayer {
         match self {
-            Self::Serial(stream, baud_rate) => PhysLayer::new_serial(stream, baud_rate),
+            Self::Serial(stream) => PhysLayer::new_serial(stream),
             #[cfg(test)]
             Self::Phys(phys) => phys,
         }
@@ -191,7 +191,7 @@ mod tests {
 
     /// A pseudo-terminal's other end is a real port that `open` can reach by its path
     #[tokio::test]
-    async fn open_keeps_the_configured_baud_rate() {
+    async fn open_configures_the_baud_rate() {
         use tokio_serial::SerialPort;
 
         let (_peer, port) = SerialStream::pair().unwrap();
@@ -201,8 +201,10 @@ mod tests {
             ..SerialSettings::default()
         };
 
-        let opened = open(&path, settings).unwrap();
+        let OpenPort::Serial(opened) = open(&path, settings).unwrap() else {
+            panic!("not a serial port");
+        };
 
-        assert!(matches!(opened, OpenPort::Serial(_, 19200)));
+        assert_eq!(opened.baud_rate().unwrap(), 19200);
     }
 }
