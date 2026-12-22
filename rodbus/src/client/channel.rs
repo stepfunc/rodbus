@@ -331,7 +331,7 @@ mod tests {
 
     /// Answers the next request in the queue with `payload`
     async fn answer(rx: &mut tokio::sync::mpsc::Receiver<Command>, payload: &[u8]) {
-        let mut request = next_request(rx).await;
+        let request = next_request(rx).await;
         assert_eq!(
             request.handle_response(payload, AppDecodeLevel::Nothing),
             Ok(())

@@ -16,7 +16,7 @@ use scursor::{ReadCursor, WriteCursor};
 
 pub(crate) struct SingleWrite<T>
 where
-    T: Serialize + Parse + PartialEq + Display + Send + 'static,
+    T: Serialize + Parse + PartialEq + Display + Copy + 'static,
 {
     pub(crate) request: T,
     promise: Promise<T>,
@@ -24,7 +24,7 @@ where
 
 impl<T> SingleWrite<T>
 where
-    T: Serialize + Parse + PartialEq + Display + Send + 'static,
+    T: Serialize + Parse + PartialEq + Display + Copy + 'static,
 {
     pub(crate) fn new(request: T, promise: Promise<T>) -> Self {
         Self { request, promise }
@@ -34,33 +34,23 @@ where
         self.request.serialize(cursor)
     }
 
-    pub(crate) fn failure(&mut self, err: RequestError) {
-        self.promise.failure(err)
+    pub(crate) fn fail(self, err: RequestError) {
+        self.promise.complete(Err(err));
     }
 
     /// Complete a write that nothing answers, a broadcast, with the value it wrote
-    pub(crate) fn complete_unanswered(&mut self)
-    where
-        T: Copy,
-    {
-        self.promise.success(self.request)
+    pub(crate) fn complete_unanswered(self) {
+        self.promise.complete(Ok(self.request));
     }
 
+    /// Complete the request with what its response echoes, or the error in it, which is also
+    /// returned
     pub(crate) fn handle_response(
-        &mut self,
+        self,
         cursor: ReadCursor,
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let response = super::parse_echo(cursor, &self.request)?;
-
-        if decode.data_headers() {
-            tracing::info!("PDU RX - {} {}", function, response);
-        } else if decode.enabled() {
-            tracing::info!("PDU RX - {}", function);
-        }
-
-        self.promise.success(response);
-        Ok(())
+        super::complete_echo(self.promise, cursor, &self.request, function, decode)
     }
 }

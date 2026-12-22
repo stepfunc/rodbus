@@ -13,7 +13,7 @@ use crate::common::deadline::Deadline;
 use crate::common::phys::PhysLayer;
 
 use crate::client::message::{Command, Request, Setting};
-use crate::common::frame::{FrameHeader, FrameWriter, FramedReader, ReadError, TxId};
+use crate::common::frame::{Frame, FrameHeader, FrameWriter, FramedReader, ReadError, TxId};
 use crate::error::*;
 use crate::types::UnitId;
 use crate::DecodeLevel;
@@ -257,8 +257,8 @@ impl ClientLoop {
                 }
                 Ok(())
             }
-            Command::Request(mut request) => self
-                .run_one_request(io, &mut request)
+            Command::Request(request) => self
+                .run_one_request(io, request)
                 .await
                 .map_err(SessionEnd::Failed),
         }
@@ -310,7 +310,7 @@ impl ClientLoop {
     async fn run_one_request(
         &mut self,
         io: &mut PhysLayer,
-        request: &mut Request,
+        request: Request,
     ) -> Result<(), SessionFailure> {
         let tx_id = self.tx_id.next();
         let result = if self.decode != DecodeLevel::nothing() {
@@ -324,11 +324,7 @@ impl ClientLoop {
         match result {
             Ok(()) => self.timeout_counter.reset(),
             Err(err) => {
-                // Fail the request in ONE place. If the whole future
-                // gets dropped, then the request gets failed with Shutdown
-                let request_err = RequestError::from(err);
-                tracing::warn!("request error: {}", request_err);
-                request.details.fail(request_err);
+                tracing::warn!("request error: {}", RequestError::from(err));
 
                 match err {
                     // the stream failed, so the session ends
@@ -345,12 +341,38 @@ impl ClientLoop {
         Ok(())
     }
 
+    /// Send `request` and complete it, whatever becomes of it, with the error returned if it fails
+    ///
+    /// If the future is dropped, the request goes with it and fails with `Shutdown`.
     async fn execute_request(
         &mut self,
         io: &mut PhysLayer,
-        request: &mut Request,
+        request: Request,
         tx_id: TxId,
     ) -> Result<(), ExchangeError> {
+        match self.exchange(io, &request, tx_id).await {
+            Ok(Some(response)) => request
+                .handle_response(response.payload(), self.decode.app)
+                .map_err(ExchangeError::Rejected),
+            Ok(None) => {
+                request.details.complete_unanswered();
+                Ok(())
+            }
+            Err(err) => {
+                request.details.fail(err.into());
+                Err(err)
+            }
+        }
+    }
+
+    /// Send `request` and wait for its response, or for the turnaround delay after a broadcast
+    /// write, which gets none
+    async fn exchange(
+        &mut self,
+        io: &mut PhysLayer,
+        request: &Request,
+        tx_id: TxId,
+    ) -> Result<Option<Frame>, ExchangeError> {
         let header = self.framing.header(request.id, tx_id);
         let bytes = self
             .writer
@@ -390,8 +412,8 @@ impl ClientLoop {
             let frame = tokio::select! {
                 _ = deadline.as_mut() => {
                     // after the turnaround delay a broadcast write is done
-                    if broadcast_write && request.details.complete_unanswered_write() {
-                        return Ok(());
+                    if broadcast_write {
+                        return Ok(None);
                     }
                     return Err(ExchangeError::Timeout);
                 }
@@ -401,11 +423,7 @@ impl ClientLoop {
             };
 
             if answers(frame.header, header) {
-                // once we have a response, handle it. This may complete a promise
-                // successfully or bubble up an error
-                return request
-                    .handle_response(frame.payload(), self.decode.app)
-                    .map_err(ExchangeError::Rejected);
+                return Ok(Some(frame));
             }
 
             // a late answer to an earlier request, whose timeout was already reported
@@ -441,7 +459,7 @@ impl ClientLoop {
 
     async fn fail_next_request(&mut self) -> Result<(), StateChange> {
         match self.rx.recv().await? {
-            Command::Request(mut req) => {
+            Command::Request(req) => {
                 req.details.fail(RequestError::NoConnection);
                 Ok(())
             }
