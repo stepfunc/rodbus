@@ -17,7 +17,7 @@ All requests take a `RequestParam` with two values:
 - `Timeout`: the time allowed for the response to arrive once the request was sent. A request whose response doesn't arrive
   in time fails with a response timeout.
 
-Sending a request has a limit of its own, 30 seconds. One that can't be sent by then, for example because the server stopped
+Writing a request has a limit of its own, 30 seconds. One that can't be written by then, for example because the server stopped
 reading, fails with an I/O error, and the library closes and reopens the connection or serial port.
 
 A common pattern is to create a `RequestParam` for each device you communicate with and reuse it on every request.

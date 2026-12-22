@@ -1288,6 +1288,23 @@ mod tests {
         );
     }
 
+    // catches a reader that keeps the bytes, or their silence, or drops them without a report
+    #[test]
+    fn a_sent_request_drops_the_partial_frame_before_it() {
+        let mut timed = Timed::stalled(response_reader());
+        timed.reader.request_sent();
+        timed.assert_silent_at(None);
+
+        assert_eq!(
+            timed.receive(READ_COILS_RESPONSE, Duration::ZERO),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(
+            timed.reports(),
+            [started(DiscardReason::RequestSent), ended(STALLED.len())]
+        );
+    }
+
     #[test]
     fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
         // t3.5 at 300 baud is longer than the shortest silence

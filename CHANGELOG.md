@@ -1,13 +1,13 @@
 ### 2.0.0 ###
 * :bell: Remove `CallbackSession`, deprecated since 1.4.0. Use `Channel`. See [#437](https://github.com/stepfunc/rodbus/pull/437).
-* :bell: A client request's response timeout starts once the request was sent, so it no longer covers the time to send it. Sending has its own limit of 30 seconds, after which the request fails with `Io(TimedOut)` and the connection or port is reopened. See [#440](https://github.com/stepfunc/rodbus/pull/440).
+* :bell: A client request's response timeout starts once the request was sent, so it no longer covers the time to send it. Writing it has its own limit of 30 seconds, after which the request fails with `Io(TimedOut)` and the connection or port is reopened. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :bell: A TCP server needs a Tokio runtime with timers enabled, as the other servers and the clients already did. Without them, its first reply panics. `#[tokio::main]` and `Builder::enable_all()` enable them, and `Builder::enable_io()` alone doesn't. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :shield: A TLS server runs its handshakes concurrently, up to 16 at once or as `TcpServer::max_handshakes` sets, and closes a new connection over that limit at once, so a peer that stalls its handshake no longer holds up other clients. See [#405](https://github.com/stepfunc/rodbus/issues/405).
 * :shield: A server has 30 seconds to write a reply, then closes the connection or port, so a client that stops reading can't hold up that write, and its session, for good. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :star: `TcpServer` and `RtuServer` build Rust servers with optional settings and return a `ServerTask` that runs in the server's tracing span. The `spawn_*_server_task` and `create_*_server_task` functions still work but are hidden from the docs. See [#417](https://github.com/stepfunc/rodbus/issues/417).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
-* :bug: An RTU client no longer takes a late response to a request that timed out for the response to the next request when it arrives just as that one is sent, which could report the wrong values. See [#440](https://github.com/stepfunc/rodbus/pull/440).
+* :bug: An RTU client drops what it already received of a late response when it writes the next request. It could complete that request with the late response's values. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :wrench: A TCP or TLS client's transaction ids start at 0 on each connection instead of counting on from the last one. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 
 ### 1.6.0 ###

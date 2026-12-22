@@ -247,9 +247,10 @@ impl std::fmt::Display for SessionEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Read(ReadError::Io(kind)) => std::io::Error::from(*kind).fmt(f),
+            Self::Read(ReadError::Io(kind)) | Self::Write(kind) => {
+                std::io::Error::from(*kind).fmt(f)
+            }
             Self::Read(ReadError::BadFrame(err)) => err.fmt(f),
-            Self::Write(kind) => std::io::Error::from(*kind).fmt(f),
             Self::Reply(err) => err.fmt(f),
         }
     }
