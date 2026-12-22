@@ -198,13 +198,10 @@ impl<'a> std::fmt::Display for MbapDisplay<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::task::Poll;
-
-    use crate::common::phys::PhysLayer;
-
     use crate::common::frame::FramedReader;
     use crate::common::function::FunctionCode;
-    use crate::error::*;
+    use crate::common::test_support::read_frames;
+    use crate::common::time::MonotonicTime;
     use crate::DecodeLevel;
 
     use super::*;
@@ -265,39 +262,27 @@ mod tests {
             header: FrameHeader,
             payload: Vec<u8>,
         },
-        Error(RequestError),
+        Error(FrameParseError),
     }
 
-    /// Writes one chunk at a time into an in-memory pipe the reader reads from, and collects what
-    /// it produces, with the index of the chunk that completed it, up to the first error.
-    ///
-    /// Whenever the reader needs more bytes, the pending `next_frame` future is dropped and a new
-    /// one is created for the next chunk, the way a session's `select!` cancels it. A chunk bigger
-    /// than the reader's free space arrives over several reads, as it would from a socket.
+    /// Gives the reader one chunk at a time, and collects what it produces, with the index of the
+    /// chunk that completed it, up to the first error. Time changes nothing for MBAP frames, so it
+    /// stands still.
     fn read_chunks(reader: &mut FramedReader, chunks: &[&[u8]]) -> Vec<(usize, Outcome)> {
-        use tokio::io::AsyncWriteExt;
-
-        let capacity = chunks.iter().map(|chunk| chunk.len()).max().unwrap_or(0);
-        let (mut pipe, io) = tokio::io::duplex(capacity.max(1));
-        let mut layer = PhysLayer::new_duplex(io);
         let mut outcomes = Vec::new();
         for (index, bytes) in chunks.iter().enumerate() {
-            let mut write = tokio_test::task::spawn(pipe.write_all(bytes));
-            assert!(matches!(write.poll(), Poll::Ready(Ok(()))));
-            loop {
-                let mut task =
-                    tokio_test::task::spawn(reader.next_frame(&mut layer, DecodeLevel::nothing()));
-                match task.poll() {
-                    Poll::Pending => break,
-                    Poll::Ready(Ok(frame)) => outcomes.push((
+            let now = MonotonicTime::default();
+            for frame in read_frames(reader, bytes, now, DecodeLevel::nothing()) {
+                match frame {
+                    Ok(frame) => outcomes.push((
                         index,
                         Outcome::Frame {
                             header: frame.header,
                             payload: frame.payload().to_vec(),
                         },
                     )),
-                    Poll::Ready(Err(error)) => {
-                        outcomes.push((index, Outcome::Error(error.into())));
+                    Err(error) => {
+                        outcomes.push((index, Outcome::Error(error)));
                         return outcomes;
                     }
                 }
@@ -522,7 +507,7 @@ mod tests {
                 Some(error) => {
                     assert_eq!(
                         read_chunks(&mut reader, &chunks),
-                        [(1, Outcome::Error(RequestError::BadFrame(error)))]
+                        [(1, Outcome::Error(error))]
                     );
                     // sessions reset the reader after an error before reading again
                     reader.reset();

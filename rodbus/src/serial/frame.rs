@@ -540,10 +540,11 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
-    use crate::common::frame::{FramedReader, ReadError};
+    use crate::common::frame::FramedReader;
     use crate::common::phys::PhysLayer;
+    use crate::common::test_support::read_frames;
     use crate::error::{InternalError, RequestError};
-    use crate::serial::test_util::{with_crc, TIMER_RESOLUTION};
+    use crate::serial::test_util::with_crc;
     use crate::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 
     use super::*;
@@ -895,50 +896,34 @@ mod tests {
         stream.iter().map(std::slice::from_ref).collect()
     }
 
-    /// Feeds the reader one chunk per read and collects the frames it reads.
-    ///
-    /// Whenever the reader needs more bytes, the pending `next_frame` future is dropped and a new
-    /// one is created for the next chunk, the way a session's `select!` cancels it.
-    ///
-    /// The chunks go through a pipe that holds all of them, so a chunk larger than the space left
-    /// in the reader's buffer waits there to be read in parts, as bytes wait in a port's receive
-    /// buffer. The pipe never fails or ends, and an RTU reader returns only the errors of its port,
-    /// so an error fails the test.
+    /// The frames `reader` reads once `bytes` arrive at `now`; an RTU reader never fails
+    fn frames_at(
+        reader: &mut FramedReader,
+        decode_level: DecodeLevel,
+        bytes: &[u8],
+        now: MonotonicTime,
+    ) -> Vec<Frame> {
+        read_frames(reader, bytes, now, decode_level)
+            .into_iter()
+            .map(|frame| frame.unwrap_or_else(|err| panic!("{err:?}")))
+            .collect()
+    }
+
+    /// Feeds the reader one chunk per read, all at one instant, and collects the frames it reads
     fn read_chunks_with(
         reader: &mut FramedReader,
         decode_level: DecodeLevel,
         chunks: &[&[u8]],
     ) -> Vec<Outcome> {
-        use tokio::io::AsyncWriteExt;
-
-        let capacity = chunks
-            .iter()
-            .fold(0, |sum: usize, x| sum.saturating_add(x.len()));
-        let (local, mut remote) = tokio::io::duplex(capacity.max(1));
-        let mut layer = PhysLayer::new_duplex(local);
         let mut outcomes = Vec::new();
         for (chunk, bytes) in chunks.iter().enumerate() {
-            // polled by hand and never yielding, so out of tokio's cooperative budget
-            let mut write =
-                tokio_test::task::spawn(tokio::task::unconstrained(remote.write_all(bytes)));
-            assert!(matches!(write.poll(), Poll::Ready(Ok(()))));
-            drop(write);
-            loop {
-                let mut task = tokio_test::task::spawn(tokio::task::unconstrained(
-                    reader.next_frame(&mut layer, decode_level),
-                ));
-                match task.poll() {
-                    Poll::Pending => break,
-                    Poll::Ready(Ok(frame)) => {
-                        assert!(matches!(frame.header, FrameHeader::Rtu(_)));
-                        outcomes.push(Outcome {
-                            chunk,
-                            destination: frame.header.destination(),
-                            payload: frame.payload().to_vec(),
-                        });
-                    }
-                    Poll::Ready(Err(error)) => panic!("{error:?}"),
-                }
+            for frame in frames_at(reader, decode_level, bytes, MonotonicTime::default()) {
+                assert!(matches!(frame.header, FrameHeader::Rtu(_)));
+                outcomes.push(Outcome {
+                    chunk,
+                    destination: frame.header.destination(),
+                    payload: frame.payload().to_vec(),
+                });
             }
         }
         outcomes
@@ -962,7 +947,6 @@ mod tests {
             read_chunks(new_reader(), &bytes_of(frame)),
             [frame_on(last_index(frame), frame)]
         );
-        assert_reads_byte_by_byte_in_one_call(new_reader(), frame);
     }
 
     /// Feeds the frame one byte per read to a single `next_frame` future
@@ -993,21 +977,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn reads_requests_whole_at_every_split_and_byte_by_byte() {
+    async fn one_call_reads_a_frame_that_arrives_byte_by_byte() {
+        for frame in request_frames() {
+            assert_reads_byte_by_byte_in_one_call(request_reader(), &frame);
+        }
+        for frame in response_frames() {
+            assert_reads_byte_by_byte_in_one_call(response_reader(), &frame);
+        }
+    }
+
+    #[test]
+    fn reads_requests_whole_at_every_split_and_byte_by_byte() {
         for frame in request_frames() {
             assert_reads_whole_split_and_byte_by_byte(request_reader, &frame);
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reads_responses_whole_at_every_split_and_byte_by_byte() {
+    #[test]
+    fn reads_responses_whole_at_every_split_and_byte_by_byte() {
         for frame in response_frames() {
             assert_reads_whole_split_and_byte_by_byte(response_reader, &frame);
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reads_every_exception_response() {
+    #[test]
+    fn reads_every_exception_response() {
         for function in 0x80..=u8::MAX {
             for exception in [0x00, 0x04, 0xFF] {
                 let frame = with_crc(&[UNIT_ID, function, exception]);
@@ -1016,8 +1010,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reads_a_largest_frame_that_straddles_the_end_of_the_read_buffer() {
+    #[test]
+    fn reads_a_largest_frame_that_straddles_the_end_of_the_read_buffer() {
         let largest = largest_read_response(0x03);
         let (head, tail) = largest.split_at_checked(128).unwrap();
         // the first read leaves the small frame consumed and the largest one started, so the
@@ -1040,8 +1034,8 @@ mod tests {
         DiscardReason::BadFrame(error)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn waits_for_known_function_codes_and_drops_a_byte_for_the_others() {
+    #[test]
+    fn waits_for_known_function_codes_and_drops_a_byte_for_the_others() {
         for function in 0..=u8::MAX {
             let known = KNOWN_FUNCTION_CODES.contains(&function);
             let readers: [(NewReader, bool); 2] = [
@@ -1066,8 +1060,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reads_the_frame_after_bytes_that_cant_start_one() {
+    #[test]
+    fn reads_the_frame_after_bytes_that_cant_start_one() {
         // the unit id isn't a function code, so each byte before the frame is dropped on its own
         let garbage = [UNIT_ID; 3];
         let readers: [(NewReader, &[u8]); 2] = [
@@ -1097,8 +1091,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn drops_a_byte_for_a_response_byte_count_past_the_largest_pdu() {
+    #[test]
+    fn drops_a_byte_for_a_response_byte_count_past_the_largest_pdu() {
         let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
         for function in READ_FUNCTION_CODES {
             let mut reader = response_reader();
@@ -1114,8 +1108,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn drops_a_byte_for_a_request_byte_count_past_the_largest_pdu() {
+    #[test]
+    fn drops_a_byte_for_a_request_byte_count_past_the_largest_pdu() {
         let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
         for function in WRITE_MULTIPLE_FUNCTION_CODES {
             let mut reader = request_reader();
@@ -1138,8 +1132,8 @@ mod tests {
         reports
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn drops_a_byte_for_a_bad_crc_once_both_crc_bytes_arrive() {
+    #[test]
+    fn drops_a_byte_for_a_bad_crc_once_both_crc_bytes_arrive() {
         let mut frame = READ_COILS_REQUEST.to_vec();
         frame[6..].fill(0xFF);
         let crc = started(bad_frame(FrameParseError::CrcValidationFailure(
@@ -1150,8 +1144,8 @@ mod tests {
         assert_eq!(reported(request_reader, &bytes_of(&frame)), [crc]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn drops_bytes_after_a_good_frame() {
+    #[test]
+    fn drops_bytes_after_a_good_frame() {
         let mut bad = READ_COILS_REQUEST.to_vec();
         bad[6..].fill(0xFF);
         let stream: Vec<u8> = WRITE_SINGLE_COIL_REQUEST
@@ -1188,8 +1182,8 @@ mod tests {
         assert_eq!(parser.discarded(), None);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reset_drops_a_partial_frame() {
+    #[test]
+    fn reset_drops_a_partial_frame() {
         let frame = WRITE_MULTIPLE_REGISTERS_REQUEST;
         // after the unit id, the function code, the byte count, part of the body, one CRC byte
         for partial in [1, 2, 7, 9, frame.len() - 1] {
@@ -1207,8 +1201,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn reset_forgets_the_dropped_bytes() {
+    #[test]
+    fn reset_forgets_the_dropped_bytes() {
         let mut reader = request_reader();
         // 0x07 and 0x00 are unknown function codes, and `0x00, 0x01` starts a read of coils
         let stream = [UNIT_ID, 0x07, 0x00, 0x01];
@@ -1226,44 +1220,47 @@ mod tests {
         );
     }
 
-    /// A reader polled by hand over a mock port, in a test whose clock is paused
-    struct Polled {
-        reader: FramedReader,
-        layer: PhysLayer,
-        port: sfio_tokio_mock_io::Handle,
+    /// The PDU of a frame: what is between the address and the CRC
+    fn pdu(frame: &[u8]) -> Vec<u8> {
+        frame.split_last_chunk::<2>().unwrap().0[1..].to_vec()
     }
 
-    impl Polled {
+    /// A read response that announces more bytes than ever arrive
+    const STALLED: [u8; 3] = [UNIT_ID, 0x03, 0xFB];
+
+    /// The smallest time a silence can fall short or run over by
+    const TICK: Duration = Duration::from_nanos(1);
+
+    /// An RTU reader given bytes and the time they arrive, `at` after the epoch
+    struct Timed {
+        reader: FramedReader,
+    }
+
+    impl Timed {
         fn new(reader: FramedReader) -> Self {
-            let (io, port) = sfio_tokio_mock_io::mock();
-            Self {
-                reader,
-                layer: PhysLayer::new_mock(io),
-                port,
-            }
+            Self { reader }
         }
 
-        /// Poll a new `next_frame` once, then drop it, the way a session's `select!` cancels it
-        fn poll(&mut self) -> Poll<Result<Frame, ReadError>> {
-            let mut task = tokio_test::task::spawn(tokio::task::unconstrained(
-                self.reader
-                    .next_frame(&mut self.layer, DecodeLevel::nothing()),
-            ));
-            task.poll()
+        /// `bytes` arrive; returns the PDUs of the frames they complete
+        fn receive(&mut self, bytes: &[u8], at: Duration) -> Vec<Vec<u8>> {
+            let now = MonotonicTime::from_elapsed(at);
+            frames_at(&mut self.reader, DecodeLevel::nothing(), bytes, now)
+                .iter()
+                .map(|frame| frame.payload().to_vec())
+                .collect()
         }
 
-        /// Poll until `next_frame` waits, returning the payloads of the frames it read
-        fn frames(&mut self) -> Vec<Vec<u8>> {
-            let mut frames = Vec::new();
-            loop {
-                match self.poll() {
-                    Poll::Pending => return frames,
-                    Poll::Ready(Ok(frame)) => frames.push(frame.payload().to_vec()),
-                    Poll::Ready(Err(err)) => panic!("{err:?}"),
-                }
-            }
+        /// The reader is asked for a frame while nothing arrives, and has none
+        fn wait(&mut self, at: Duration) {
+            assert_eq!(self.receive(&[], at), Vec::<Vec<u8>>::new());
         }
 
+        /// When the line's silence will end the partial frame, as the time after the epoch
+        fn assert_silent_at(&self, at: Option<Duration>) {
+            assert_eq!(self.reader.silent_at(), at.map(MonotonicTime::from_elapsed));
+        }
+
+        /// How many bytes were dropped since the last frame
         fn dropped(&self) -> usize {
             dropped(&self.reader)
         }
@@ -1273,94 +1270,37 @@ mod tests {
         }
     }
 
-    /// The PDU of a frame: what is between the address and the CRC
-    fn pdu(frame: &[u8]) -> Vec<u8> {
-        frame.split_last_chunk::<2>().unwrap().0[1..].to_vec()
-    }
-
-    /// A read response that announces more bytes than ever arrive
-    const STALLED: [u8; 3] = [UNIT_ID, 0x03, 0xFB];
-
-    /// Long enough for a reader at [`BAUD_RATE`] to have dropped a partial frame
-    const PAST_SILENCE: Duration = SILENCE.saturating_add(TIMER_RESOLUTION);
-
-    /// An RTU response parser at [`BAUD_RATE`] and its buffer, given bytes and the time they
-    /// arrived, with no I/O or clock
-    struct Timed {
-        parser: RtuParser,
-        buffer: ReadBuffer,
-    }
-
-    impl Timed {
-        fn new() -> Self {
-            Self {
-                parser: RtuParser::new_response_parser(BAUD_RATE),
-                buffer: ReadBuffer::new(),
-            }
-        }
-
-        /// `bytes` arrive `at` after the epoch; returns the PDUs of the frames they complete
-        fn receive(&mut self, bytes: &[u8], at: Duration) -> Vec<Vec<u8>> {
-            let buffered = self.buffer.len();
-            assert_eq!(self.buffer.fill(bytes), bytes.len());
-            self.parser
-                .observe(&mut self.buffer, buffered, MonotonicTime::from_elapsed(at));
-            let mut frames = Vec::new();
-            while let Some((frame, _)) = self.parser.parse(&mut self.buffer) {
-                frames.push(frame.payload().to_vec());
-            }
-            frames
-        }
-
-        /// How many bytes were dropped since the last frame
-        fn dropped(&self) -> usize {
-            self.parser.discarded().map_or(0, |(count, _)| count)
-        }
-    }
-
     #[test]
     fn bytes_kept_after_a_dropped_partial_frame_start_the_silence_anew() {
         let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
-        let mut timed = Timed::new();
+        let mut timed = Timed::new(response_reader());
         assert_eq!(
             timed.receive(&STALLED, Duration::ZERO),
             Vec::<Vec<u8>>::new()
         );
         assert_eq!(timed.receive(start, SILENCE), Vec::<Vec<u8>>::new());
         // just inside a silence counted from `start`, not from the stalled frame
-        let at = SILENCE
-            .checked_mul(2)
-            .and_then(|x| x.checked_sub(Duration::from_nanos(1)))
-            .unwrap();
-        assert_eq!(timed.receive(rest, at), [pdu(READ_COILS_RESPONSE)]);
-        assert_eq!(timed.dropped(), STALLED.len());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn bytes_read_once_the_silence_has_ended_drop_the_partial_frame_before_the_timer_fires() {
-        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
-        let mut polled = Polled::new(response_reader());
-        // off the timer's millisecond grid, so its rounded deadline is still ahead when the rest
-        // is read at the exact end of the silence
-        tokio::time::advance(Duration::from_micros(300)).await;
-        polled.port.read(start);
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        tokio::time::advance(SILENCE).await;
-        polled.port.read(&[rest, EXCEPTION_RESPONSE].concat());
-        assert_eq!(polled.frames(), [pdu(EXCEPTION_RESPONSE)]);
+        assert_eq!(
+            timed.receive(rest, SILENCE * 2 - TICK),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(timed.dropped(), 0);
+        assert_eq!(
+            timed.reports(),
+            [started(DiscardReason::Silence), ended(STALLED.len())]
+        );
     }
 
     #[test]
     fn bytes_that_arrive_before_the_silence_ends_join_the_partial_frame() {
-        let mut timed = Timed::new();
+        let mut timed = Timed::new(response_reader());
         assert_eq!(
             timed.receive(&STALLED, Duration::ZERO),
             Vec::<Vec<u8>>::new()
         );
-        let before = SILENCE.checked_sub(Duration::from_nanos(1)).unwrap();
         // the stalled frame announces more bytes than this frame has, so it takes them all
         assert_eq!(
-            timed.receive(READ_COILS_RESPONSE, before),
+            timed.receive(READ_COILS_RESPONSE, SILENCE - TICK),
             Vec::<Vec<u8>>::new()
         );
         assert_eq!(timed.dropped(), 0);
@@ -1368,130 +1308,178 @@ mod tests {
 
     #[test]
     fn bytes_that_arrive_once_the_silence_has_ended_drop_the_partial_frame_and_are_kept() {
-        for late in [Duration::ZERO, Duration::from_nanos(1)] {
-            let mut timed = Timed::new();
+        for late in [Duration::ZERO, TICK] {
+            let mut timed = Timed::new(response_reader());
             assert_eq!(
                 timed.receive(&STALLED, Duration::ZERO),
                 Vec::<Vec<u8>>::new()
             );
-            let at = SILENCE.checked_add(late).unwrap();
             assert_eq!(
-                timed.receive(READ_COILS_RESPONSE, at),
+                timed.receive(READ_COILS_RESPONSE, SILENCE + late),
                 [pdu(READ_COILS_RESPONSE)]
             );
-            assert_eq!(timed.dropped(), STALLED.len());
+            assert_eq!(
+                timed.reports(),
+                [started(DiscardReason::Silence), ended(STALLED.len())]
+            );
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn drops_a_partial_frame_once_the_line_has_been_silent() {
-        let mut polled = Polled::new(response_reader());
-        polled.port.read(&STALLED);
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        tokio::time::advance(SILENCE - Duration::from_millis(1)).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 0);
-
-        tokio::time::advance(Duration::from_millis(1) + TIMER_RESOLUTION).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 3);
-
-        polled.port.read(READ_COILS_RESPONSE);
-        assert_eq!(polled.frames(), [pdu(READ_COILS_RESPONSE)]);
-        assert_eq!(polled.dropped(), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn each_byte_restarts_the_silence() {
-        let mut polled = Polled::new(response_reader());
-        polled.port.read(&STALLED);
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        let most = SILENCE - Duration::from_millis(10);
-        tokio::time::advance(most).await;
-        polled.port.read(&[0xA5]);
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        tokio::time::advance(most).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 0);
-
-        tokio::time::advance(SILENCE - most + TIMER_RESOLUTION).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn bytes_that_arrive_after_the_silence_dont_complete_the_frame_it_ended() {
-        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
-        // the silence is checked before the bytes, so this never depends on which is polled first
-        for _ in 0..16 {
-            let mut polled = Polled::new(response_reader());
-            polled.port.read(start);
-            assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-            // the reader isn't polled while the line is silent, then the rest arrives with a new
-            // frame
-            tokio::time::advance(PAST_SILENCE).await;
-            polled.port.read(&[rest, EXCEPTION_RESPONSE].concat());
-            assert_eq!(polled.frames(), [pdu(EXCEPTION_RESPONSE)]);
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_frame_is_read_and_the_partial_frame_after_it_is_kept() {
-        let mut polled = Polled::new(response_reader());
-        polled
-            .port
-            .read(&[READ_COILS_RESPONSE, &EXCEPTION_RESPONSE[..2]].concat());
-        assert_eq!(polled.frames(), [pdu(READ_COILS_RESPONSE)]);
-        polled.port.read(&EXCEPTION_RESPONSE[2..]);
-        assert_eq!(polled.frames(), [pdu(EXCEPTION_RESPONSE)]);
-        assert_eq!(polled.dropped(), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_silence_drops_everything_buffered_even_a_frame_inside_a_partial_one() {
-        let mut polled = Polled::new(response_reader());
-        // the frame arrives before the line goes silent, behind bytes that announce a longer one
-        polled
-            .port
-            .read(&[STALLED.as_slice(), READ_COILS_RESPONSE].concat());
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        tokio::time::advance(PAST_SILENCE).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.reports(), [started(DiscardReason::Silence)]);
-        assert_eq!(polled.dropped(), STALLED.len() + READ_COILS_RESPONSE.len());
-
-        polled.port.read(READ_COILS_RESPONSE);
-        assert_eq!(polled.frames(), [pdu(READ_COILS_RESPONSE)]);
+    #[test]
+    fn drops_a_partial_frame_once_the_line_has_been_silent() {
+        let mut timed = Timed::new(response_reader());
         assert_eq!(
-            polled.reports(),
+            timed.receive(&STALLED, Duration::ZERO),
+            Vec::<Vec<u8>>::new()
+        );
+        timed.assert_silent_at(Some(SILENCE));
+        timed.wait(SILENCE - TICK);
+        assert_eq!(timed.dropped(), 0);
+
+        timed.wait(SILENCE);
+        assert_eq!(timed.dropped(), STALLED.len());
+        timed.assert_silent_at(None);
+
+        assert_eq!(
+            timed.receive(READ_COILS_RESPONSE, SILENCE),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(timed.dropped(), 0);
+    }
+
+    #[test]
+    fn each_byte_restarts_the_silence() {
+        let mut timed = Timed::new(response_reader());
+        assert_eq!(
+            timed.receive(&STALLED, Duration::ZERO),
+            Vec::<Vec<u8>>::new()
+        );
+        let most = SILENCE - Duration::from_millis(10);
+        assert_eq!(timed.receive(&[0xA5], most), Vec::<Vec<u8>>::new());
+        timed.assert_silent_at(Some(most + SILENCE));
+        timed.wait(most + SILENCE - TICK);
+        assert_eq!(timed.dropped(), 0);
+
+        timed.wait(most + SILENCE);
+        assert_eq!(timed.dropped(), 4);
+    }
+
+    #[test]
+    fn bytes_that_arrive_after_the_silence_dont_complete_the_frame_it_ended() {
+        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
+        let mut timed = Timed::new(response_reader());
+        assert_eq!(timed.receive(start, Duration::ZERO), Vec::<Vec<u8>>::new());
+        // the reader isn't asked for a frame while the line is silent, then the rest arrives with
+        // a new frame
+        assert_eq!(
+            timed.receive(&[rest, EXCEPTION_RESPONSE].concat(), SILENCE),
+            [pdu(EXCEPTION_RESPONSE)]
+        );
+    }
+
+    #[test]
+    fn a_frame_is_read_and_the_partial_frame_after_it_is_kept() {
+        let mut timed = Timed::new(response_reader());
+        assert_eq!(
+            timed.receive(
+                &[READ_COILS_RESPONSE, &EXCEPTION_RESPONSE[..2]].concat(),
+                Duration::ZERO
+            ),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(
+            timed.receive(&EXCEPTION_RESPONSE[2..], Duration::ZERO),
+            [pdu(EXCEPTION_RESPONSE)]
+        );
+        assert_eq!(timed.dropped(), 0);
+    }
+
+    #[test]
+    fn the_silence_drops_everything_buffered_even_a_frame_inside_a_partial_one() {
+        let mut timed = Timed::new(response_reader());
+        // the frame arrives before the line goes silent, behind bytes that announce a longer one
+        assert_eq!(
+            timed.receive(
+                &[STALLED.as_slice(), READ_COILS_RESPONSE].concat(),
+                Duration::ZERO
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        timed.wait(SILENCE);
+        assert_eq!(timed.reports(), [started(DiscardReason::Silence)]);
+        assert_eq!(timed.dropped(), STALLED.len() + READ_COILS_RESPONSE.len());
+
+        assert_eq!(
+            timed.receive(READ_COILS_RESPONSE, SILENCE),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        assert_eq!(
+            timed.reports(),
             [started(DiscardReason::Silence), ended(11)]
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
+    #[test]
+    fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
         // t3.5 at 300 baud is longer than the shortest silence
-        let silence = crate::serial::timing::rtu_silence(300);
-        assert_eq!(silence, Duration::from_nanos(128_333_331));
-        let mut polled = Polled::new(FramedReader::rtu_response(300));
-        polled.port.read(&STALLED);
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        tokio::time::advance(SILENCE * 2).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 0);
-        tokio::time::advance(silence - SILENCE * 2 + TIMER_RESOLUTION).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), STALLED.len());
+        let silence = Duration::from_nanos(128_333_331);
+        let mut timed = Timed::new(FramedReader::rtu_response(300));
+        assert_eq!(
+            timed.receive(&STALLED, Duration::ZERO),
+            Vec::<Vec<u8>>::new()
+        );
+        timed.assert_silent_at(Some(silence));
+        timed.wait(silence - TICK);
+        assert_eq!(timed.dropped(), 0);
+        timed.wait(silence);
+        assert_eq!(timed.dropped(), STALLED.len());
+    }
+
+    #[test]
+    fn an_empty_buffer_waits_without_a_deadline() {
+        let mut timed = Timed::new(response_reader());
+        assert_eq!(
+            timed.receive(READ_COILS_RESPONSE, Duration::ZERO),
+            [pdu(READ_COILS_RESPONSE)]
+        );
+        timed.assert_silent_at(None);
+        timed.wait(SILENCE * 100);
+        assert_eq!(timed.dropped(), 0);
+    }
+
+    /// Poll a new `next_frame` over and over, dropping each, the way a session's `select!` cancels
+    /// it, until one waits; returns the payloads of the frames it read
+    fn poll_frames(reader: &mut FramedReader, layer: &mut PhysLayer) -> Vec<Vec<u8>> {
+        let mut frames = Vec::new();
+        loop {
+            let mut task = tokio_test::task::spawn(tokio::task::unconstrained(
+                reader.next_frame(layer, DecodeLevel::nothing()),
+            ));
+            match task.poll() {
+                Poll::Pending => return frames,
+                Poll::Ready(Ok(frame)) => frames.push(frame.payload().to_vec()),
+                Poll::Ready(Err(err)) => panic!("{err:?}"),
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_empty_buffer_waits_without_a_deadline() {
-        let mut polled = Polled::new(response_reader());
-        polled.port.read(READ_COILS_RESPONSE);
-        assert_eq!(polled.frames(), [pdu(READ_COILS_RESPONSE)]);
-        tokio::time::advance(SILENCE * 100).await;
-        assert_eq!(polled.frames(), Vec::<Vec<u8>>::new());
-        assert_eq!(polled.dropped(), 0);
+    async fn bytes_read_once_the_silence_has_ended_drop_the_partial_frame_before_the_timer_fires() {
+        let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
+        let mut reader = response_reader();
+        let (io, mut port) = sfio_tokio_mock_io::mock();
+        let mut layer = PhysLayer::new_mock(io);
+        // off the timer's millisecond grid, so its rounded deadline is still ahead when the rest
+        // is read at the exact end of the silence
+        tokio::time::advance(Duration::from_micros(300)).await;
+        port.read(start);
+        assert_eq!(poll_frames(&mut reader, &mut layer), Vec::<Vec<u8>>::new());
+        tokio::time::advance(SILENCE).await;
+        port.read(&[rest, EXCEPTION_RESPONSE].concat());
+        assert_eq!(
+            poll_frames(&mut reader, &mut layer),
+            [pdu(EXCEPTION_RESPONSE)]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1510,8 +1498,8 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn decoding_does_not_change_what_is_read() {
+    #[test]
+    fn decoding_does_not_change_what_is_read() {
         let decode_level = DecodeLevel::new(
             AppDecodeLevel::DataValues,
             FrameDecodeLevel::Payload,
@@ -1662,7 +1650,6 @@ mod tests {
         use proptest::prelude::*;
 
         use super::*;
-        use crate::common::test_support::run_paused;
 
         /// The largest RTU frame: the address, the largest PDU and the CRC
         const MAX_RTU_FRAME_LENGTH: usize = 256;
@@ -2259,19 +2246,19 @@ mod tests {
         /// Reads the [`formatted`] frames with the line silent after each, and checks the reader
         /// returns every frame but the corrupted one, and what the [`Model`] reads from that one
         /// alone, as the silence drops what is left of it
-        async fn check_silences(
+        fn check_silences(
             direction: Direction,
             records: &[Record],
             corruption: Option<Corruption>,
         ) -> Result<(), TestCaseError> {
             let (frames, corrupted) = formatted(records, corruption);
-            let mut polled = Polled::new(direction.reader());
+            let mut timed = Timed::new(direction.reader());
+            let mut now = Duration::ZERO;
             let mut read = Vec::new();
             let mut expected = Vec::new();
             for (index, (record, frame)) in records.iter().zip(&frames).enumerate() {
-                polled.port.read(frame);
-                read.extend(polled.frames());
-                tokio::time::advance(PAST_SILENCE).await;
+                read.extend(timed.receive(frame, now));
+                now = now.checked_add(SILENCE).unwrap();
                 if corrupted == Some(index) {
                     expected.extend(modelled_payloads(direction, frame));
                 } else {
@@ -2354,8 +2341,7 @@ mod tests {
             .concat();
             let unknown = started(bad_frame(FrameParseError::UnknownFunctionCode(0xA5)));
             for reads in [Reads::Whole, Reads::ByteByByte] {
-                let reports =
-                    run_paused(async { check_stream(Direction::Request, &stream, &reads) });
+                let reports = check_stream(Direction::Request, &stream, &reads);
                 assert_eq!(
                     reports.unwrap(),
                     [unknown, ended(6), unknown, ended(2)],
@@ -2373,7 +2359,7 @@ mod tests {
                 corruption in prop::option::of(corruption()),
                 reads in reads(),
             ) {
-                run_paused(async { check_frames(direction, &records, corruption, &reads) })?;
+                check_frames(direction, &records, corruption, &reads)?;
             }
 
             #[test]
@@ -2381,7 +2367,7 @@ mod tests {
                 (direction, records) in frames(),
                 corruption in prop::option::of(corruption()),
             ) {
-                run_paused(check_silences(direction, &records, corruption))?;
+                check_silences(direction, &records, corruption)?;
             }
 
             #[test]
@@ -2389,7 +2375,7 @@ mod tests {
                 bytes in stream(),
                 reads in reads(),
             ) {
-                run_paused(async { check_chunking(&bytes, &reads) })?;
+                check_chunking(&bytes, &reads)?;
             }
         }
     }

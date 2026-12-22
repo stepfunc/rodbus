@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 
+use crate::common::frame::{Frame, FramedReader};
+use crate::common::time::MonotonicTime;
 use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
+use crate::error::FrameParseError;
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::types::Indexed;
 use crate::UnitId;
@@ -172,6 +175,40 @@ pub(crate) fn mbap(tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
     let mut frame = vec![tx_high, tx_low, 0, 0, len_high, len_low];
     frame.extend_from_slice(&unit_and_pdu);
     frame
+}
+
+/// What `reader` produces once `bytes` arrive at `now`: each whole frame, up to the first error
+///
+/// Bytes past the reader's free space are read in parts, as they wait in a socket or a port's
+/// receive buffer. Without bytes, the reader is only asked for a frame at `now`.
+pub(crate) fn read_frames(
+    reader: &mut FramedReader,
+    mut bytes: &[u8],
+    now: MonotonicTime,
+    level: DecodeLevel,
+) -> Vec<Result<Frame, FrameParseError>> {
+    let mut frames = Vec::new();
+    loop {
+        let count = reader
+            .space()
+            .iter_mut()
+            .zip(bytes)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        assert!(count > 0 || bytes.is_empty(), "no space to read into");
+        reader.received(count, now);
+        bytes = &bytes[count..];
+        while let Some(frame) = reader.next(now, level).transpose() {
+            let failed = frame.is_err();
+            frames.push(frame);
+            if failed {
+                return frames;
+            }
+        }
+        if bytes.is_empty() {
+            return frames;
+        }
+    }
 }
 
 /// How a test stops a server
