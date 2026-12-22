@@ -63,11 +63,19 @@ impl<T: Copy> ExactSizeIterator for WriteMultipleIterator<'_, T> {}
 
 /// The values of a [`WriteMultiple`] with its range checked against the limit of its function,
 /// the only form a request is made from
-#[derive(Debug)]
 pub struct LimitedWrite<T> {
     /// the range of the [`WriteMultiple`], whose count is the number of values
     range: LimitedRange,
     values: Vec<T>,
+}
+
+/// The range alone: the values may be sensitive
+impl<T> core::fmt::Debug for LimitedWrite<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LimitedWrite")
+            .field("range", &self.range())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> LimitedWrite<T> {
