@@ -29,15 +29,15 @@ pub struct Channel {
 
 /// A client's task, which neither connects nor answers requests until it runs
 ///
-/// [`TcpClient::task`](crate::client::TcpClient::task) and `RtuClient::task` return it with its
-/// [`Channel`]. Drive it to completion by awaiting [`ClientTask::run`], typically from within
-/// [`tokio::spawn`]. The task completes when every associated [`Channel`] handle is dropped or
-/// [`Channel::shutdown`] is called.
+/// [`TcpClient::task`](crate::client::TcpClient::task) and `RtuClient::task`, which needs the
+/// `serial` feature, return it with its [`Channel`]. Drive it to completion by awaiting
+/// [`ClientTask::run`], typically from within [`tokio::spawn`]. The task completes when every
+/// associated [`Channel`] handle is dropped or [`Channel::shutdown`] is called.
 ///
 /// The task runs in the client's tracing span: `Modbus-Client-TCP` or `Modbus-Client-TLS` with
-/// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. A task from one of
-/// the `create_*_client_task` functions has no span, so the caller can instrument
-/// [`run`](ClientTask::run) with their own.
+/// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. `task` creates it, as
+/// a child of the span that is current at that call. To log the client under a span of your own,
+/// call `task` inside that span: one that instruments [`run`](ClientTask::run) isn't its parent.
 pub struct ClientTask {
     inner: ClientTaskInner,
     shutdown: ShutdownSignal,

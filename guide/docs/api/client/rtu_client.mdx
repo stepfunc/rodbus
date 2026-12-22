@@ -13,7 +13,8 @@ disabled: it doesn't open the serial port until you call `enable`.
 
 :::note
 In Rust, build an `RtuClient`, whose `task` method returns the `Channel` and the client's task, and spawn the `run()` future of
-that task. Its settings other than the serial port are optional.
+that task. The serial port path and settings are required, and `SerialSettings::default()` serves for most devices; the other
+settings are optional.
 :::
 
 <Tabs

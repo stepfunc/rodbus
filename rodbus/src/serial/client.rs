@@ -29,12 +29,17 @@ use crate::retry::{default_retry_strategy, RetryStrategy};
 /// # async fn start() -> Result<(), Shutdown> {
 /// let (channel, task) = RtuClient::new("/dev/ttyS0", SerialSettings::default()).task();
 /// tokio::spawn(task.run());
-/// // the channel is created disabled
+/// // the channel is created disabled, and this only asks the client to open the port
 /// channel.enable().await?;
 /// // dropping every handle of the channel shuts the client down
 /// # Ok(())
 /// # }
 /// ```
+///
+/// [`Channel::enable`] returns once it is queued for the task, not once the port is open, and a
+/// request made before the port is open can fail with
+/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the port is
+/// open, set a [`listener`](Self::listener) and wait for [`PortState::Open`].
 pub struct RtuClient {
     path: String,
     settings: SerialSettings,
@@ -100,8 +105,9 @@ impl RtuClient {
 
     /// Create the channel that makes requests, and the client's task
     ///
-    /// The channel is created disabled: once the task runs, it opens the port when
-    /// [`Channel::enable`] is called, and requests made before that fail with
+    /// The channel is created disabled, and the task opens the port once it runs and
+    /// [`Channel::enable`] was called. That call doesn't wait for the port: a request made before
+    /// the [`listener`](Self::listener) is told [`PortState::Open`] can fail with
     /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
     /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {

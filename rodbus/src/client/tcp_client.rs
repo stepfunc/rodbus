@@ -17,7 +17,8 @@ use crate::ChannelLoggingMode;
 
 /// A Modbus TCP client, or a TLS one once `tls` selects it
 ///
-/// Set the options, then create the client's [`task`](Self::task) and run it:
+/// The `tls` method needs the `tls` or `tls-aws-lc` feature. Set the options, then create the
+/// client's [`task`](Self::task) and run it:
 ///
 /// ```no_run
 /// # use rodbus::client::*;
@@ -25,12 +26,17 @@ use crate::ChannelLoggingMode;
 /// # async fn start() -> Result<(), Shutdown> {
 /// let (channel, task) = TcpClient::new(HostAddr::dns("device.local".to_string(), 502)).task();
 /// tokio::spawn(task.run());
-/// // the channel is created disabled
+/// // the channel is created disabled, and this only asks the client to connect
 /// channel.enable().await?;
 /// // dropping every handle of the channel shuts the client down
 /// # Ok(())
 /// # }
 /// ```
+///
+/// [`Channel::enable`] returns once it is queued for the task, not once the client is connected,
+/// and a request made before the client is connected can fail with
+/// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the client is
+/// connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
 pub struct TcpClient {
     host: HostAddr,
     pub(crate) config: TcpClientConfig,
@@ -110,8 +116,9 @@ impl TcpClient {
 
     /// Create the channel that makes requests, and the client's task
     ///
-    /// The channel is created disabled: once the task runs, it connects when [`Channel::enable`]
-    /// is called, and requests made before that fail with
+    /// The channel is created disabled, and the task connects once it runs and
+    /// [`Channel::enable`] was called. That call doesn't wait for the connection: a request made
+    /// before the [`listener`](Self::listener) is told [`ClientState::Connected`] can fail with
     /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). The task stops when
     /// every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
