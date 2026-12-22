@@ -40,6 +40,7 @@ pub struct Channel {
 /// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. `task` creates it, as
 /// a child of the span that is current at that call. To log the client under a span of your own,
 /// call `task` inside that span: one that instruments [`run`](ClientTask::run) isn't its parent.
+#[must_use = "a ClientTask does nothing unless you call .run()"]
 pub struct ClientTask {
     inner: ClientTaskInner,
     span: Span,
