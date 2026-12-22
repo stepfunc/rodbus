@@ -154,7 +154,8 @@ impl<S: Completions> Client<S> {
     ///
     /// What was read comes before the deadline, so an answer read in time counts however late the
     /// poll is. It comes before the staged request too: an RTU answer doesn't say which request it
-    /// is for, so a late one is dropped before the next request counts as sent.
+    /// is for, so a whole late one is dropped here, before the next request counts as sent, and what
+    /// was read of a partial one once the request was written.
     fn step(&mut self, now: MonotonicTime) -> Result<Step, Fault> {
         while let Some(frame) = self
             .reader
@@ -246,6 +247,7 @@ impl<S: Completions> Core for Client<S> {
         // the response timeout starts when the request was sent (Serial Line V1.02 2.4.1), and so
         // does the turnaround delay after a broadcast, for which the timeout stands in
         let sent_at = self.line.written(length, now);
+        self.reader.request_sent();
         self.sent = Some(Sent {
             header,
             deadline: sent_at.checked_add(request.timeout()),

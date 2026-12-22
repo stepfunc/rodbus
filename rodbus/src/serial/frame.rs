@@ -53,6 +53,8 @@ pub(crate) enum DiscardReason {
     BadFrame(FrameParseError),
     /// The line went silent before the frame was complete
     Silence,
+    /// A request was sent before the frame was complete, so the frame isn't its response
+    RequestSent,
 }
 
 impl std::fmt::Display for DiscardReason {
@@ -60,6 +62,7 @@ impl std::fmt::Display for DiscardReason {
         match self {
             Self::BadFrame(err) => err.fmt(f),
             Self::Silence => f.write_str("The line went silent before the frame was complete"),
+            Self::RequestSent => f.write_str("A request was sent before the frame was complete"),
         }
     }
 }
@@ -311,15 +314,20 @@ impl RtuParser {
     /// Drop the partial frame in `cursor` if the line has been silent long enough by `now`, without
     /// timing the silence anew
     pub(crate) fn expire(&mut self, cursor: &mut ReadBuffer, now: MonotonicTime) {
-        let buffered = cursor.len();
         if self
-            .silent_at(buffered)
+            .silent_at(cursor.len())
             .is_some_and(|silent_at| silent_at <= now)
         {
-            cursor.consume(buffered);
-            if let Some(count) = NonZeroUsize::new(buffered) {
-                self.discard(count, DiscardReason::Silence);
-            }
+            self.discard_all(cursor, DiscardReason::Silence);
+        }
+    }
+
+    /// Drop everything in `cursor`, for `reason`
+    pub(crate) fn discard_all(&mut self, cursor: &mut ReadBuffer, reason: DiscardReason) {
+        let buffered = cursor.len();
+        cursor.consume(buffered);
+        if let Some(count) = NonZeroUsize::new(buffered) {
+            self.discard(count, reason);
         }
     }
 

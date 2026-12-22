@@ -11,6 +11,8 @@ use crate::common::function::{as_exception, FunctionCode};
 use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::{FrameParseError, RequestError};
+#[cfg(feature = "serial")]
+use crate::serial::frame::DiscardReason;
 use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
 use crate::types::UnitId;
 use crate::{DecodeLevel, ExceptionCode, FrameDecodeLevel};
@@ -250,6 +252,16 @@ impl FrameParser {
                 x.report_start();
             }
             (FrameParser::Tcp(_), _, _) => {}
+        }
+    }
+
+    /// A request was sent, after every whole frame in `buffer` was taken: an RTU parser drops what
+    /// is left
+    fn request_sent(&mut self, buffer: &mut ReadBuffer) {
+        match (self, buffer) {
+            #[cfg(feature = "serial")]
+            (FrameParser::Rtu(x), buffer) => x.discard_all(buffer, DiscardReason::RequestSent),
+            (FrameParser::Tcp(_), _) => {}
         }
     }
 
@@ -569,6 +581,17 @@ impl FramedReader {
         };
         self.parser.received(&frame, &frame_type, level.frame);
         Ok(Some(frame))
+    }
+
+    /// A client sent a request, once [`Self::next`] had returned every whole frame read so far
+    ///
+    /// What is left was received before the request, so it can't be part of its response. An RTU
+    /// frame doesn't say which request it answers, so an RTU reader drops it: the rest of a late
+    /// response would otherwise complete it, or the bytes would take the start of the right one as
+    /// their own. A TCP reader keeps it, since the frame it starts names its request, and the bytes
+    /// after it have to be found.
+    pub(crate) fn request_sent(&mut self) {
+        self.parser.request_sent(&mut self.buffer);
     }
 
     /// When the line's silence will end the partial RTU frame read so far, if there is one

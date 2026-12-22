@@ -6,6 +6,7 @@
 * :star: `TcpServer` and `RtuServer` build Rust servers with optional settings and return a `ServerTask` that runs in the server's tracing span. The `spawn_*_server_task` and `create_*_server_task` functions still work but are hidden from the docs. See [#417](https://github.com/stepfunc/rodbus/issues/417).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
+* :bug: An RTU client no longer takes a late response to a request that timed out for the response to the next request when it arrives just as that one is sent, which could report the wrong values. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :wrench: A TCP or TLS client's transaction ids start at 0 on each connection instead of counting on from the last one. See [#438](https://github.com/stepfunc/rodbus/pull/438).
 
 ### 1.6.0 ###

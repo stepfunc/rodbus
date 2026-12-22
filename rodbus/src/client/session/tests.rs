@@ -264,6 +264,30 @@ fn a_request_is_handed_back_while_another_is_staged_or_sent() {
     assert_eq!(poll(&mut client, at(0)), request);
 }
 
+// catches a reader that drops a partial frame when a request is written, as an RTU one does, which
+// takes the rest of the frame for the header of another
+#[test]
+fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
+    let reads = Reads::new();
+    let mut client = Client::tcp(None);
+    send(&mut client, read(&reads, 1));
+    write(&mut client, at(0), at(0));
+    assert_eq!(poll(&mut client, at(1000)), IDLE);
+    assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+
+    let late = mbap(0, 1, &register_value(0x1111));
+    // the whole header and part of the PDU
+    let (head, tail) = late.split_at_checked(9).unwrap();
+    feed(&mut client, head, at(1000), at(1000));
+    send(&mut client, read(&reads, 1));
+    write(&mut client, at(1000), at(1000));
+
+    let answer = mbap(1, 1, &register_value(0x2222));
+    feed(&mut client, &[tail, &answer].concat(), at(1000), at(1001));
+    assert_eq!(poll(&mut client, at(1001)), IDLE);
+    assert_eq!(reads.take(), [holds(0x2222)]);
+}
+
 // catches a count that isn't of consecutive timeouts, that anything but an answer resets, or that
 // is off by one from the limit
 #[test]
@@ -394,9 +418,10 @@ mod rtu {
         assert!(!answers(to(UnitId::new(1)), broadcast));
     }
 
-    // catches a poll that offers the staged request before it processes what was read, so a late
-    // answer to the last request, read together with this one, passes for its own. The poll comes
-    // once the line has been quiet for t3.5, when the request may be offered at once
+    // catches a core that neither processes what was read before it offers the staged request nor
+    // drops it once the request is written, so a whole late answer to the last request, read
+    // together with this one, passes for its own. The poll comes once the line has been quiet for
+    // t3.5, when the request may be offered at once
     #[test]
     fn a_late_answer_read_as_the_next_request_is_staged_doesnt_answer_it() {
         let reads = Reads::new();
@@ -416,6 +441,68 @@ mod rtu {
         let answer = rtu(1, &register_value(0x2222));
         feed(&mut client, &answer, at(6000), at(6100));
         assert_eq!(poll(&mut client, at(6100)), IDLE);
+        assert_eq!(reads.take(), [holds(0x2222)]);
+    }
+
+    /// A client whose read from unit 1 timed out, and which read `late` just before it wrote the
+    /// next at 5100 ms, to the same unit
+    fn wrote_after_reading(reads: &Reads, late: &[u8]) -> Client<Promises> {
+        let mut client = rtu_client();
+        send(&mut client, read(reads, 1));
+        write(&mut client, at(100), at(100));
+        assert_eq!(poll(&mut client, at(5000)), IDLE);
+        assert_eq!(reads.take(), [Err(RequestError::ResponseTimeout)]);
+
+        feed(&mut client, late, at(5000), at(5090));
+        send(&mut client, read(reads, 1));
+        write(&mut client, at(5100), at(5100));
+        client
+    }
+
+    // catches a reader that keeps the head of a late answer when the next request is written, so
+    // that its tail completes it and it passes for the request's own answer
+    #[test]
+    fn a_late_answer_read_in_part_before_a_request_is_written_doesnt_answer_it() {
+        let reads = Reads::new();
+        let late = rtu(1, &register_value(0x1111));
+        let mut client = wrote_after_reading(&reads, &late[..3]);
+
+        feed(&mut client, &late[3..], at(5100), at(5110));
+        poll(&mut client, at(5110));
+        assert_eq!(reads.take(), []);
+
+        // once the silence dropped the tail
+        let answer = rtu(1, &register_value(0x2222));
+        feed(&mut client, &answer, at(5200), at(5200));
+        assert_eq!(poll(&mut client, at(5200)), IDLE);
+        assert_eq!(reads.take(), [holds(0x2222)]);
+    }
+
+    // catches a reader that keeps bytes that hide a whole late answer, which the parser finds only
+    // once more arrive: here they read as the start of a longer frame from another unit
+    #[test]
+    fn a_late_answer_hidden_behind_other_bytes_doesnt_answer_the_next_request() {
+        let reads = Reads::new();
+        let late = [&[0x55, 0x03, 0x09][..], &rtu(1, &register_value(0x1111))].concat();
+        let mut client = wrote_after_reading(&reads, &late);
+
+        let answer = rtu(1, &register_value(0x2222));
+        feed(&mut client, &answer, at(5100), at(5110));
+        assert_eq!(poll(&mut client, at(5110)), IDLE);
+        assert_eq!(reads.take(), [holds(0x2222)]);
+    }
+
+    // catches a reader that keeps the head of a longer late answer, which takes the request's own
+    // answer as more of its values, so that the request times out
+    #[test]
+    fn an_answer_isnt_taken_as_the_rest_of_a_late_one_read_in_part() {
+        let reads = Reads::new();
+        // the head of a read of 125 registers
+        let mut client = wrote_after_reading(&reads, &[0x01, 0x03, 0xFA, 0x00, 0x01, 0x00, 0x02]);
+
+        let answer = rtu(1, &register_value(0x2222));
+        feed(&mut client, &answer, at(5100), at(5110));
+        assert_eq!(poll(&mut client, at(5110)), IDLE);
         assert_eq!(reads.take(), [holds(0x2222)]);
     }
 
