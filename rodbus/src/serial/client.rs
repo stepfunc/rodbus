@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use tracing::Span;
 
@@ -13,10 +14,12 @@ use crate::decode::DecodeLevel;
 use crate::serial::SerialSettings;
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
-use crate::client::task::{ClientFraming, ClientLoop, SessionEnd, StateChange};
+use crate::client::connection::{Connection, OpenError};
+use crate::client::queue::bounded;
+use crate::client::run_state::StopReason;
+use crate::client::task::{ClientFraming, ClientLoop};
 use crate::client::{Channel, ClientTask, Listener, NullListener, PortState};
-use crate::common::cancellation::ShutdownSignal;
-use crate::error::Shutdown;
+use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
 
 /// A Modbus RTU client on a serial port
@@ -26,18 +29,17 @@ use crate::retry::{default_retry_strategy, RetryStrategy};
 /// ```no_run
 /// # use rodbus::client::*;
 /// # use rodbus::*;
-/// # async fn start() -> Result<(), Shutdown> {
+/// # async fn start() {
 /// let (channel, task) = RtuClient::new("/dev/ttyS0", SerialSettings::default()).task();
 /// tokio::spawn(task.run());
 /// // the channel is created disabled, and this only asks the client to open the port
-/// channel.enable().await?;
+/// channel.enable();
 /// // dropping every handle of the channel shuts the client down
-/// # Ok(())
 /// # }
 /// ```
 ///
-/// [`Channel::enable`] returns once it is queued for the task, not once the port is open, and a
-/// request made before the port is open can fail with
+/// [`Channel::enable`] returns at once, not once the port is open, and a request made before the
+/// port is open can fail with
 /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the port is
 /// open, set a [`listener`](Self::listener) and wait for [`PortState::Open`].
 pub struct RtuClient {
@@ -117,15 +119,13 @@ impl RtuClient {
 
     /// Create the channel and its task, which runs in `span`
     pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
-        let (channel, task, shutdown) = self.build();
-        (channel, ClientTask::serial(task, shutdown, span))
+        let (channel, task) = self.build();
+        (channel, ClientTask::serial(task, span))
     }
 
-    /// Create a channel, the task that serves it, and the signal by which the channel stops the
-    /// task
-    fn build(self) -> (Channel, SerialChannelTask, ShutdownSignal) {
-        let (tx, rx) = crate::channel::bounded(self.max_queued_requests);
-        let (shutdown, signal) = crate::common::cancellation::pair();
+    /// Create a channel and the task that serves it
+    fn build(self) -> (Channel, SerialChannelTask) {
+        let (tx, rx) = bounded(self.max_queued_requests);
         let framing = ClientFraming::Rtu {
             baud_rate: self.settings.baud_rate,
         };
@@ -136,7 +136,7 @@ impl RtuClient {
             client_loop: ClientLoop::new(rx, framing, self.decode),
             listener: self.listener,
         };
-        (Channel { tx, shutdown }, task, signal)
+        (Channel { tx }, task)
     }
 }
 
@@ -160,70 +160,45 @@ pub(crate) struct SerialChannelTask {
 }
 
 impl SerialChannelTask {
-    /// Run until every handle is dropped or shutdown is requested, then fail everything still
-    /// queued and report the terminal state
-    pub(crate) async fn run_until_shutdown(mut self, shutdown: ShutdownSignal) {
-        shutdown.run_until_cancelled(self.run()).await;
-        self.shutdown().await;
+    async fn opened(&mut self) {
+        self.retry.reset();
+        self.listener.update(PortState::Open).get().await;
+        tracing::info!("serial port open");
+    }
+}
+
+impl Connection for SerialChannelTask {
+    fn client(&mut self) -> &mut ClientLoop {
+        &mut self.client_loop
     }
 
-    /// Run until every handle is dropped. Cancellation is applied by the caller.
-    async fn run(&mut self) -> Shutdown {
-        self.listener.update(PortState::Disabled).get().await;
-        loop {
-            // wait for the channel to be enabled
-            if let Err(Shutdown) = self.client_loop.wait_for_enabled().await {
-                return Shutdown;
-            }
-
-            match self.try_open_and_run().await {
-                Ok(()) => {}
-                Err(StateChange::Disable) => {
-                    self.listener.update(PortState::Disabled).get().await;
-                }
-                Err(StateChange::Shutdown) => return Shutdown,
-            }
-        }
+    fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
+        self.listener.update(match reason {
+            StopReason::Disable => PortState::Disabled,
+            StopReason::Shutdown => PortState::Shutdown,
+        })
     }
 
-    /// Fail everything still queued and report the terminal state. Called after `run` completes or
-    /// is cancelled.
-    async fn shutdown(&mut self) {
-        self.client_loop.shutdown().await;
-        self.listener.update(PortState::Shutdown).get().await;
-    }
-
-    /// Open the port and run a session, then wait out any retry delay. `Ok` means open it again;
-    /// `Err` is what stopped the channel meanwhile.
-    async fn try_open_and_run(&mut self) -> Result<(), StateChange> {
+    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
         match crate::serial::open(self.path.as_str(), self.serial_settings) {
+            Ok(port) => {
+                self.opened().await;
+                Ok(PhysLayer::new_serial(port))
+            }
             Err(err) => {
                 let delay = self.retry.after_failed_connect();
                 self.listener.update(PortState::Wait(delay)).get().await;
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
-                self.client_loop.fail_requests_for(delay).await
+                Err(OpenError::Retry(delay))
             }
-            Ok(port) => self.run_port(PhysLayer::new_serial(port)).await,
         }
     }
 
-    /// Run a session on a port that just opened, and wait before reopening it if the session
-    /// failed
-    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), StateChange> {
-        self.retry.reset();
-        self.listener.update(PortState::Open).get().await;
-        tracing::info!("serial port open");
-
-        match self.client_loop.run(&mut phys).await {
-            SessionEnd::Stopped(change) => Err(change),
-            SessionEnd::Failed(_) => {
-                drop(phys);
-                let delay = self.retry.after_disconnect();
-                self.listener.update(PortState::Wait(delay)).get().await;
-                tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
-                self.client_loop.fail_requests_for(delay).await
-            }
-        }
+    async fn failed(&mut self) -> Duration {
+        let delay = self.retry.after_disconnect();
+        self.listener.update(PortState::Wait(delay)).get().await;
+        tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
+        delay
     }
 }
 
@@ -232,7 +207,6 @@ pub(crate) mod test_util {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     use crate::common::test_support::decode_every_layer;
-    use crate::maybe_async::MaybeAsync;
     use crate::serial::test_util::{RecordingRetry, RetryCall, OTHER_SETTINGS};
 
     use super::*;
@@ -277,10 +251,10 @@ pub(crate) mod test_util {
         mut recorded: Recorded,
         queued: usize,
     ) {
-        let (channel, mut task, _signal) = client.build();
+        let (_channel, mut task) = client.build();
         assert_eq!(task.path, PATH);
         assert_eq!(task.serial_settings, OTHER_SETTINGS);
-        assert_eq!(channel.tx.max_capacity(), queued);
+        assert_eq!(task.client_loop.max_queued_requests(), queued);
         assert_eq!(task.client_loop.decode, decode_every_layer());
         task.retry.reset();
         assert_eq!(recorded.retry.try_recv(), Ok(RetryCall::Reset));
@@ -291,16 +265,14 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::Instant;
 
+    use crate::client::connection::run_connection;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
-    use crate::maybe_async::MaybeAsync;
     use crate::{AddressRange, Indexed, RequestError, UnitId};
 
     use super::*;
@@ -339,7 +311,7 @@ mod tests {
         };
 
         assert_eq!(port.states.recv().await, Some(PortState::Disabled));
-        port.channel.enable().await.unwrap();
+        port.channel.enable();
         assert_eq!(port.states.recv().await, Some(PortState::Wait(DELAY)));
         assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
         port
@@ -349,9 +321,9 @@ mod tests {
     // advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
-        let (channel, task, _signal) = RtuClient::new("unused", SerialSettings::default()).build();
+        let (_channel, task) = RtuClient::new("unused", SerialSettings::default()).build();
 
-        assert_eq!(channel.tx.max_capacity(), 16);
+        assert_eq!(task.client_loop.max_queued_requests(), 16);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_default_retry(task.retry);
     }
@@ -422,7 +394,7 @@ mod tests {
             let mut port = enabled_unopenable_port().await;
             let waiting_since = Instant::now();
 
-            port.channel.disable().await.unwrap();
+            port.channel.disable();
 
             assert_eq!(port.states.recv().await, Some(PortState::Disabled));
             assert_eq!(waiting_since.elapsed(), Duration::ZERO);
@@ -468,7 +440,7 @@ mod tests {
                 mut retry,
                 task,
             } = enabled_unopenable_port().await;
-            channel.disable().await.unwrap();
+            channel.disable();
             assert_eq!(states.recv().await, Some(PortState::Disabled));
             let disabled_at = Instant::now();
 
@@ -497,11 +469,13 @@ mod tests {
                 baud_rate: BAUD_RATE,
                 ..SerialSettings::default()
             };
-            let (channel, mut task, _signal) = RtuClient::new("unused", settings).build();
+            let (channel, mut task) = RtuClient::new("unused", settings).build();
+            channel.enable();
+            task.client_loop.wait_for_enabled().await.unwrap();
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
-                let port = PhysLayer::new_duplex(port);
-                task.run_port(port).await
+                let mut port = PhysLayer::new_duplex(port);
+                task.client_loop.run(&mut port).await
             });
             let opened = Instant::now();
 
@@ -528,40 +502,7 @@ mod tests {
         .await;
     }
 
-    struct BlockingDisabledListener {
-        states: UnboundedSender<PortState>,
-    }
-
-    impl Listener<PortState> for BlockingDisabledListener {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
-            self.states.send(state).unwrap();
-            match state {
-                PortState::Disabled => MaybeAsync::asynchronous(std::future::pending()),
-                _ => MaybeAsync::ready(()),
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_interrupts_a_pending_listener_notification() {
-        watchdog(async {
-            let (states, mut state_rx) = tokio::sync::mpsc::unbounded_channel();
-            let (channel, task) = RtuClient::new("unused", SerialSettings::default())
-                .listener(Box::new(BlockingDisabledListener { states }))
-                .task();
-            let task = tokio::spawn(task.run());
-
-            assert_eq!(state_rx.recv().await, Some(PortState::Disabled));
-            channel.shutdown();
-
-            task.await.unwrap();
-            assert_eq!(state_rx.recv().await, Some(PortState::Shutdown));
-        })
-        .await;
-    }
-
-    /// Holds the task in its first `Disabled` notification, and in its `Shutdown` notification
-    /// until released
+    /// Holds the task in its `Shutdown` notification until released
     struct HoldingListener {
         states: UnboundedSender<PortState>,
         release: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -570,16 +511,10 @@ mod tests {
     impl Listener<PortState> for HoldingListener {
         fn update(&mut self, state: PortState) -> MaybeAsync<()> {
             self.states.send(state).ok();
-            match state {
-                PortState::Disabled => MaybeAsync::asynchronous(std::future::pending()),
-                PortState::Shutdown => {
-                    let release = self.release.take();
-                    MaybeAsync::asynchronous(async move {
-                        if let Some(release) = release {
-                            release.await.ok();
-                        }
-                    })
-                }
+            match (state, self.release.take()) {
+                (PortState::Shutdown, Some(release)) => MaybeAsync::asynchronous(async move {
+                    release.await.ok();
+                }),
                 _ => MaybeAsync::ready(()),
             }
         }
@@ -596,10 +531,8 @@ mod tests {
                     release: Some(release_rx),
                 }))
                 .task();
-            let task = tokio::spawn(task.run());
-            // the task is held in its first notification, so requests stay queued
-            assert_eq!(states.recv().await, Some(PortState::Disabled));
 
+            // the task isn't running yet, so requests stay queued
             let mut queued: Vec<_> = (0..4)
                 .map(|_| {
                     tokio_test::task::spawn(channel.read_coils(
@@ -615,6 +548,7 @@ mod tests {
 
             let shutdown_at = Instant::now();
             channel.shutdown();
+            let task = tokio::spawn(task.run());
 
             assert_eq!(states.recv().await, Some(PortState::Shutdown));
             // requests fail before the terminal notification is allowed to complete
@@ -629,9 +563,6 @@ mod tests {
             assert_eq!(shutdown_at.elapsed(), Duration::ZERO);
             // the listener went with the task, so `Shutdown` was the last state
             assert_eq!(states.recv().await, None);
-
-            // the handle outlives the task it ended
-            assert_eq!(channel.enable().await, Err(Shutdown));
         })
         .await;
     }
@@ -649,120 +580,112 @@ mod tests {
         }
     }
 
-    /// A task whose port is one end of an in-memory pipe, run with
-    /// [`SerialChannelTask::run_port`] as it is once a serial port opens
+    /// A task whose port first opens as one end of an in-memory pipe, and then by its path, which
+    /// fails
     struct PipePort {
         task: SerialChannelTask,
-        port: PhysLayer,
-        states: UnboundedReceiver<(PortState, PeerView)>,
-        retry: UnboundedReceiver<RetryCall>,
+        pipe: Option<PhysLayer>,
     }
 
-    impl PipePort {
-        /// A port whose peer, watched by the listener, first closes its end if `peer_closes`,
-        /// and the only handle of its channel
-        async fn new(peer_closes: bool) -> (Self, Channel) {
+    impl Connection for PipePort {
+        fn client(&mut self) -> &mut ClientLoop {
+            self.task.client()
+        }
+
+        fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
+            self.task.stopped(reason)
+        }
+
+        async fn open(&mut self) -> Result<PhysLayer, OpenError> {
+            match self.pipe.take() {
+                Some(port) => {
+                    self.task.opened().await;
+                    Ok(port)
+                }
+                None => self.task.open().await,
+            }
+        }
+
+        async fn failed(&mut self) -> Duration {
+            self.task.failed().await
+        }
+    }
+
+    /// A running channel whose [`PipePort`] opened, and the only handle of it
+    struct OpenPort {
+        channel: Channel,
+        states: UnboundedReceiver<(PortState, PeerView)>,
+        retry: UnboundedReceiver<RetryCall>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl OpenPort {
+        /// Open a port whose peer, watched by the listener, first closes its end if `peer_closes`
+        async fn new(peer_closes: bool) -> Self {
             let (port, mut peer) = tokio::io::duplex(64);
             if peer_closes {
                 tokio::io::AsyncWriteExt::shutdown(&mut peer).await.unwrap();
             }
             let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
             let (strategy, retry) = RecordingRetry::boxed();
-            let (channel, task, _signal) = RtuClient::new("unused", SerialSettings::default())
+            let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
                 .retry(strategy)
                 .listener(Box::new(PortWatcher {
                     states: states_tx,
                     peer,
                 }))
                 .build();
-            let port = Self {
+            channel.enable();
+            let mut pipe = PipePort {
                 task,
-                port: PhysLayer::new_duplex(port),
-                states,
-                retry,
+                pipe: Some(PhysLayer::new_duplex(port)),
             };
-            (port, channel)
-        }
-
-        /// Run the port until `run_port` returns, and return the result with how long it took
-        async fn run(self) -> (Result<(), StateChange>, Duration, Recorded) {
-            let Self {
-                mut task,
-                port,
+            let task = tokio::spawn(async move { run_connection(&mut pipe).await });
+            let mut port = Self {
+                channel,
                 states,
                 retry,
-            } = self;
-            let started = Instant::now();
-            let result = task.run_port(port).await;
-            let elapsed = started.elapsed();
-            (
-                result,
-                elapsed,
-                Recorded {
-                    states: drain(states),
-                    retry: drain(retry),
-                },
-            )
+                task,
+            };
+            for state in [PortState::Disabled, PortState::Open] {
+                assert_eq!(port.states.recv().await, Some((state, PeerView::Open)));
+            }
+            assert_eq!(port.retry.recv().await, Some(RetryCall::Reset));
+            port
         }
     }
 
-    /// Everything the task reported to its listener and retry strategy
-    #[derive(Debug, PartialEq)]
-    struct Recorded {
-        states: Vec<(PortState, PeerView)>,
-        retry: Vec<RetryCall>,
-    }
-
-    fn drain<T>(mut rx: UnboundedReceiver<T>) -> Vec<T> {
-        let mut items = Vec::new();
-        while let Ok(item) = rx.try_recv() {
-            items.push(item);
-        }
-        items
-    }
-
+    // catches a port still open when the listener hears it failed, or while the task waits, and a
+    // wait of another length
     #[tokio::test(start_paused = true)]
     async fn when_the_peer_closes_the_port_is_dropped_before_waiting_after_disconnect() {
         watchdog(async {
-            let (port, _channel) = PipePort::new(true).await;
-
             // the end of file is an I/O error, which ends an RTU session; bad frames don't
-            let (result, elapsed, recorded) = port.run().await;
+            let mut port = OpenPort::new(true).await;
+            let waiting = Some((PortState::Wait(DELAY), PeerView::Closed));
+            assert_eq!(port.states.recv().await, waiting);
+            assert_eq!(port.retry.recv().await, Some(RetryCall::AfterDisconnect));
 
-            assert_eq!(result, Ok(()));
-            assert_eq!(elapsed, DELAY);
-            assert_eq!(
-                recorded,
-                Recorded {
-                    states: vec![
-                        (PortState::Open, PeerView::Open),
-                        (PortState::Wait(DELAY), PeerView::Closed),
-                    ],
-                    retry: vec![RetryCall::Reset, RetryCall::AfterDisconnect],
-                }
-            );
+            // the port can't be opened again
+            let waiting_since = Instant::now();
+            assert_eq!(port.states.recv().await, waiting);
+            assert_eq!(waiting_since.elapsed(), DELAY);
+            assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
         })
         .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn disabling_an_open_port_returns_at_once_without_waiting_to_reopen_it() {
+    async fn disabling_an_open_port_closes_it_at_once_without_waiting_to_reopen_it() {
         watchdog(async {
-            let (port, channel) = PipePort::new(false).await;
-            channel.enable().await.unwrap();
-            channel.disable().await.unwrap();
+            let mut port = OpenPort::new(false).await;
+            let disabled_at = Instant::now();
+            port.channel.disable();
 
-            let (result, elapsed, recorded) = port.run().await;
-
-            assert_eq!(result, Err(StateChange::Disable));
-            assert_eq!(elapsed, Duration::ZERO);
-            assert_eq!(
-                recorded,
-                Recorded {
-                    states: vec![(PortState::Open, PeerView::Open)],
-                    retry: vec![RetryCall::Reset],
-                }
-            );
+            let disabled = (PortState::Disabled, PeerView::Closed);
+            assert_eq!(port.states.recv().await, Some(disabled));
+            assert_eq!(disabled_at.elapsed(), Duration::ZERO);
+            assert_eq!(port.retry.try_recv(), Err(TryRecvError::Empty));
         })
         .await;
     }
@@ -770,20 +693,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dropping_every_handle_while_the_port_is_open_shuts_down_at_once() {
         watchdog(async {
-            let (port, channel) = PipePort::new(false).await;
+            let OpenPort {
+                channel,
+                mut states,
+                mut retry,
+                task,
+            } = OpenPort::new(false).await;
+            let dropped_at = Instant::now();
             drop(channel);
 
-            let (result, elapsed, recorded) = port.run().await;
-
-            assert_eq!(result, Err(StateChange::Shutdown));
-            assert_eq!(elapsed, Duration::ZERO);
-            assert_eq!(
-                recorded,
-                Recorded {
-                    states: vec![(PortState::Open, PeerView::Open)],
-                    retry: vec![RetryCall::Reset],
-                }
-            );
+            let shutdown = (PortState::Shutdown, PeerView::Closed);
+            assert_eq!(states.recv().await, Some(shutdown));
+            task.await.unwrap();
+            assert_eq!(dropped_at.elapsed(), Duration::ZERO);
+            // the listener and the strategy went with the task, so nothing followed
+            assert_eq!(states.recv().await, None);
+            assert_eq!(retry.recv().await, None);
         })
         .await;
     }

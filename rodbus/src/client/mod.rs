@@ -6,10 +6,13 @@
 
 /// persistent communication channel such as a TCP connection
 pub(crate) mod channel;
+pub(crate) mod connection;
 mod host_addr;
 pub(crate) mod listener;
 pub(crate) mod message;
+pub(crate) mod queue;
 pub(crate) mod requests;
+pub(crate) mod run_state;
 pub(crate) mod session;
 mod spawn;
 pub(crate) mod task;

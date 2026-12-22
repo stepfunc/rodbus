@@ -9,7 +9,6 @@ use std::num::NonZeroUsize;
 use tracing::Span;
 
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
-use crate::common::cancellation::ShutdownSignal;
 use crate::decode::DecodeLevel;
 use crate::retry::RetryStrategy;
 use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
@@ -23,18 +22,17 @@ use crate::ChannelLoggingMode;
 /// ```no_run
 /// # use rodbus::client::*;
 /// # use rodbus::*;
-/// # async fn start() -> Result<(), Shutdown> {
+/// # async fn start() {
 /// let (channel, task) = TcpClient::new(HostAddr::dns("device.local".to_string(), 502)).task();
 /// tokio::spawn(task.run());
 /// // the channel is created disabled, and this only asks the client to connect
-/// channel.enable().await?;
+/// channel.enable();
 /// // dropping every handle of the channel shuts the client down
-/// # Ok(())
 /// # }
 /// ```
 ///
-/// [`Channel::enable`] returns once it is queued for the task, not once the client is connected,
-/// and a request made before the client is connected can fail with
+/// [`Channel::enable`] returns at once, not once the client is connected, and a request made before
+/// the client is connected can fail with
 /// [`RequestError::NoConnection`](crate::RequestError::NoConnection). To know when the client is
 /// connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
 pub struct TcpClient {
@@ -128,13 +126,12 @@ impl TcpClient {
 
     /// Create the channel and its task, which runs in `span`
     pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
-        let (channel, task, shutdown) = self.build();
-        (channel, ClientTask::tcp(task, shutdown, span))
+        let (channel, task) = self.build();
+        (channel, ClientTask::tcp(task, span))
     }
 
-    /// Create a channel, the task that serves it, and the signal by which the channel stops the
-    /// task
-    pub(crate) fn build(self) -> (Channel, TcpChannelTask, ShutdownSignal) {
+    /// Create a channel and the task that serves it
+    pub(crate) fn build(self) -> (Channel, TcpChannelTask) {
         self.config.build(self.host)
     }
 }

@@ -70,7 +70,7 @@
 //!    let (channel, task) = TcpClient::new(HostAddr::ip("127.0.0.1".parse()?, 502)).task();
 //!    tokio::spawn(task.run());
 //!
-//!    channel.enable().await?;
+//!    channel.enable();
 //!
 //!    let param = RequestParam::new(
 //!        UnitId::new(0x02),
@@ -163,7 +163,6 @@ pub mod constants;
 pub mod server;
 
 // modules that are re-exported
-pub(crate) mod channel;
 pub(crate) mod decode;
 pub(crate) mod error;
 pub(crate) mod exception;

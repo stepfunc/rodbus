@@ -5,15 +5,19 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
-use crate::common::cancellation::ShutdownSignal;
 use crate::common::phys::{PhysLayer, Socket};
 
-use crate::client::task::{ClientFraming, ClientLoop, SessionEnd, StateChange};
-use crate::error::Shutdown;
+use crate::client::connection::{Connection, OpenError};
+use crate::client::queue::bounded;
+use crate::client::run_state::StopReason;
+use crate::client::task::{ClientFraming, ClientLoop};
+use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
 use crate::{ChannelLoggingMode, ClientOptions};
 
 use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
 use tokio::net::TcpStream;
 
 fn log_channel_event(mode: ChannelLoggingMode, args: std::fmt::Arguments<'_>) {
@@ -42,11 +46,9 @@ impl TcpClientConfig {
         }
     }
 
-    /// Create a channel, the task that serves it by connecting to `host`, and the signal by which
-    /// the channel stops the task
-    pub(crate) fn build<C: Connect>(self, host: C) -> (Channel, TcpChannelTask<C>, ShutdownSignal) {
-        let (tx, rx) = crate::channel::bounded(self.options.max_queued_requests);
-        let (shutdown, signal) = crate::common::cancellation::pair();
+    /// Create a channel, and the task that serves it by connecting to `host`
+    pub(crate) fn build<C: Connect>(self, host: C) -> (Channel, TcpChannelTask<C>) {
+        let (tx, rx) = bounded(self.options.max_queued_requests);
         let framing = ClientFraming::Tcp {
             max_timeouts: self.options.max_timeouts,
         };
@@ -58,7 +60,7 @@ impl TcpClientConfig {
             listener: self.listener,
             channel_logging: self.options.channel_logging,
         };
-        (Channel { tx, shutdown }, task, signal)
+        (Channel { tx }, task)
     }
 }
 
@@ -125,49 +127,11 @@ pub(crate) struct TcpChannelTask<C = HostAddr> {
 }
 
 impl<C: Connect> TcpChannelTask<C> {
-    /// Run until every handle is dropped or shutdown is requested, then fail everything still
-    /// queued and report the terminal state
-    pub(crate) async fn run_until_shutdown(mut self, shutdown: ShutdownSignal) {
-        shutdown.run_until_cancelled(self.run()).await;
-        self.shutdown().await;
-    }
-
-    /// Run until every handle is dropped. Cancellation is applied by the caller.
-    async fn run(&mut self) -> Shutdown {
-        self.listener.update(ClientState::Disabled).get().await;
-        loop {
-            if let Err(Shutdown) = self.client_loop.wait_for_enabled().await {
-                return Shutdown;
-            }
-
-            match self.try_connect_and_run().await {
-                Ok(()) => {}
-                Err(StateChange::Disable) => {
-                    self.listener.update(ClientState::Disabled).get().await;
-                }
-                Err(StateChange::Shutdown) => return Shutdown,
-            }
-        }
-    }
-
-    /// Fail everything still queued and report the terminal state. Called after `run` completes or
-    /// is cancelled.
-    async fn shutdown(&mut self) {
-        self.client_loop.shutdown().await;
-        self.listener.update(ClientState::Shutdown).get().await;
-    }
-
-    /// Establish a connection, meanwhile failing requests with `NoConnection`. A setting that
-    /// disables the channel, or every handle being dropped, abandons the attempt.
-    async fn connect(&mut self) -> Result<std::io::Result<PhysLayer>, StateChange> {
-        tokio::select! {
-            res = Self::establish(&self.host, &self.connection_handler) => {
-                Ok(res)
-            }
-            res = self.client_loop.fail_requests() => {
-                Err(res)
-            }
-        }
+    /// Establish a connection, meanwhile failing requests with `NoConnection`. A disable or a
+    /// shutdown abandons the attempt.
+    async fn connect(&mut self) -> Result<std::io::Result<PhysLayer>, StopReason> {
+        let attempt = pin!(Self::establish(&self.host, &self.connection_handler));
+        self.client_loop.offline_until(attempt).await
     }
 
     /// Connect to `host` and run the connection handler, e.g. a TLS handshake
@@ -184,40 +148,15 @@ impl<C: Connect> TcpChannelTask<C> {
         connection_handler.handle(stream, host).await
     }
 
-    /// Connect and run a session, then wait out any retry delay. `Ok` means connect again;
-    /// `Err` is what stopped the channel meanwhile.
-    async fn try_connect_and_run(&mut self) -> Result<(), StateChange> {
-        self.listener.update(ClientState::Connecting).get().await;
-        match self.connect().await? {
-            Err(err) => self.handle_failed_connection(err).await,
-            Ok(phys) => self.run_connection(phys).await,
-        }
-    }
-    async fn run_connection(&mut self, mut phys: PhysLayer) -> Result<(), StateChange> {
+    async fn connected(&mut self) {
         self.listener.update(ClientState::Connected).get().await;
         // reset the retry strategy now that we have a successful connection
         // we do this here so that the reset happens after a TLS handshake
         self.connect_retry.reset();
-
-        match self.client_loop.run(&mut phys).await {
-            SessionEnd::Stopped(change) => Err(change),
-            SessionEnd::Failed(_) => {
-                drop(phys);
-                let delay = self.connect_retry.after_disconnect();
-                log_channel_event(
-                    self.channel_logging,
-                    format_args!("waiting {delay:?} to reconnect"),
-                );
-                self.listener
-                    .update(ClientState::WaitAfterDisconnect(delay))
-                    .get()
-                    .await;
-                self.client_loop.fail_requests_for(delay).await
-            }
-        }
     }
 
-    async fn handle_failed_connection(&mut self, err: std::io::Error) -> Result<(), StateChange> {
+    /// Report the failed attempt, and return the delay before the next
+    async fn connect_failed(&mut self, err: std::io::Error) -> Duration {
         let delay = self.connect_retry.after_failed_connect();
 
         log_channel_event(
@@ -232,20 +171,57 @@ impl<C: Connect> TcpChannelTask<C> {
             .update(ClientState::WaitAfterFailedConnect(delay))
             .get()
             .await;
-        self.client_loop.fail_requests_for(delay).await
+        delay
+    }
+}
+
+impl<C: Connect> Connection for TcpChannelTask<C> {
+    fn client(&mut self) -> &mut ClientLoop {
+        &mut self.client_loop
+    }
+
+    fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
+        self.listener.update(match reason {
+            StopReason::Disable => ClientState::Disabled,
+            StopReason::Shutdown => ClientState::Shutdown,
+        })
+    }
+
+    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
+        self.listener.update(ClientState::Connecting).get().await;
+        match self.connect().await.map_err(OpenError::Stop)? {
+            Ok(phys) => {
+                self.connected().await;
+                Ok(phys)
+            }
+            Err(err) => Err(OpenError::Retry(self.connect_failed(err).await)),
+        }
+    }
+
+    async fn failed(&mut self) -> Duration {
+        let delay = self.connect_retry.after_disconnect();
+        log_channel_event(
+            self.channel_logging,
+            format_args!("waiting {delay:?} to reconnect"),
+        );
+        self.listener
+            .update(ClientState::WaitAfterDisconnect(delay))
+            .get()
+            .await;
+        delay
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_util {
     use super::*;
-    use crate::client::{ClientTask, TcpClient};
+    use crate::client::connection::run_connection;
+    use crate::client::TcpClient;
     use crate::common::test_support::decode_every_layer;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::{Fault, PIPE};
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
 
@@ -326,10 +302,13 @@ pub(crate) mod test_util {
         options: ClientOptions,
         mode: &str,
     ) {
-        let (channel, mut task, _signal) = client.build();
+        let (_channel, mut task) = client.build();
         assert_eq!(task.host, host());
         assert_eq!(task.connection_handler.mode(), mode);
-        assert_eq!(channel.tx.max_capacity(), options.max_queued_requests);
+        assert_eq!(
+            task.client_loop.max_queued_requests(),
+            options.max_queued_requests
+        );
         assert_eq!(max_timeouts(&task.client_loop), options.max_timeouts);
         assert_eq!(task.client_loop.decode, options.decode_level);
         assert_eq!(task.channel_logging, options.channel_logging);
@@ -400,29 +379,30 @@ pub(crate) mod test_util {
         }
     }
 
-    /// The channel that `client` configures, served by a task that connects through `connector`
-    /// in place of the client's host, assembled by [`TcpClientConfig::build`] and run by
-    /// `ClientTask::run`
+    /// The channel that `client` configures, and the run of the task that serves it, which connects
+    /// through `connector` in place of the client's host
     pub(crate) fn memory_channel(
         connector: MemoryConnector,
         client: TcpClient,
-    ) -> (Channel, ClientTask) {
-        let (channel, task, signal) = client.config.build(connector);
-        (channel, ClientTask::memory(task, signal))
+    ) -> (Channel, impl Future<Output = ()> + Send) {
+        let (channel, mut task) = client.config.build(connector);
+        (channel, async move { run_connection(&mut task).await })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::channel::wrap;
+    use crate::client::message::{Promise, RequestDetails};
+    use crate::client::test_support::{read_coils, stop, Completions};
     use crate::client::{RequestParam, TcpClient};
     use crate::common::test_support::assert_default_retry;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{AddressRange, DecodeLevel, RequestError, RetryStrategy, UnitId};
+    use crate::{DecodeLevel, RequestError, RetryStrategy, UnitId};
     use proptest::prelude::*;
     use std::num::NonZeroUsize;
-    use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
     use super::test_util::{
@@ -445,23 +425,23 @@ mod tests {
         }
     }
 
-    struct BlockingShutdownListener {
+    /// Holds the task in the update to `state` until released
+    struct HoldingListener {
+        state: ClientState,
         tx: tokio::sync::mpsc::UnboundedSender<ClientState>,
         release: Option<tokio::sync::oneshot::Receiver<()>>,
     }
 
-    impl Listener<ClientState> for BlockingShutdownListener {
+    impl Listener<ClientState> for HoldingListener {
         fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
             self.tx.send(value).ok();
-            match value {
-                ClientState::Shutdown => {
-                    let release = self.release.take().unwrap();
-                    MaybeAsync::asynchronous(async move {
-                        release.await.ok();
-                    })
-                }
-                _ => MaybeAsync::ready(()),
+            if value != self.state {
+                return MaybeAsync::ready(());
             }
+            let release = self.release.take().unwrap();
+            MaybeAsync::asynchronous(async move {
+                release.await.ok();
+            })
         }
     }
 
@@ -645,7 +625,7 @@ mod tests {
                 .max_response_timeouts(NonZeroUsize::MIN)
                 .listener(Box::new(recorder));
             let (channel, task) = test_util::memory_channel(connector, client);
-            tokio::spawn(task.run());
+            tokio::spawn(task);
             Self {
                 channel,
                 events,
@@ -741,29 +721,21 @@ mod tests {
                     peer.flush().await.unwrap();
                 }
                 Ending::MaxTimeouts => {
-                    let requester = self.channel.clone();
-                    let coils = tokio::spawn(async move {
-                        requester
-                            .read_coils(
-                                RequestParam::new(UnitId::new(1), TIMEOUT),
-                                AddressRange::try_from(7, 2).unwrap(),
-                            )
-                            .await
-                    });
+                    let coils = read_coils(&self.channel, TIMEOUT);
                     let mut request = [0u8; 12];
                     peer.read_exact(&mut request).await.unwrap();
                     let sent = tokio::time::Instant::now();
                     assert_eq!(coils.await.unwrap(), Err(RequestError::ResponseTimeout));
                     assert_eq!(sent.elapsed(), TIMEOUT);
                 }
-                Ending::DisabledAndReenabled => self.channel.disable().await.unwrap(),
+                Ending::DisabledAndReenabled => self.channel.disable(),
             }
             // a peer that stayed open closes only after the channel has ended the session
             let waiting_since = self
                 .expect_closing(tokio::time::Instant::now(), expected.closing)
                 .await;
             if ending == Ending::DisabledAndReenabled {
-                self.channel.enable().await.unwrap();
+                self.channel.enable();
             }
             waiting_since
         }
@@ -778,7 +750,7 @@ mod tests {
             transport,
             outcomes.iter().map(|outcome| outcome.fault()).collect(),
         );
-        client.channel.enable().await.unwrap();
+        client.channel.enable();
         client.expect(&[Event::State(ClientState::Disabled)]).await;
 
         let mut waiting_since = tokio::time::Instant::now();
@@ -823,9 +795,9 @@ mod tests {
     // strategy already advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
-        let (channel, task, _signal) = in_memory().build();
+        let (_channel, task) = in_memory().build();
 
-        assert_eq!(channel.tx.max_capacity(), 16);
+        assert_eq!(task.client_loop.max_queued_requests(), 16);
         assert_eq!(max_timeouts(&task.client_loop), None);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
@@ -939,6 +911,26 @@ mod tests {
         .await;
     }
 
+    // catches a task that reports `Disabled`, or dials, before it looks for a shutdown
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_shut_down_before_its_task_runs_reports_shutdown_alone() {
+        crate::common::test_support::watchdog(async {
+            let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
+            let (recorder, mut events) = Recorder::new();
+            let client = in_memory().listener(Box::new(recorder));
+            let (channel, task) = test_util::memory_channel(connector, client);
+            channel.enable();
+            channel.shutdown();
+            task.await;
+
+            let shutdown = Event::State(ClientState::Shutdown);
+            assert_eq!(events.recv().await, Some(shutdown));
+            assert_eq!(events.recv().await, None);
+            assert!(peers.recv().await.is_none());
+        })
+        .await;
+    }
+
     /// Shut a connected channel down with `shutdown` while a request is waiting for its response
     async fn shutdown_abandons_the_request_in_flight_with(shutdown: impl FnOnce(&Channel)) {
         let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
@@ -947,28 +939,14 @@ mod tests {
             connector,
             in_memory().listener(Box::new(StateRecorder { tx })),
         );
-        let task = tokio::spawn(task.run());
-        channel.enable().await.unwrap();
+        let task = tokio::spawn(task);
+        channel.enable();
 
         // the peer reads the request, but never answers it
         let mut peer = peers.recv().await.unwrap();
         // a request sent while the channel is still connecting would fail at once
-        for state in [
-            ClientState::Disabled,
-            ClientState::Connecting,
-            ClientState::Connected,
-        ] {
-            assert_eq!(states.recv().await, Some(state));
-        }
-        let requester = channel.clone();
-        let coils = tokio::spawn(async move {
-            requester
-                .read_coils(
-                    RequestParam::new(UnitId::new(1), NEVER),
-                    AddressRange::try_from(7, 2).unwrap(),
-                )
-                .await
-        });
+        connected(&mut states).await;
+        let coils = read_coils(&channel, NEVER);
         let mut request = [0u8; 12];
         peer.read_exact(&mut request)
             .await
@@ -1021,8 +999,8 @@ mod tests {
                     .retry(Box::new(NeverRetry))
                     .listener(Box::new(StateRecorder { tx })),
             );
-            let task = tokio::spawn(task.run());
-            channel.enable().await.unwrap();
+            let task = tokio::spawn(task);
+            channel.enable();
 
             // wait until the task is actually sleeping on the retry delay
             for state in [
@@ -1059,7 +1037,147 @@ mod tests {
             connector,
             in_memory().listener(Box::new(StateRecorder { tx })),
         );
-        (channel, tokio::spawn(task.run()), states, peers)
+        (channel, tokio::spawn(task), states, peers)
+    }
+
+    /// The next states a channel reports are those of one that connects at the first attempt
+    async fn connected(states: &mut tokio::sync::mpsc::UnboundedReceiver<ClientState>) {
+        for state in [
+            ClientState::Disabled,
+            ClientState::Connecting,
+            ClientState::Connected,
+        ] {
+            assert_eq!(states.recv().await, Some(state));
+        }
+    }
+
+    // catches a disable that lets the requests queued before it go first, one that leaves them in
+    // the queue, and one that fails them as a shutdown does
+    #[tokio::test(start_paused = true)]
+    async fn disabling_a_connected_channel_fails_the_requests_in_flight_and_queued() {
+        crate::common::test_support::watchdog(async {
+            let (channel, _task, _states, mut peers) = spawn_memory_channel();
+            channel.enable();
+            let mut peer = peers.recv().await.unwrap();
+            let in_flight = read_coils(&channel, NEVER);
+            peer.read_exact(&mut [0u8; 12]).await.unwrap();
+            let queued = read_coils(&channel, NEVER);
+            tokio::task::yield_now().await;
+
+            let disabled_at = tokio::time::Instant::now();
+            channel.disable();
+            assert_eq!(in_flight.await.unwrap(), Err(RequestError::NoConnection));
+            assert_eq!(queued.await.unwrap(), Err(RequestError::NoConnection));
+            assert_eq!(disabled_at.elapsed(), Duration::ZERO);
+            // the connection closed without the queued request
+            assert_eq!(peer.read(&mut [0u8; 1]).await.unwrap(), 0);
+        })
+        .await;
+    }
+
+    // catches a task that sees only the final state, which would keep the connection
+    #[tokio::test(start_paused = true)]
+    async fn a_disable_then_an_enable_before_the_task_looks_closes_the_connection_and_opens_another(
+    ) {
+        crate::common::test_support::watchdog(async {
+            let (channel, _task, mut states, mut peers) = spawn_memory_channel();
+            channel.enable();
+            let mut first = peers.recv().await.unwrap();
+            connected(&mut states).await;
+
+            channel.disable();
+            channel.enable();
+
+            let _second = peers.recv().await.unwrap();
+            assert_eq!(first.read(&mut [0u8; 1]).await.unwrap(), 0);
+            connected(&mut states).await;
+            assert!(states.is_empty());
+        })
+        .await;
+    }
+
+    // catches an attempt that looks at the queue before the connection it just made
+    #[tokio::test(start_paused = true)]
+    async fn a_request_ready_together_with_the_connection_is_sent() {
+        crate::common::test_support::watchdog(async {
+            let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
+            let (channel, task) = test_util::memory_channel(connector, in_memory());
+            channel.enable();
+            // the request is queued before the task runs, and the connector connects at once
+            let _request = read_coils(&channel, NEVER);
+            tokio::task::yield_now().await;
+            tokio::spawn(task);
+
+            let mut peer = peers.recv().await.unwrap();
+            let mut request = [0u8; 12];
+            peer.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [0, 0, 0, 0, 0, 6, 1, 1, 0, 7, 0, 2]);
+        })
+        .await;
+    }
+
+    // catches an attempt polled before the stop, which would dial for a channel already stopped
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_requested_before_an_attempt_starts_dials_nothing() {
+        crate::common::test_support::watchdog(async {
+            let (connector, peers) = test_util::MemoryConnector::new(Vec::new());
+            let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let (channel, task) = test_util::memory_channel(
+                connector,
+                in_memory().listener(Box::new(HoldingListener {
+                    state: ClientState::Connecting,
+                    tx,
+                    release: Some(release_rx),
+                })),
+            );
+            tokio::spawn(task);
+            channel.enable();
+            assert_eq!(states.recv().await, Some(ClientState::Disabled));
+            assert_eq!(states.recv().await, Some(ClientState::Connecting));
+
+            channel.disable();
+            release_tx.send(()).unwrap();
+
+            assert_eq!(states.recv().await, Some(ClientState::Disabled));
+            assert!(peers.is_empty());
+        })
+        .await;
+    }
+
+    // catches a failed session that consults the retry strategy, or is reported as a disconnect,
+    // before the task looks for a stop that the failed request's own callback made
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_made_as_a_session_fails_is_not_a_disconnect() {
+        crate::common::test_support::watchdog(async {
+            for (reason, state) in [
+                (StopReason::Disable, ClientState::Disabled),
+                (StopReason::Shutdown, ClientState::Shutdown),
+            ] {
+                let mut client = Recorded::start(Transport::Tcp, Vec::new());
+                client.channel.enable();
+                let mut peer = client.peers.recv().await.unwrap();
+                client
+                    .expect(&[
+                        Event::State(ClientState::Disabled),
+                        Event::State(ClientState::Connecting),
+                        Event::State(ClientState::Connected),
+                        Event::Reset,
+                    ])
+                    .await;
+                let handle = client.channel.clone();
+                let promise = Promise::new(move |_| stop(&handle, reason));
+                let details =
+                    RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
+                let param = RequestParam::new(UnitId::new(1), NEVER);
+                client.channel.tx.send(wrap(param, details)).await.unwrap();
+                peer.read_exact(&mut [0u8; 12]).await.unwrap();
+
+                drop(peer);
+                client.expect(&[Event::State(state)]).await;
+            }
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1067,15 +1185,9 @@ mod tests {
     {
         crate::common::test_support::watchdog(async {
             let (channel, task, mut states, mut peers) = spawn_memory_channel();
-            channel.enable().await.unwrap();
+            channel.enable();
             let mut peer = peers.recv().await.unwrap();
-            for state in [
-                ClientState::Disabled,
-                ClientState::Connecting,
-                ClientState::Connected,
-            ] {
-                assert_eq!(states.recv().await, Some(state));
-            }
+            connected(&mut states).await;
 
             let dropped_at = tokio::time::Instant::now();
             drop(channel);
@@ -1115,6 +1227,9 @@ mod tests {
         .await;
     }
 
+    // catches a shutdown that tells the listener before it fails the queued requests, and one that
+    // closes the queue without draining it. Only the request with a callback shows the second: a
+    // `Channel` method returns once the queue is closed
     #[tokio::test(start_paused = true)]
     async fn queued_requests_fail_before_shutdown_listener_completes() {
         crate::common::test_support::watchdog(async {
@@ -1124,44 +1239,33 @@ mod tests {
 
             let (channel, task) = test_util::memory_channel(
                 connector,
-                in_memory().listener(Box::new(BlockingShutdownListener {
+                in_memory().listener(Box::new(HoldingListener {
+                    state: ClientState::Shutdown,
                     tx,
                     release: Some(release_rx),
                 })),
             );
-            let task = tokio::spawn(task.run());
-            channel.enable().await.unwrap();
+            let task = tokio::spawn(task);
+            channel.enable();
 
             let mut peer = peers.recv().await.unwrap();
-            for state in [
-                ClientState::Disabled,
-                ClientState::Connecting,
-                ClientState::Connected,
-            ] {
-                assert_eq!(states.recv().await, Some(state));
-            }
+            connected(&mut states).await;
 
             // one request occupies the loop, the rest sit in the queue behind it
-            let queued: Vec<_> = (0..4)
-                .map(|_| {
-                    let requester = channel.clone();
-                    tokio::spawn(async move {
-                        requester
-                            .read_coils(
-                                RequestParam::new(UnitId::new(1), NEVER),
-                                AddressRange::try_from(7, 2).unwrap(),
-                            )
-                            .await
-                    })
-                })
-                .collect();
+            let queued: Vec<_> = (0..4).map(|_| read_coils(&channel, NEVER)).collect();
 
             let mut buffer = [0u8; 32];
             assert!(peer.read(&mut buffer).await.unwrap() > 0);
+            let completions = Completions::new();
+            let promise = Promise::new(completions.callback());
+            let details = RequestDetails::write_single_coil(crate::Indexed::new(7, true), promise);
+            let param = RequestParam::new(UnitId::new(1), NEVER);
+            channel.tx.send(wrap(param, details)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();
             assert_eq!(states.recv().await, Some(ClientState::Shutdown));
+            assert_eq!(completions.take(), [Err(RequestError::Shutdown)]);
 
             // requests fail before the terminal listener is allowed to complete
             for handle in queued {
@@ -1176,7 +1280,10 @@ mod tests {
 
             // the handle outlives the task it terminated
             channel.shutdown();
-            assert_eq!(channel.enable().await, Err(crate::error::Shutdown));
+            assert_eq!(
+                read_coils(&channel, NEVER).await.unwrap(),
+                Err(RequestError::Shutdown)
+            );
         })
         .await;
     }
@@ -1197,6 +1304,7 @@ mod tests {
             task: tokio::task::JoinHandle<()>,
             states: tokio::sync::mpsc::UnboundedReceiver<ClientState>,
             _peer: tokio::io::DuplexStream,
+            peers: tokio::sync::mpsc::UnboundedReceiver<tokio::io::DuplexStream>,
             /// when the peer received the start of the ClientHello
             hello_at: Instant,
         }
@@ -1212,8 +1320,8 @@ mod tests {
                     .retry(Box::new(NeverRetry))
                     .listener(Box::new(StateRecorder { tx })),
             );
-            let task = tokio::spawn(task.run());
-            channel.enable().await.unwrap();
+            let task = tokio::spawn(task);
+            channel.enable();
             assert_eq!(states.recv().await, Some(ClientState::Disabled));
             assert_eq!(states.recv().await, Some(ClientState::Connecting));
 
@@ -1225,6 +1333,7 @@ mod tests {
                 task,
                 states,
                 _peer: peer,
+                peers,
                 hello_at: Instant::now(),
             }
         }
@@ -1247,16 +1356,11 @@ mod tests {
                     .listener(Box::new(StateRecorder { tx }))
                     .task();
                 tokio::spawn(task.run());
-                channel.enable().await.unwrap();
+                channel.enable();
                 // a request sent while the channel is still connecting would fail at once
                 while states.recv().await.unwrap() != ClientState::Connected {}
 
-                let result = channel
-                    .read_coils(
-                        RequestParam::new(UnitId::new(1), NEVER),
-                        AddressRange::try_from(7, 2).unwrap(),
-                    )
-                    .await;
+                let result = read_coils(&channel, NEVER).await.unwrap();
                 assert_eq!(
                     result,
                     Err(RequestError::Exception(
@@ -1283,21 +1387,26 @@ mod tests {
             .await;
         }
 
+        // catches a request held until the attempt ends, and an attempt that a request restarts
         #[tokio::test(start_paused = true)]
-        async fn requests_fail_at_once_during_a_stalled_handshake() {
+        async fn requests_fail_at_once_during_a_stalled_handshake_which_goes_on() {
             watchdog(async {
-                let stalled = stalled_handshake().await;
+                let mut stalled = stalled_handshake().await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let requested_at = Instant::now();
 
-                let result = stalled
-                    .channel
-                    .read_coils(
-                        RequestParam::new(UnitId::new(1), NEVER),
-                        AddressRange::try_from(7, 2).unwrap(),
-                    )
-                    .await;
+                let result = read_coils(&stalled.channel, NEVER).await.unwrap();
 
                 assert_eq!(result, Err(RequestError::NoConnection));
-                assert_eq!(stalled.hello_at.elapsed(), Duration::ZERO);
+                assert_eq!(requested_at.elapsed(), Duration::ZERO);
+
+                // the one attempt ends when it would have without the request
+                assert_eq!(
+                    stalled.states.recv().await,
+                    Some(ClientState::WaitAfterFailedConnect(NEVER))
+                );
+                assert_eq!(stalled.hello_at.elapsed(), TLS_HANDSHAKE_TIMEOUT);
+                assert!(stalled.peers.is_empty());
             })
             .await;
         }
@@ -1307,7 +1416,7 @@ mod tests {
             watchdog(async {
                 let mut stalled = stalled_handshake().await;
 
-                stalled.channel.disable().await.unwrap();
+                stalled.channel.disable();
 
                 assert_eq!(stalled.states.recv().await, Some(ClientState::Disabled));
                 assert_eq!(stalled.hello_at.elapsed(), Duration::ZERO);

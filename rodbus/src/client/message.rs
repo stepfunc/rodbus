@@ -9,17 +9,11 @@ use crate::client::session::{self, Complete, Completions};
 use crate::error::RequestError;
 use crate::DecodeLevel;
 
-pub(crate) enum Setting {
-    DecodeLevel(DecodeLevel),
-    Enable,
-    Disable,
-}
-
 pub(crate) enum Command {
     /// Execute a Modbus request
     Request(Request),
-    /// Change a setting
-    Setting(Setting),
+    /// Change the decode level
+    DecodeLevel(DecodeLevel),
 }
 
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
