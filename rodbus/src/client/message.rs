@@ -118,23 +118,18 @@ where
     }
 }
 
-/// The values a [`ReadPromise`] delivers: how a callback borrows them, and how the Rust API's oneshot
-/// owns them
-pub(crate) trait ReadValues {
-    /// The value read at each address
-    type Value;
+/// The type of the values a [`ReadPromise`] delivers: how a callback borrows them, and how the Rust
+/// API's oneshot owns them
+pub(crate) trait ReadValues: Sized {
     /// The values, borrowed from the frame that holds them
     type Iter<'a>;
 
     /// The values for the oneshot
-    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self::Value>>;
+    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self>>;
 }
 
-/// The values of coils and discrete inputs
-pub(crate) enum Bits {}
-
-impl ReadValues for Bits {
-    type Value = bool;
+/// A coil or a discrete input
+impl ReadValues for bool {
     type Iter<'a> = BitIterator<'a>;
 
     fn collect(iter: BitIterator) -> Vec<Indexed<bool>> {
@@ -142,11 +137,8 @@ impl ReadValues for Bits {
     }
 }
 
-/// The values of holding and input registers
-pub(crate) enum Registers {}
-
-impl ReadValues for Registers {
-    type Value = u16;
+/// A holding or an input register
+impl ReadValues for u16 {
     type Iter<'a> = RegisterIterator<'a>;
 
     fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
@@ -155,63 +147,62 @@ impl ReadValues for Registers {
 }
 
 /// The promise of a read of coils or discrete inputs
-pub(crate) type BitsPromise = ReadPromise<Bits>;
+pub(crate) type BitsPromise = ReadPromise<bool>;
 
 /// The promise of a read of holding or input registers
-pub(crate) type RegistersPromise = ReadPromise<Registers>;
+pub(crate) type RegistersPromise = ReadPromise<u16>;
 
-type ReadSender<K> =
-    tokio::sync::oneshot::Sender<Result<Vec<Indexed<<K as ReadValues>::Value>>, RequestError>>;
+type ReadSender<V> = tokio::sync::oneshot::Sender<Result<Vec<Indexed<V>>, RequestError>>;
 
-type ReadCallback<K> =
-    Box<dyn for<'a> FnOnce(Result<<K as ReadValues>::Iter<'a>, RequestError>) + Send + Sync>;
+type ReadCallback<V> =
+    Box<dyn for<'a> FnOnce(Result<<V as ReadValues>::Iter<'a>, RequestError>) + Send + Sync>;
 
-enum ReadPromiseInner<K: ReadValues> {
-    Oneshot(ReadSender<K>),
+enum ReadPromiseInner<V: ReadValues> {
+    Oneshot(ReadSender<V>),
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
         expect(dead_code, reason = "only `FfiChannel` takes callbacks")
     )]
-    Boxed(ReadCallback<K>),
+    Boxed(ReadCallback<V>),
 }
 
 /// The promise of a read, which borrows the values from their frame until it delivers them
-pub(crate) struct ReadPromise<K: ReadValues> {
-    inner: Option<ReadPromiseInner<K>>,
+pub(crate) struct ReadPromise<V: ReadValues> {
+    inner: Option<ReadPromiseInner<V>>,
 }
 
-impl<K: ReadValues> Drop for ReadPromise<K> {
+impl<V: ReadValues> Drop for ReadPromise<V> {
     fn drop(&mut self) {
         self.deliver(Err(Shutdown.into()));
     }
 }
 
-impl<K: ReadValues> ReadPromise<K> {
+impl<V: ReadValues> ReadPromise<V> {
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
         expect(dead_code, reason = "only `FfiChannel` takes callbacks")
     )]
     pub(crate) fn new<T>(callback: T) -> Self
     where
-        T: for<'a> FnOnce(Result<K::Iter<'a>, RequestError>) + Send + Sync + 'static,
+        T: for<'a> FnOnce(Result<V::Iter<'a>, RequestError>) + Send + Sync + 'static,
     {
         Self {
             inner: Some(ReadPromiseInner::Boxed(Box::new(callback))),
         }
     }
 
-    fn oneshot(tx: ReadSender<K>) -> Self {
+    fn oneshot(tx: ReadSender<V>) -> Self {
         Self {
             inner: Some(ReadPromiseInner::Oneshot(tx)),
         }
     }
 
     /// Deliver `result`, unless a result was delivered already
-    fn deliver(&mut self, result: Result<K::Iter<'_>, RequestError>) {
+    fn deliver(&mut self, result: Result<V::Iter<'_>, RequestError>) {
         if let Some(inner) = self.inner.take() {
             match inner {
                 ReadPromiseInner::Oneshot(tx) => {
-                    tx.send(result.map(K::collect)).ok();
+                    tx.send(result.map(V::collect)).ok();
                 }
                 ReadPromiseInner::Boxed(callback) => callback(result),
             }
@@ -219,14 +210,14 @@ impl<K: ReadValues> ReadPromise<K> {
     }
 }
 
-impl<'a, K: ReadValues> Complete<Result<K::Iter<'a>, RequestError>> for ReadPromise<K> {
-    fn complete(mut self, result: Result<K::Iter<'a>, RequestError>) {
+impl<'a, V: ReadValues> Complete<Result<V::Iter<'a>, RequestError>> for ReadPromise<V> {
+    fn complete(mut self, result: Result<V::Iter<'a>, RequestError>) {
         self.deliver(result);
     }
 }
 
-impl<K: ReadValues> From<ReadSender<K>> for ReadPromise<K> {
-    fn from(tx: ReadSender<K>) -> Self {
+impl<V: ReadValues> From<ReadSender<V>> for ReadPromise<V> {
+    fn from(tx: ReadSender<V>) -> Self {
         Self::oneshot(tx)
     }
 }
