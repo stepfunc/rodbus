@@ -156,6 +156,14 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus-core --features std
+      - name: Check that the no_std crate doesn't depend on Tokio, even to test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          tree=$(cargo tree -p rodbus-core --all-features --target all -e normal,dev --prefix none)
+          if grep -E '^tokio' <<< "$tree"; then
+            echo "rodbus-core depends on Tokio" >&2
+            exit 1
+          fi
   # Check that a change keeps the public APIs of rodbus and rodbus-core semver compatible with the
   # revision it merges into. Only PRs and merge queue runs targeting main compare: tag pushes, manual runs and
   # PRs into any other branch, such as 2.0 development and PRs stacked on another PR's branch, skip
@@ -265,6 +273,29 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+  # Build the no_std crate for a target without the standard library, so nothing in it can use std
+  no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add thumbv7em-none-eabihf
+      - name: Cache the build
+        # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
+        # job builds nothing that ships
+        if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the no_std crate for a Cortex-M4F
+        run: cargo build -p rodbus-core --target thumbv7em-none-eabihf
+      - name: Build it again with tracing
+        run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features tracing
+      - name: Build it again with serialization
+        run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features serialization
   # Everything below builds the bindings and their packages: in the merge queue, for release tags and
   # manual runs, not on a PR's own pushes.
   # A PR's FFI changes are compiled by the linting job's clippy on the workspace
@@ -559,7 +590,7 @@ jobs:
   # documentation and platform builds it needs) is skipped on a PR's own pushes; that skip is the
   # only one that passes
   quality-gate:
-    needs: [linting, features, msrv, test, semver, no-panic, packaging]
+    needs: [linting, features, msrv, test, semver, no-panic, no-std, packaging]
     if: always()
     runs-on: ubuntu-latest
     steps:
