@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::requests::{read_bits, read_registers};
 use crate::client::session::{self, Complete, Completions};
+use crate::decode::DecodeLevel;
 use crate::error::{RequestError, Shutdown};
-use crate::DecodeLevel;
+use crate::types::{BitIterator, Indexed, RegisterIterator};
 
 pub(crate) enum Command {
     /// Execute a Modbus request
@@ -25,8 +25,8 @@ pub(crate) enum Promises {}
 
 impl Completions for Promises {
     type Sink<T: 'static> = Promise<T>;
-    type Bits = read_bits::Promise;
-    type Registers = read_registers::Promise;
+    type Bits = BitsPromise;
+    type Registers = RegistersPromise;
 }
 
 pub(crate) trait Callback<T>:
@@ -118,6 +118,119 @@ where
     }
 }
 
+/// The values a [`ReadPromise`] delivers: how a callback borrows them, and how the Rust API's oneshot
+/// owns them
+pub(crate) trait ReadValues {
+    /// The value read at each address
+    type Value;
+    /// The values, borrowed from the frame that holds them
+    type Iter<'a>;
+
+    /// The values for the oneshot
+    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self::Value>>;
+}
+
+/// The values of coils and discrete inputs
+pub(crate) enum Bits {}
+
+impl ReadValues for Bits {
+    type Value = bool;
+    type Iter<'a> = BitIterator<'a>;
+
+    fn collect(iter: BitIterator) -> Vec<Indexed<bool>> {
+        iter.collect()
+    }
+}
+
+/// The values of holding and input registers
+pub(crate) enum Registers {}
+
+impl ReadValues for Registers {
+    type Value = u16;
+    type Iter<'a> = RegisterIterator<'a>;
+
+    fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
+        iter.collect_vec()
+    }
+}
+
+/// The promise of a read of coils or discrete inputs
+pub(crate) type BitsPromise = ReadPromise<Bits>;
+
+/// The promise of a read of holding or input registers
+pub(crate) type RegistersPromise = ReadPromise<Registers>;
+
+type ReadSender<K> =
+    tokio::sync::oneshot::Sender<Result<Vec<Indexed<<K as ReadValues>::Value>>, RequestError>>;
+
+type ReadCallback<K> =
+    Box<dyn for<'a> FnOnce(Result<<K as ReadValues>::Iter<'a>, RequestError>) + Send + Sync>;
+
+enum ReadPromiseInner<K: ReadValues> {
+    Oneshot(ReadSender<K>),
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
+    Boxed(ReadCallback<K>),
+}
+
+/// The promise of a read, which borrows the values from their frame until it delivers them
+pub(crate) struct ReadPromise<K: ReadValues> {
+    inner: Option<ReadPromiseInner<K>>,
+}
+
+impl<K: ReadValues> Drop for ReadPromise<K> {
+    fn drop(&mut self) {
+        self.deliver(Err(Shutdown.into()));
+    }
+}
+
+impl<K: ReadValues> ReadPromise<K> {
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
+    pub(crate) fn new<T>(callback: T) -> Self
+    where
+        T: for<'a> FnOnce(Result<K::Iter<'a>, RequestError>) + Send + Sync + 'static,
+    {
+        Self {
+            inner: Some(ReadPromiseInner::Boxed(Box::new(callback))),
+        }
+    }
+
+    fn oneshot(tx: ReadSender<K>) -> Self {
+        Self {
+            inner: Some(ReadPromiseInner::Oneshot(tx)),
+        }
+    }
+
+    /// Deliver `result`, unless a result was delivered already
+    fn deliver(&mut self, result: Result<K::Iter<'_>, RequestError>) {
+        if let Some(inner) = self.inner.take() {
+            match inner {
+                ReadPromiseInner::Oneshot(tx) => {
+                    tx.send(result.map(K::collect)).ok();
+                }
+                ReadPromiseInner::Boxed(callback) => callback(result),
+            }
+        }
+    }
+}
+
+impl<'a, K: ReadValues> Complete<Result<K::Iter<'a>, RequestError>> for ReadPromise<K> {
+    fn complete(mut self, result: Result<K::Iter<'a>, RequestError>) {
+        self.deliver(result);
+    }
+}
+
+impl<K: ReadValues> From<ReadSender<K>> for ReadPromise<K> {
+    fn from(tx: ReadSender<K>) -> Self {
+        Self::oneshot(tx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -126,17 +239,17 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{answer, Completions};
-    use crate::{AddressRange, Indexed, UnitId};
+    use crate::{AddressRange, UnitId};
 
     const UNIT: UnitId = UnitId { value: 1 };
     const TIMEOUT: Duration = Duration::from_secs(1);
 
-    fn read_coils(promise: read_bits::Promise) -> Request {
+    fn read_coils(promise: BitsPromise) -> Request {
         let range = AddressRange::try_from(7, 2).unwrap();
         Request::read_coils(UNIT, TIMEOUT, range.of_read_bits().unwrap(), promise)
     }
 
-    fn read_registers(promise: read_registers::Promise) -> Request {
+    fn read_registers(promise: RegistersPromise) -> Request {
         let range = AddressRange::try_from(7, 2).unwrap();
         let range = range.of_read_registers().unwrap();
         Request::read_holding_registers(UNIT, TIMEOUT, range, promise)
@@ -149,11 +262,11 @@ mod tests {
     #[test]
     fn a_dropped_request_invokes_its_callback() {
         let bits = Completions::new();
-        drop(read_coils(read_bits::Promise::new(bits.bits())));
+        drop(read_coils(BitsPromise::new(bits.bits())));
         assert_eq!(bits.take(), [Err(Shutdown.into())]);
 
         let registers = Completions::new();
-        let promise = read_registers::Promise::new(registers.registers());
+        let promise = RegistersPromise::new(registers.registers());
         drop(read_registers(promise));
         assert_eq!(registers.take(), [Err(Shutdown.into())]);
 
@@ -172,7 +285,7 @@ mod tests {
         answer(read_coils(tx.into()), &response);
         assert_eq!(rx.try_recv(), Ok(expected.clone()));
         let bits = Completions::new();
-        answer(read_coils(read_bits::Promise::new(bits.bits())), &response);
+        answer(read_coils(BitsPromise::new(bits.bits())), &response);
         assert_eq!(bits.take(), [expected]);
 
         let response = [0x03, 0x04, 0x12, 0x34, 0x56, 0x78];
@@ -181,7 +294,7 @@ mod tests {
         answer(read_registers(tx.into()), &response);
         assert_eq!(rx.try_recv(), Ok(expected.clone()));
         let registers = Completions::new();
-        let promise = read_registers::Promise::new(registers.registers());
+        let promise = RegistersPromise::new(registers.registers());
         answer(read_registers(promise), &response);
         assert_eq!(registers.take(), [expected]);
 

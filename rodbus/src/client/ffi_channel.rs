@@ -8,10 +8,8 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
 
-use crate::client::message::{Command, Promise, Request};
+use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Request};
 use crate::client::queue::Sender;
-use crate::client::requests::read_bits;
-use crate::client::requests::read_registers;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::{Channel, RequestParam, WriteMultiple};
 use crate::{
@@ -79,7 +77,7 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || read_bits::Promise::new(callback);
+        let promise = || BitsPromise::new(callback);
         self.queue(param, range.of_read_bits(), promise, Request::read_coils)
     }
 
@@ -96,7 +94,7 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || read_bits::Promise::new(callback);
+        let promise = || BitsPromise::new(callback);
         self.queue(
             param,
             range.of_read_bits(),
@@ -118,7 +116,7 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || read_registers::Promise::new(callback);
+        let promise = || RegistersPromise::new(callback);
         self.queue(
             param,
             range.of_read_registers(),
@@ -140,7 +138,7 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || read_registers::Promise::new(callback);
+        let promise = || RegistersPromise::new(callback);
         self.queue(
             param,
             range.of_read_registers(),

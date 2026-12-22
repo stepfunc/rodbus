@@ -52,7 +52,7 @@ impl<S: Completions> Request<S> {
     /// The response timeout that replaces a zero one
     const ZERO_TIMEOUT_REPLACEMENT: Duration = Duration::from_millis(1);
 
-    pub(crate) fn new(id: UnitId, timeout: Duration, details: RequestDetails<S>) -> Self {
+    fn new(id: UnitId, timeout: Duration, details: RequestDetails<S>) -> Self {
         let timeout = if timeout.is_zero() {
             Self::ZERO_TIMEOUT_REPLACEMENT
         } else {
@@ -161,7 +161,7 @@ impl<S: Completions> Request<S> {
 
     /// Complete the request with the response in `payload`, or the error in it, which is also
     /// returned
-    pub(crate) fn handle_response(
+    pub(super) fn handle_response(
         self,
         payload: &[u8],
         decode: AppDecodeLevel,
