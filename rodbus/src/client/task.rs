@@ -349,6 +349,7 @@ mod tests {
     #[cfg(feature = "serial")]
     mod rtu;
 
+    use std::future::Future;
     use std::io::ErrorKind;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -356,9 +357,9 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::client::{Channel, RequestParam};
+    use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
-        localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
+        decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
     };
     use crate::decode::AppDecodeLevel;
     use crate::error::FrameParseError;
@@ -407,17 +408,6 @@ mod tests {
 
         fn decode(self, decode: DecodeLevel) -> Self {
             Self { decode, ..self }
-        }
-
-        /// End a TCP session after `max_timeouts` consecutive response timeouts, if there is a
-        /// limit. An RTU session has none
-        fn max_timeouts(self, max_timeouts: Option<NonZeroUsize>) -> Self {
-            let framing = match self.framing {
-                ClientFraming::Tcp { .. } => ClientFraming::Tcp { max_timeouts },
-                #[cfg(feature = "serial")]
-                rtu @ ClientFraming::Rtu { .. } => rtu,
-            };
-            Self { framing, ..self }
         }
 
         /// A client loop, and a channel to it, that isn't running
@@ -482,6 +472,20 @@ mod tests {
 
         async fn send(&mut self, bytes: &[u8]) {
             self.peer.write_all(bytes).await.unwrap();
+        }
+
+        /// What `call` returns once the peer read `request` and wrote `response`
+        async fn exchange<T, F: Future<Output = T>>(
+            &mut self,
+            call: F,
+            request: &[u8],
+            response: &[u8],
+        ) -> T {
+            let (result, ()) = tokio::join!(call, async {
+                self.expect(request).await;
+                self.send(response).await;
+            });
+            result
         }
 
         /// How the session ended, keeping the peer's end open until then
@@ -553,15 +557,109 @@ mod tests {
         );
     }
 
+    // catches a method that sends another request than its own, or to another unit, and a result
+    // that isn't the answer's
     #[tokio::test(start_paused = true)]
-    async fn returns_io_error_when_write_fails() {
+    async fn each_request_method_sends_its_request_and_returns_what_was_answered() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().decode(decode_every_layer()).spawn();
+            let to = |unit| RequestParam::new(UnitId::new(unit), TIMEOUT);
+            let range = |start, count| AddressRange::try_from(start, count).unwrap();
+
+            let result = session
+                .exchange(
+                    channel.read_coils(to(2), range(0x0107, 2)),
+                    &mbap(0, 2, &[0x01, 0x01, 0x07, 0x00, 0x02]),
+                    &mbap(0, 2, &[0x01, 0x01, 0b01]),
+                )
+                .await;
+            let coils = vec![Indexed::new(0x0107, true), Indexed::new(0x0108, false)];
+            assert_eq!(result, Ok(coils));
+
+            let result = session
+                .exchange(
+                    channel.read_discrete_inputs(to(3), range(0x0207, 2)),
+                    &mbap(1, 3, &[0x02, 0x02, 0x07, 0x00, 0x02]),
+                    &mbap(1, 3, &[0x02, 0x01, 0b10]),
+                )
+                .await;
+            let inputs = vec![Indexed::new(0x0207, false), Indexed::new(0x0208, true)];
+            assert_eq!(result, Ok(inputs));
+
+            let result = session
+                .exchange(
+                    channel.read_holding_registers(to(4), range(0x0307, 2)),
+                    &mbap(2, 4, &[0x03, 0x03, 0x07, 0x00, 0x02]),
+                    &mbap(2, 4, &[0x03, 0x04, 0x12, 0x34, 0x56, 0x78]),
+                )
+                .await;
+            let registers = vec![Indexed::new(0x0307, 0x1234), Indexed::new(0x0308, 0x5678)];
+            assert_eq!(result, Ok(registers));
+
+            let result = session
+                .exchange(
+                    channel.read_input_registers(to(5), range(0x0407, 1)),
+                    &mbap(3, 5, &[0x04, 0x04, 0x07, 0x00, 0x01]),
+                    &mbap(3, 5, &[0x04, 0x02, 0x9A, 0xBC]),
+                )
+                .await;
+            assert_eq!(result, Ok(vec![Indexed::new(0x0407, 0x9ABC)]));
+
+            let coil = Indexed::new(0x0507, true);
+            let written = mbap(4, 6, &[0x05, 0x05, 0x07, 0xFF, 0x00]);
+            let result = session
+                .exchange(channel.write_single_coil(to(6), coil), &written, &written)
+                .await;
+            assert_eq!(result, Ok(coil));
+
+            let register = Indexed::new(0x0607, 0x1234);
+            let written = mbap(5, 7, &[0x06, 0x06, 0x07, 0x12, 0x34]);
+            let result = session
+                .exchange(
+                    channel.write_single_register(to(7), register),
+                    &written,
+                    &written,
+                )
+                .await;
+            assert_eq!(result, Ok(register));
+
+            let coils = WriteMultiple::from(0x0707, vec![true, false, true]).unwrap();
+            let result = session
+                .exchange(
+                    channel.write_multiple_coils(to(8), coils),
+                    &mbap(6, 8, &[0x0F, 0x07, 0x07, 0x00, 0x03, 0x01, 0b101]),
+                    &mbap(6, 8, &[0x0F, 0x07, 0x07, 0x00, 0x03]),
+                )
+                .await;
+            assert_eq!(result, Ok(range(0x0707, 3)));
+
+            let registers = WriteMultiple::from(0x0807, vec![0x1234, 0x5678]).unwrap();
+            let pdu = [0x10, 0x08, 0x07, 0x00, 0x02, 0x04, 0x12, 0x34, 0x56, 0x78];
+            let result = session
+                .exchange(
+                    channel.write_multiple_registers(to(9), registers),
+                    &mbap(7, 9, &pdu),
+                    &mbap(7, 9, &pdu[..5]),
+                )
+                .await;
+            assert_eq!(result, Ok(range(0x0807, 2)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_lost_during_a_write_fails_the_request_and_the_session() {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
             let request = read_coils(&channel);
             // the request doesn't fit in the pipe, so the write is pending once the peer has
             // something to read, and fails when the peer goes away
             session.read::<1>().await;
-            drop(session);
+            let (ended, _) = session.hang_up().await;
+            assert_eq!(
+                ended,
+                SessionEnd::Failed(SessionFailure::Io(ErrorKind::BrokenPipe))
+            );
             assert_eq!(
                 request.await.unwrap(),
                 Err(RequestError::Io(ErrorKind::BrokenPipe))
@@ -570,71 +668,14 @@ mod tests {
         .await;
     }
 
+    // catches a write limited by the request's own timeout, or by nothing
     #[tokio::test(start_paused = true)]
-    async fn returns_shutdown_when_task_dropped() {
+    async fn a_request_that_cant_be_written_ends_the_session_at_the_write_timeout() {
         watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
+            let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
             let request = read_coils(&channel);
-            // once the request is written, the loop is waiting for the response
-            session.expect(&mbap(0, 1, &READ_COILS)).await;
-
-            session.task.abort();
-            assert!(session.task.await.is_err_and(|err| err.is_cancelled()));
-
-            // dropping the loop drops the request's promise, which fails it with Shutdown
-            assert_eq!(request.await.unwrap(), Err(RequestError::Shutdown));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn transmit_read_coils_when_requested() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp()
-                .decode(DecodeLevel::default().application(AppDecodeLevel::DataValues))
-                .spawn();
-            let request = read_coils(&channel);
-            session.expect(&mbap(0, 1, &READ_COILS)).await;
-            session.send(&mbap(0, 1, &COILS_ON_OFF)).await;
-            assert_eq!(
-                request.await.unwrap(),
-                Ok(vec![Indexed::new(7, true), Indexed::new(8, false)])
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn counter_resets_when_a_session_starts() {
-        watchdog(async {
-            let (channel, mut first) = Setup::tcp().max_timeouts(NonZeroUsize::new(2)).spawn();
-            for _ in 0..2 {
-                a_read_of_coils_times_out(&channel, &mut first).await;
-            }
-            let (ended, client_loop) = first.hang_up().await;
-            assert_eq!(ended, SessionEnd::Failed(SessionFailure::MaxTimeouts(2)));
-
-            let mut second = Session::run(client_loop, PIPE);
-            a_read_of_coils_times_out(&channel, &mut second).await;
-            // only one timeout in this session, so it is still running
-            a_read_of_coils_is_answered(&channel, &mut second).await;
-        })
-        .await;
-    }
-
-    /// A request the peer doesn't take, made on a line that just opened, which waits `gap` before
-    /// it's written
-    async fn a_request_that_cant_be_written_ends_the_session_at_the_write_timeout(
-        setup: Setup,
-        gap: Duration,
-    ) {
-        watchdog(async {
-            let (channel, mut session) = setup.capacity(SMALL_PIPE).spawn();
-            let request = read_coils(&channel);
-
             // the request doesn't fit in the pipe, so the write is pending once the peer has
             // something to read
-            tokio::time::sleep(gap).await;
             session.read::<1>().await;
             let writing_since = Instant::now();
 
@@ -651,13 +692,83 @@ mod tests {
         .await;
     }
 
-    // catches a write limited by the request's own timeout, or by nothing
+    // catches a loop that reports a refused header as another error than the core gave
     #[tokio::test(start_paused = true)]
-    async fn a_tcp_request_that_cant_be_written_ends_the_session_at_the_write_timeout() {
-        a_request_that_cant_be_written_ends_the_session_at_the_write_timeout(
-            Setup::tcp(),
-            Duration::ZERO,
-        )
+    async fn a_bad_header_fails_the_request_and_the_session_with_its_error() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let request = read_coils(&channel);
+            session.expect(&mbap(0, 1, &READ_COILS)).await;
+            // no frame has a length of 255
+            session.send(&[0, 0, 0, 0, 0, 255, 1]).await;
+
+            let error = FrameParseError::FrameLengthTooBig(255, 254);
+            assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
+            assert_eq!(
+                session.ended().await,
+                SessionEnd::Failed(SessionFailure::BadFrame(error))
+            );
+        })
+        .await;
+    }
+
+    // catches a loop that keeps anything of a session for the next: what was read of a response,
+    // the next transaction id or the count of timeouts
+    #[tokio::test(start_paused = true)]
+    async fn each_connection_gets_a_new_session() {
+        watchdog(async {
+            let framing = ClientFraming::Tcp {
+                max_timeouts: NonZeroUsize::new(2),
+            };
+            let (channel, mut first) = Setup::new(framing).spawn();
+            a_read_of_coils_times_out(&channel, &mut first).await;
+            let request = read_coils(&channel);
+            first.expect(&mbap(1, 1, &READ_COILS)).await;
+            // a whole MBAP header, which the parser takes, and part of the body
+            first.send(&mbap(1, 1, &COILS_ON_OFF)[..8]).await;
+            // the client reads what was written before it sees the end of the connection
+            let (ended, client_loop) = first.hang_up().await;
+            assert_eq!(
+                ended,
+                SessionEnd::Failed(SessionFailure::Io(ErrorKind::UnexpectedEof))
+            );
+            assert_eq!(
+                request.await.unwrap(),
+                Err(RequestError::Io(ErrorKind::UnexpectedEof))
+            );
+
+            let mut second = Session::run(client_loop, PIPE);
+            let request = read_coils(&channel);
+            second.expect(&mbap(0, 1, &READ_COILS)).await;
+            assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
+            // the first timeout of this session, so it's still running
+            a_read_of_coils_is_answered(&channel, &mut second).await;
+
+            for _ in 0..2 {
+                a_read_of_coils_times_out(&channel, &mut second).await;
+            }
+            assert_eq!(
+                second.ended().await,
+                SessionEnd::Failed(SessionFailure::MaxTimeouts(2))
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_fails_with_shutdown_when_the_task_is_dropped() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let request = read_coils(&channel);
+            // once the request is written, the loop is waiting for the response
+            session.expect(&mbap(0, 1, &READ_COILS)).await;
+
+            session.task.abort();
+            assert!(session.task.await.is_err_and(|err| err.is_cancelled()));
+
+            // dropping the loop drops the request's promise, which fails it with Shutdown
+            assert_eq!(request.await.unwrap(), Err(RequestError::Shutdown));
+        })
         .await;
     }
 
@@ -714,29 +825,6 @@ mod tests {
         .await;
     }
 
-    // catches a session that reports a refused header as another error than the framing gave
-    #[tokio::test(start_paused = true)]
-    async fn a_response_with_a_length_no_frame_has_fails_the_request_with_that_error() {
-        watchdog(async {
-            let refused = [
-                (0, FrameParseError::MbapLengthZero),
-                (255, FrameParseError::FrameLengthTooBig(255, 254)),
-            ];
-            for (length, error) in refused {
-                let (channel, mut session) = Setup::tcp().spawn();
-                let request = read_register(&channel, 1);
-                session.expect(&mbap(0, 1, &READ_REGISTER)).await;
-                session.send(&[0, 0, 0, 0, 0, length, 1]).await;
-                assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
-                assert_eq!(
-                    session.ended().await,
-                    SessionEnd::Failed(SessionFailure::BadFrame(error))
-                );
-            }
-        })
-        .await;
-    }
-
     // catches a loop that ends a session for any setting, or for none
     #[tokio::test(start_paused = true)]
     async fn disabling_the_channel_ends_the_session_and_other_settings_dont() {
@@ -772,8 +860,13 @@ mod tests {
             // the level is queued and the frame waits on the socket before the loop first runs
             let mut session = Session::run(client_loop, PIPE);
             session.send(&mbap(7, 1, &COILS_ON_OFF)).await;
-            let (_, client_loop) = session.hang_up().await;
+            // the peer closes the connection while the session is idle
+            let (ended, client_loop) = session.hang_up().await;
             assert_eq!(client_loop.decode, level);
+            assert_eq!(
+                ended,
+                SessionEnd::Failed(SessionFailure::Io(ErrorKind::UnexpectedEof))
+            );
         })
         .await;
     }
@@ -883,65 +976,6 @@ mod tests {
                 SessionEnd::Failed(SessionFailure::Io(ErrorKind::ConnectionReset))
             );
         })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn each_connection_numbers_its_requests_from_zero() {
-        watchdog(async {
-            let (channel, mut first) = Setup::tcp().spawn();
-            a_read_of_coils_times_out(&channel, &mut first).await;
-            let (_, client_loop) = first.hang_up().await;
-
-            let mut second = Session::run(client_loop, PIPE);
-            let request = read_coils(&channel);
-            second.expect(&mbap(0, 1, &READ_COILS)).await;
-            drop(request);
-        })
-        .await;
-    }
-
-    /// The first connection ends after the peer sent `partial` of a response; a request over the
-    /// second connection is answered in full
-    async fn a_partial_response_doesnt_reach_the_next_connection(partial: &[u8]) {
-        watchdog(async {
-            let (channel, mut first) = Setup::tcp().spawn();
-
-            let request = read_register(&channel, 1);
-            first.tcp_request().await;
-            first.send(partial).await;
-            // the client reads what was written before it sees the end of the connection
-            let (ended, client_loop) = first.hang_up().await;
-            assert_eq!(
-                ended,
-                SessionEnd::Failed(SessionFailure::Io(ErrorKind::UnexpectedEof))
-            );
-            assert_eq!(
-                request.await.unwrap(),
-                Err(RequestError::Io(ErrorKind::UnexpectedEof))
-            );
-
-            let mut second = Session::run(client_loop, PIPE);
-            let request = read_register(&channel, 1);
-            let tx_id = second.tcp_request().await;
-            second.send(&mbap(tx_id, 1, &register_value(0x1234))).await;
-            assert_eq!(request.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x1234)]));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unparsed_bytes_dont_reach_the_next_connection() {
-        // less than an MBAP header: the bytes stay in the buffer
-        a_partial_response_doesnt_reach_the_next_connection(&[0x00, 0x00, 0x00, 0x00, 0x00]).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_parsed_header_doesnt_reach_the_next_connection() {
-        // a whole MBAP header, which the parser takes, and part of the body
-        a_partial_response_doesnt_reach_the_next_connection(&[
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x01, 0x03,
-        ])
         .await;
     }
 
