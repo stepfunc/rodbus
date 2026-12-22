@@ -18,10 +18,10 @@ use crate::common::phys::PhysLayer;
 use crate::common::time::{MonotonicTime, TokioClock};
 use crate::common::token::{Read, Wait};
 use crate::decode::DecodeLevel;
-use crate::error::{RequestError, Shutdown};
+use crate::error::{FrameParseError, RequestError, Shutdown};
 
 /// How a session ends: the channel stopped it, or it failed
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
     /// The channel was disabled, or every handle was dropped. The transport closes the port or
     /// connection without a retry delay, then waits to be enabled or ends
@@ -37,7 +37,7 @@ impl std::fmt::Display for SessionEnd {
             SessionEnd::Stopped(StateChange::Disable) => f.write_str("Channel was disabled"),
             SessionEnd::Stopped(StateChange::Shutdown) => f.write_str("Shutdown was requested"),
             SessionEnd::Failed(SessionFailure::Io(err)) => write!(f, "I/O error: {err}"),
-            SessionEnd::Failed(SessionFailure::BadFrame) => {
+            SessionEnd::Failed(SessionFailure::BadFrame(_)) => {
                 f.write_str("Parser encountered a bad frame")
             }
             SessionEnd::Failed(SessionFailure::MaxTimeouts(max)) => {
@@ -48,12 +48,12 @@ impl std::fmt::Display for SessionEnd {
 }
 
 /// Why a session failed
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionFailure {
     /// the stream errors
     Io(ErrorKind),
     /// unrecoverable framing issue
-    BadFrame,
+    BadFrame(FrameParseError),
     /// maximum number of consecutive response timeouts reached
     MaxTimeouts(usize),
 }
@@ -73,52 +73,36 @@ impl From<Shutdown> for StateChange {
     }
 }
 
-/// What made the loop stop running a session, which ends its requests and its transport
-#[derive(Clone, Copy)]
-enum Ending {
-    /// The channel was disabled, or every handle was dropped
-    Stopped(StateChange),
-    /// Reading or writing failed
-    Io(ErrorKind),
-    /// The core gave up
-    Fault(Fault),
-}
-
-impl From<Shutdown> for Ending {
+impl From<Shutdown> for SessionEnd {
     fn from(_: Shutdown) -> Self {
         Self::Stopped(StateChange::Shutdown)
     }
 }
 
-impl From<std::io::Error> for Ending {
+impl From<std::io::Error> for SessionEnd {
     fn from(err: std::io::Error) -> Self {
-        Self::Io(err.kind())
+        Self::Failed(SessionFailure::Io(err.kind()))
     }
 }
 
-impl From<Ending> for SessionEnd {
-    fn from(ending: Ending) -> Self {
-        match ending {
-            Ending::Stopped(change) => Self::Stopped(change),
-            Ending::Io(kind) => Self::Failed(SessionFailure::Io(kind)),
-            Ending::Fault(Fault::BadFrame(_)) => Self::Failed(SessionFailure::BadFrame),
-            Ending::Fault(Fault::MaxTimeouts(max)) => {
-                Self::Failed(SessionFailure::MaxTimeouts(max))
-            }
-        }
+impl From<Fault> for SessionEnd {
+    fn from(fault: Fault) -> Self {
+        Self::Failed(match fault {
+            Fault::BadFrame(err) => SessionFailure::BadFrame(err),
+            Fault::MaxTimeouts(max) => SessionFailure::MaxTimeouts(max),
+        })
     }
 }
 
-/// What a request without an answer fails with
-impl From<Ending> for RequestError {
-    fn from(ending: Ending) -> Self {
-        match ending {
-            Ending::Stopped(StateChange::Shutdown) => Self::Shutdown,
-            Ending::Io(kind) => Self::Io(kind),
-            Ending::Fault(Fault::BadFrame(err)) => Self::BadFrame(err),
-            Ending::Stopped(StateChange::Disable) | Ending::Fault(Fault::MaxTimeouts(_)) => {
-                Self::NoConnection
-            }
+/// What a request without an answer fails with when the session ends
+impl From<SessionEnd> for RequestError {
+    fn from(end: SessionEnd) -> Self {
+        match end {
+            SessionEnd::Stopped(StateChange::Shutdown) => Self::Shutdown,
+            SessionEnd::Failed(SessionFailure::Io(kind)) => Self::Io(kind),
+            SessionEnd::Failed(SessionFailure::BadFrame(err)) => Self::BadFrame(err),
+            SessionEnd::Stopped(StateChange::Disable)
+            | SessionEnd::Failed(SessionFailure::MaxTimeouts(_)) => Self::NoConnection,
         }
     }
 }
@@ -195,9 +179,8 @@ impl ClientLoop {
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
         let mut client = self.framing.client(clock.now());
-        let ending = self.run_client(&mut client, io, clock).await;
-        client.end(ending.into());
-        let end = SessionEnd::from(ending);
+        let end = self.run_client(&mut client, io, clock).await;
+        client.end(end.into());
         tracing::warn!("ending session: {end}");
         end
     }
@@ -207,10 +190,10 @@ impl ClientLoop {
         client: &mut Client<Promises>,
         io: &mut PhysLayer,
         clock: TokioClock,
-    ) -> Ending {
+    ) -> SessionEnd {
         loop {
-            if let Err(ending) = self.step(client, io, clock).await {
-                return ending;
+            if let Err(end) = self.step(client, io, clock).await {
+                return end;
             }
             // a step can complete without waiting on anything that spends the budget
             consume_budget().await;
@@ -224,7 +207,7 @@ impl ClientLoop {
         client: &mut Client<Promises>,
         io: &mut PhysLayer,
         clock: TokioClock,
-    ) -> Result<(), Ending> {
+    ) -> Result<(), SessionEnd> {
         client.set_decode_level(self.decode);
         let command = match client.poll(clock.now()) {
             Action::Transmit { tx } => {
@@ -240,7 +223,7 @@ impl ClientLoop {
                 clock.sleep_until(deadline).await;
                 None
             }
-            Action::Close { fault } => return Err(Ending::Fault(fault)),
+            Action::Close { fault } => return Err(fault.into()),
         };
         match command {
             Some(command) => self.apply(command, client),
@@ -261,7 +244,7 @@ impl ClientLoop {
         clock: TokioClock,
         read: Read<'_, Client<Promises>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Command>, Ending> {
+    ) -> Result<Option<Command>, SessionEnd> {
         let has_room = read.has_room();
         tokio::select! {
             biased;
@@ -280,7 +263,7 @@ impl ClientLoop {
 
     /// Hand `client` a request, or change a setting, which ends the session if the channel isn't
     /// enabled
-    fn apply(&mut self, command: Command, client: &mut Client<Promises>) -> Result<(), Ending> {
+    fn apply(&mut self, command: Command, client: &mut Client<Promises>) -> Result<(), SessionEnd> {
         match command {
             Command::Request(request) => {
                 // commands are only taken while there is room
@@ -294,7 +277,7 @@ impl ClientLoop {
                 if self.enabled {
                     Ok(())
                 } else {
-                    Err(Ending::Stopped(StateChange::Disable))
+                    Err(SessionEnd::Stopped(StateChange::Disable))
                 }
             }
         }
@@ -623,7 +606,9 @@ mod tests {
                 .await;
             assert_eq!(
                 session.ended().await,
-                SessionEnd::Failed(SessionFailure::BadFrame)
+                SessionEnd::Failed(SessionFailure::BadFrame(
+                    FrameParseError::UnknownProtocolId(0xCAFE)
+                ))
             );
         })
         .await;
@@ -785,7 +770,7 @@ mod tests {
                 assert_eq!(request.await.unwrap(), Err(RequestError::BadFrame(error)));
                 assert_eq!(
                     session.ended().await,
-                    SessionEnd::Failed(SessionFailure::BadFrame)
+                    SessionEnd::Failed(SessionFailure::BadFrame(error))
                 );
             }
         })

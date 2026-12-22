@@ -23,7 +23,7 @@ use proptest::test_runner::TestRunner;
 use super::*;
 use crate::common::test_support::{frame, run_paused, Link};
 use crate::decode::{FrameDecodeLevel, PhysDecodeLevel};
-use crate::error::{AduParseError, FrameParseError};
+use crate::error::AduParseError;
 use crate::exception::ExceptionCode;
 #[cfg(feature = "serial")]
 use crate::serial::test_util::{T3_5_AT_9600, TIMER_RESOLUTION};
@@ -278,7 +278,7 @@ impl Model {
                 return (
                     tx_id,
                     Err(RequestError::BadFrame(error)),
-                    Some(SessionEnd::Failed(SessionFailure::BadFrame)),
+                    Some(SessionEnd::Failed(SessionFailure::BadFrame(error))),
                 );
             }
             _ if self.is_broadcast(unit) => Err(RequestError::ResponseTimeout),
@@ -717,7 +717,9 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
             Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(3))),
             Ending::Ended(SessionEnd::Failed(SessionFailure::MaxTimeouts(4))),
             Ending::Ended(SessionEnd::Stopped(StateChange::Disable)),
-            Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame)),
+            Ending::Ended(SessionEnd::Failed(SessionFailure::BadFrame(
+                FrameParseError::UnknownProtocolId(0xCAFE),
+            ))),
         ],
     );
 }
