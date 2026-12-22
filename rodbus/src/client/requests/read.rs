@@ -51,6 +51,10 @@ type Callback<K> =
 
 enum PromiseInner<K: ReadKind> {
     Oneshot(Sender<K>),
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
     Boxed(Callback<K>),
 }
 
@@ -65,6 +69,10 @@ impl<K: ReadKind> Drop for Promise<K> {
 }
 
 impl<K: ReadKind> Promise<K> {
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
     pub(crate) fn new<T>(callback: T) -> Self
     where
         T: for<'a> FnOnce(Result<K::Iter<'a>, RequestError>) + Send + Sync + 'static,

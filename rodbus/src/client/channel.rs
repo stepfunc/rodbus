@@ -6,15 +6,11 @@
 
 use std::time::Duration;
 
-use crate::client::message::{Command, Promise, Request, RequestDetails, Setting};
-use crate::client::requests::read_bits;
-use crate::client::requests::read_registers;
+use crate::client::message::{Command, Request, RequestDetails, Setting};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::common::cancellation::{ShutdownHandle, ShutdownSignal};
 use crate::error::*;
-use crate::types::{
-    AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
-};
+use crate::types::{AddressRange, Indexed, UnitId};
 use crate::DecodeLevel;
 
 /// Async channel used to make requests. The associated task is shutdown when every handle is
@@ -297,181 +293,6 @@ impl Channel {
     }
 }
 
-/// Callback-based session
-///
-/// This interface removes some allocations when returning results.
-/// Its primary use is for the bindings. Rust users should prefer
-/// interacting with the channel directly.
-#[deprecated(
-    since = "1.4.0",
-    note = "Use Channel. This type will be removed in 2.0"
-)]
-#[derive(Debug, Clone)]
-pub struct CallbackSession {
-    tx: tokio::sync::mpsc::Sender<Command>,
-    param: RequestParam,
-}
-
-#[expect(
-    deprecated,
-    reason = "the implementation of the deprecated type itself, kept until it is removed in 2.0"
-)]
-impl CallbackSession {
-    /// Create a [CallbackSession] from a [Channel] and the specified [RequestParam]
-    pub fn new(channel: Channel, param: RequestParam) -> Self {
-        CallbackSession {
-            tx: channel.tx,
-            param,
-        }
-    }
-
-    /// Read coils from the server
-    ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
-    pub async fn read_coils<C>(&mut self, range: AddressRange, callback: C)
-    where
-        C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
-    {
-        self.read_bits(range, callback, RequestDetails::read_coils)
-            .await;
-    }
-
-    /// Read discrete inputs from the server
-    ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
-    pub async fn read_discrete_inputs<C>(&mut self, range: AddressRange, callback: C)
-    where
-        C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
-    {
-        self.read_bits(range, callback, RequestDetails::read_discrete_inputs)
-            .await;
-    }
-
-    /// Read holding registers from the server
-    ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
-    pub async fn read_holding_registers<C>(&mut self, range: AddressRange, callback: C)
-    where
-        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
-    {
-        self.read_registers(range, callback, RequestDetails::read_holding_registers)
-            .await;
-    }
-
-    /// Read input registers from the server
-    ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
-    pub async fn read_input_registers<C>(&mut self, range: AddressRange, callback: C)
-    where
-        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
-    {
-        self.read_registers(range, callback, RequestDetails::read_input_registers)
-            .await;
-    }
-
-    /// Write a single coil to the server
-    pub async fn write_single_coil<C>(&mut self, value: Indexed<bool>, callback: C)
-    where
-        C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
-    {
-        self.send(RequestDetails::write_single_coil(
-            value,
-            Promise::new(callback),
-        ))
-        .await;
-    }
-
-    /// Write a single register to the server
-    pub async fn write_single_register<C>(&mut self, value: Indexed<u16>, callback: C)
-    where
-        C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
-    {
-        self.send(RequestDetails::write_single_register(
-            value,
-            Promise::new(callback),
-        ))
-        .await;
-    }
-
-    /// Write multiple contiguous registers to the server
-    pub async fn write_multiple_registers<C>(&mut self, value: WriteMultiple<u16>, callback: C)
-    where
-        C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
-    {
-        self.write_multiple(
-            LimitedWrite::registers(value),
-            callback,
-            RequestDetails::write_multiple_registers,
-        )
-        .await;
-    }
-
-    /// Write multiple contiguous coils to the server
-    pub async fn write_multiple_coils<C>(&mut self, value: WriteMultiple<bool>, callback: C)
-    where
-        C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
-    {
-        self.write_multiple(
-            LimitedWrite::coils(value),
-            callback,
-            RequestDetails::write_multiple_coils,
-        )
-        .await;
-    }
-
-    async fn read_bits<C, W>(&mut self, range: AddressRange, callback: C, wrap_req: W)
-    where
-        C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
-        W: FnOnce(ReadBitsRange, read_bits::Promise) -> RequestDetails,
-    {
-        let mut promise = read_bits::Promise::new(callback);
-        let range = match range.of_read_bits() {
-            Ok(x) => x,
-            Err(err) => return promise.failure(err.into()),
-        };
-        self.send(wrap_req(range, promise)).await;
-    }
-
-    async fn read_registers<C, W>(&mut self, range: AddressRange, callback: C, wrap_req: W)
-    where
-        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
-        W: FnOnce(ReadRegistersRange, read_registers::Promise) -> RequestDetails,
-    {
-        let mut promise = read_registers::Promise::new(callback);
-        let range = match range.of_read_registers() {
-            Ok(x) => x,
-            Err(err) => return promise.failure(err.into()),
-        };
-        self.send(wrap_req(range, promise)).await;
-    }
-
-    async fn write_multiple<T, C, W>(
-        &mut self,
-        write: Result<LimitedWrite<T>, InvalidRange>,
-        callback: C,
-        wrap_req: W,
-    ) where
-        C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
-        W: FnOnce(LimitedWrite<T>, Promise<AddressRange>) -> RequestDetails,
-    {
-        let mut promise = Promise::new(callback);
-        let write = match write {
-            Ok(x) => x,
-            Err(err) => return promise.failure(err.into()),
-        };
-        self.send(wrap_req(write, promise)).await;
-    }
-
-    async fn send(&mut self, details: RequestDetails) {
-        // dropping the command will automatically fail requests with SHUTDOWN
-        self.tx.send(wrap(self.param, details)).await.ok();
-    }
-}
-
 pub(crate) fn wrap(param: RequestParam, details: RequestDetails) -> Command {
     Command::Request(Request::new(param.id, param.response_timeout, details))
 }
@@ -532,7 +353,7 @@ mod tests {
     }
 
     // MODBUS Application Protocol Specification V1.1b3 6.1-6.6, 6.11, 6.12: the request examples,
-    // which the tests below send in this order
+    // which the test below sends in this order
     const EXAMPLE_PDUS: [&[u8]; 8] = [
         &[0x01, 0x00, 0x13, 0x00, 0x13],
         &[0x02, 0x00, 0xC4, 0x00, 0x16],
@@ -597,57 +418,6 @@ mod tests {
                 )
                 .await,
             ];
-            assert_eq!(pdus, EXAMPLE_PDUS);
-        })
-        .await;
-    }
-
-    /// The PDU of the request a call already queued; the request is then dropped unanswered
-    fn queued(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<u8> {
-        let Ok(Command::Request(request)) = rx.try_recv() else {
-            panic!("expected a queued request");
-        };
-        pdu(&request)
-    }
-
-    #[tokio::test(start_paused = true)]
-    #[expect(
-        deprecated,
-        reason = "CallbackSession ships until 2.0, so its requests stay tested until it's removed"
-    )]
-    async fn each_callback_session_method_sends_its_function_and_pdu() {
-        watchdog(async {
-            let (channel, mut rx) = channel();
-            let mut session = CallbackSession::new(channel, param());
-            let mut pdus = Vec::new();
-            session.read_coils(range(0x13, 0x13), |_| {}).await;
-            pdus.push(queued(&mut rx));
-            session
-                .read_discrete_inputs(range(0xC4, 0x16), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
-            session
-                .read_holding_registers(range(0x6B, 0x03), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
-            session
-                .read_input_registers(range(0x08, 0x01), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
-            session
-                .write_single_coil(Indexed::new(0xAC, true), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
-            session
-                .write_single_register(Indexed::new(0x01, 0x03), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
-            session.write_multiple_coils(example_coils(), |_| {}).await;
-            pdus.push(queued(&mut rx));
-            session
-                .write_multiple_registers(example_registers(), |_| {})
-                .await;
-            pdus.push(queued(&mut rx));
             assert_eq!(pdus, EXAMPLE_PDUS);
         })
         .await;

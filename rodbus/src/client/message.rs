@@ -141,7 +141,7 @@ impl Request {
     }
 }
 
-/// The requests of every front end ([`Channel`](crate::client::Channel), `CallbackSession` and
+/// The requests of both front ends ([`Channel`](crate::client::Channel) and
 /// [`FfiChannel`](crate::client::FfiChannel)), each made from its validated parameters and the
 /// promise that completes it
 impl RequestDetails {
@@ -363,6 +363,10 @@ where
     T: Send + 'static,
 {
     Oneshot(tokio::sync::oneshot::Sender<Result<T, RequestError>>),
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
     Boxed(Box<dyn Callback<T>>),
 }
 
@@ -377,6 +381,10 @@ impl<T> Promise<T>
 where
     T: Send + 'static,
 {
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only `FfiChannel` takes callbacks")
+    )]
     pub(crate) fn new<F>(callback: F) -> Self
     where
         F: Callback<T>,
@@ -510,7 +518,7 @@ mod test {
     enum Completion {
         /// a oneshot channel, as the async API uses
         Oneshot,
-        /// a boxed callback, as `FfiChannel` and `CallbackSession` use
+        /// a boxed callback, as `FfiChannel` uses
         Callback,
     }
 
