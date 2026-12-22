@@ -6,7 +6,7 @@
 
 use std::fmt::Display;
 
-use super::read::{self, ReadKind, ReadRequest};
+use super::read::{self, ReadKind};
 use crate::decode::AppDecodeLevel;
 use crate::error::AduParseError;
 use crate::types::{
@@ -44,4 +44,5 @@ impl ReadKind for Registers {
 }
 
 pub(crate) type Promise = read::Promise<Registers>;
-pub(crate) type ReadRegisters = ReadRequest<Registers>;
+#[cfg(test)]
+pub(crate) type ReadRegisters = read::ReadRequest<Registers, Promise>;

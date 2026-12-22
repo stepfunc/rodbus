@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-mod read;
+pub(crate) mod read;
 pub(crate) mod read_bits;
 pub(crate) mod read_registers;
 pub(crate) mod write_multiple;
@@ -14,7 +14,7 @@ use std::fmt::Display;
 
 use scursor::ReadCursor;
 
-use crate::client::message::Promise;
+use crate::client::session::Complete;
 use crate::common::function::FunctionCode;
 use crate::common::traits::Parse;
 use crate::decode::AppDecodeLevel;
@@ -27,15 +27,16 @@ const ECHO_LENGTH: usize = 4;
 
 /// Complete a write with what its response echoes of `sent`, or the error in it, which is also
 /// returned
-fn complete_echo<T>(
-    promise: Promise<T>,
+fn complete_echo<T, P>(
+    sink: P,
     cursor: ReadCursor,
     sent: &T,
     function: FunctionCode,
     decode: AppDecodeLevel,
 ) -> Result<(), RequestError>
 where
-    T: Parse + PartialEq + Display + Copy + 'static,
+    T: Parse + PartialEq + Display + Copy,
+    P: Complete<Result<T, RequestError>>,
 {
     let response = parse_echo(cursor, sent);
 
@@ -47,7 +48,7 @@ where
         }
     }
 
-    promise.complete(response);
+    sink.complete(response);
     response.map(|_| ())
 }
 

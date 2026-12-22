@@ -6,7 +6,7 @@
 
 use std::fmt::Display;
 
-use super::read::{self, ReadKind, ReadRequest};
+use super::read::{self, ReadKind};
 use crate::decode::AppDecodeLevel;
 use crate::error::AduParseError;
 use crate::types::{AddressRange, BitIterator, BitIteratorDisplay, ReadBitsRange};
@@ -43,4 +43,5 @@ impl ReadKind for Bits {
 }
 
 pub(crate) type Promise = read::Promise<Bits>;
-pub(crate) type ReadBits = ReadRequest<Bits>;
+#[cfg(test)]
+pub(crate) type ReadBits = read::ReadRequest<Bits, Promise>;

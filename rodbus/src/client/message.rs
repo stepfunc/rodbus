@@ -4,23 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::common::function::FunctionCode;
-use crate::common::traits::Loggable;
-use crate::decode::AppDecodeLevel;
-use crate::error::AduParseError;
-use crate::error::*;
-use crate::exception::ExceptionCode;
+use crate::client::requests::{read_bits, read_registers};
+use crate::client::session::{self, Complete, Completions};
+use crate::error::RequestError;
 use crate::DecodeLevel;
-
-use crate::client::requests::read_bits::{self, ReadBits};
-use crate::client::requests::read_registers::{self, ReadRegisters};
-use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
-use crate::client::requests::write_single::SingleWrite;
-use crate::common::traits::{FormatError, Serialize};
-use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
-
-use scursor::{ReadCursor, WriteCursor};
-use std::time::Duration;
 
 pub(crate) enum Setting {
     DecodeLevel(DecodeLevel),
@@ -35,324 +22,20 @@ pub(crate) enum Command {
     Setting(Setting),
 }
 
-pub(crate) struct Request {
-    pub(crate) id: UnitId,
-    /// Never zero: set only by [`Request::new`]
-    timeout: Duration,
-    pub(crate) details: RequestDetails,
-}
-
-// possible requests that can be sent through the channel
-pub(crate) enum RequestDetails {
-    ReadCoils(ReadBits),
-    ReadDiscreteInputs(ReadBits),
-    ReadHoldingRegisters(ReadRegisters),
-    ReadInputRegisters(ReadRegisters),
-    WriteSingleCoil(SingleWrite<Indexed<bool>>),
-    WriteSingleRegister(SingleWrite<Indexed<u16>>),
-    WriteMultipleCoils(MultipleWriteRequest<bool>),
-    WriteMultipleRegisters(MultipleWriteRequest<u16>),
-}
-
-impl Request {
-    /// The response timeout that replaces a zero one, whose deadline would already be due when
-    /// the request is sent
-    const ZERO_TIMEOUT_REPLACEMENT: Duration = Duration::from_millis(1);
-
-    /// A request with `timeout`, or [`Self::ZERO_TIMEOUT_REPLACEMENT`] if `timeout` is zero
-    pub(crate) fn new(id: UnitId, timeout: Duration, details: RequestDetails) -> Self {
-        let timeout = if timeout.is_zero() {
-            Self::ZERO_TIMEOUT_REPLACEMENT
-        } else {
-            timeout
-        };
-        Self {
-            id,
-            timeout,
-            details,
-        }
-    }
-
-    /// The response timeout, which covers sending the request and receiving the response
-    pub(crate) fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
-    /// Complete the request with the response in `payload`, or the error in it, which is also
-    /// returned
-    pub(crate) fn handle_response(
-        self,
-        payload: &[u8],
-        decode: AppDecodeLevel,
-    ) -> Result<(), RequestError> {
-        let function = self.details.function();
-        match Self::body(payload, function) {
-            Ok(body) => self.details.handle_response(body, function, decode),
-            Err(err) => {
-                self.details.fail(err);
-                Err(err)
-            }
-        }
-    }
-
-    /// What follows the function code of the response in `payload`, which must be `expected`
-    fn body(payload: &[u8], expected: FunctionCode) -> Result<ReadCursor<'_>, RequestError> {
-        let mut cursor = ReadCursor::new(payload);
-        let function = cursor
-            .read_u8()
-            .inspect_err(|_| tracing::debug!("unable to read function code"))?;
-
-        if function != expected.get_value() {
-            return Err(Self::get_error_for(function, expected, cursor));
-        }
-        Ok(cursor)
-    }
-
-    fn get_error_for(
-        function: u8,
-        expected_function: FunctionCode,
-        mut cursor: ReadCursor,
-    ) -> RequestError {
-        if function == expected_function.as_error() {
-            match cursor.read_u8() {
-                Ok(x) => {
-                    let exception = ExceptionCode::from(x);
-                    if cursor.is_empty() {
-                        tracing::debug!(
-                            "PDU RX - Modbus exception {:?} ({:#04X})",
-                            exception,
-                            u8::from(exception)
-                        );
-                        RequestError::Exception(exception)
-                    } else {
-                        tracing::debug!("invalid modbus exception");
-                        RequestError::BadResponse(AduParseError::TrailingBytes(cursor.remaining()))
-                    }
-                }
-                Err(err) => err.into(),
-            }
-        } else {
-            tracing::debug!(
-                "function code {:#04X} does not match the expected {:#04X}",
-                function,
-                expected_function.get_value()
-            );
-            RequestError::BadResponse(AduParseError::UnknownResponseFunction(
-                function,
-                expected_function.get_value(),
-                expected_function.as_error(),
-            ))
-        }
-    }
-}
-
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
-/// [`FfiChannel`](crate::client::FfiChannel)), each made from its validated parameters and the
-/// promise that completes it
-impl RequestDetails {
-    pub(crate) fn read_coils(range: ReadBitsRange, promise: read_bits::Promise) -> Self {
-        Self::ReadCoils(ReadBits::new(range, promise))
-    }
+/// `FfiChannel`), whose results go to their promises
+pub(crate) type Request = session::Request<Promises>;
 
-    pub(crate) fn read_discrete_inputs(range: ReadBitsRange, promise: read_bits::Promise) -> Self {
-        Self::ReadDiscreteInputs(ReadBits::new(range, promise))
-    }
+/// What a [`Request`] asks for
+pub(crate) type RequestDetails = session::RequestDetails<Promises>;
 
-    pub(crate) fn read_holding_registers(
-        range: ReadRegistersRange,
-        promise: read_registers::Promise,
-    ) -> Self {
-        Self::ReadHoldingRegisters(ReadRegisters::new(range, promise))
-    }
+/// The promises that complete the requests of both front ends
+pub(crate) enum Promises {}
 
-    pub(crate) fn read_input_registers(
-        range: ReadRegistersRange,
-        promise: read_registers::Promise,
-    ) -> Self {
-        Self::ReadInputRegisters(ReadRegisters::new(range, promise))
-    }
-
-    pub(crate) fn write_single_coil(value: Indexed<bool>, promise: Promise<Indexed<bool>>) -> Self {
-        Self::WriteSingleCoil(SingleWrite::new(value, promise))
-    }
-
-    pub(crate) fn write_single_register(
-        value: Indexed<u16>,
-        promise: Promise<Indexed<u16>>,
-    ) -> Self {
-        Self::WriteSingleRegister(SingleWrite::new(value, promise))
-    }
-
-    pub(crate) fn write_multiple_coils(
-        write: LimitedWrite<bool>,
-        promise: Promise<AddressRange>,
-    ) -> Self {
-        Self::WriteMultipleCoils(MultipleWriteRequest::new(write, promise))
-    }
-
-    pub(crate) fn write_multiple_registers(
-        write: LimitedWrite<u16>,
-        promise: Promise<AddressRange>,
-    ) -> Self {
-        Self::WriteMultipleRegisters(MultipleWriteRequest::new(write, promise))
-    }
-}
-
-impl RequestDetails {
-    pub(crate) fn function(&self) -> FunctionCode {
-        match self {
-            RequestDetails::ReadCoils(_) => FunctionCode::ReadCoils,
-            RequestDetails::ReadDiscreteInputs(_) => FunctionCode::ReadDiscreteInputs,
-            RequestDetails::ReadHoldingRegisters(_) => FunctionCode::ReadHoldingRegisters,
-            RequestDetails::ReadInputRegisters(_) => FunctionCode::ReadInputRegisters,
-            RequestDetails::WriteSingleCoil(_) => FunctionCode::WriteSingleCoil,
-            RequestDetails::WriteSingleRegister(_) => FunctionCode::WriteSingleRegister,
-            RequestDetails::WriteMultipleCoils(_) => FunctionCode::WriteMultipleCoils,
-            RequestDetails::WriteMultipleRegisters(_) => FunctionCode::WriteMultipleRegisters,
-        }
-    }
-
-    pub(crate) fn fail(self, err: RequestError) {
-        match self {
-            RequestDetails::ReadCoils(x) => x.fail(err),
-            RequestDetails::ReadDiscreteInputs(x) => x.fail(err),
-            RequestDetails::ReadHoldingRegisters(x) => x.fail(err),
-            RequestDetails::ReadInputRegisters(x) => x.fail(err),
-            RequestDetails::WriteSingleCoil(x) => x.fail(err),
-            RequestDetails::WriteSingleRegister(x) => x.fail(err),
-            RequestDetails::WriteMultipleCoils(x) => x.fail(err),
-            RequestDetails::WriteMultipleRegisters(x) => x.fail(err),
-        }
-    }
-
-    /// Whether this is a write, the only kind of request a broadcast can carry
-    pub(crate) fn is_write(&self) -> bool {
-        matches!(
-            self,
-            RequestDetails::WriteSingleCoil(_)
-                | RequestDetails::WriteSingleRegister(_)
-                | RequestDetails::WriteMultipleCoils(_)
-                | RequestDetails::WriteMultipleRegisters(_)
-        )
-    }
-
-    /// Complete a write that nothing answers, a broadcast, with what a response would have given
-    ///
-    /// A read has no result without a response, so it times out
-    pub(crate) fn complete_unanswered(self) {
-        match self {
-            RequestDetails::ReadCoils(_)
-            | RequestDetails::ReadDiscreteInputs(_)
-            | RequestDetails::ReadHoldingRegisters(_)
-            | RequestDetails::ReadInputRegisters(_) => self.fail(RequestError::ResponseTimeout),
-            RequestDetails::WriteSingleCoil(x) => x.complete_unanswered(),
-            RequestDetails::WriteSingleRegister(x) => x.complete_unanswered(),
-            RequestDetails::WriteMultipleCoils(x) => x.complete_unanswered(),
-            RequestDetails::WriteMultipleRegisters(x) => x.complete_unanswered(),
-        }
-    }
-
-    fn handle_response(
-        self,
-        cursor: ReadCursor,
-        function: FunctionCode,
-        decode: AppDecodeLevel,
-    ) -> Result<(), RequestError> {
-        match self {
-            RequestDetails::ReadCoils(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadDiscreteInputs(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadHoldingRegisters(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::ReadInputRegisters(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::WriteSingleCoil(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::WriteSingleRegister(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::WriteMultipleCoils(x) => x.handle_response(cursor, function, decode),
-            RequestDetails::WriteMultipleRegisters(x) => {
-                x.handle_response(cursor, function, decode)
-            }
-        }
-    }
-}
-
-impl Serialize for RequestDetails {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-        match self {
-            RequestDetails::ReadCoils(x) => x.serialize(cursor),
-            RequestDetails::ReadDiscreteInputs(x) => x.serialize(cursor),
-            RequestDetails::ReadHoldingRegisters(x) => x.serialize(cursor),
-            RequestDetails::ReadInputRegisters(x) => x.serialize(cursor),
-            RequestDetails::WriteSingleCoil(x) => x.serialize(cursor),
-            RequestDetails::WriteSingleRegister(x) => x.serialize(cursor),
-            RequestDetails::WriteMultipleCoils(x) => x.serialize(cursor),
-            RequestDetails::WriteMultipleRegisters(x) => x.serialize(cursor),
-        }
-    }
-}
-
-impl Loggable for RequestDetails {
-    fn log(
-        &self,
-        _payload: &[u8],
-        level: AppDecodeLevel,
-        f: &mut std::fmt::Formatter,
-    ) -> std::fmt::Result {
-        write!(f, "{}", RequestDetailsDisplay::new(level, self))
-    }
-}
-
-pub(crate) struct RequestDetailsDisplay<'a> {
-    request: &'a RequestDetails,
-    level: AppDecodeLevel,
-}
-
-impl<'a> RequestDetailsDisplay<'a> {
-    pub(crate) fn new(level: AppDecodeLevel, request: &'a RequestDetails) -> Self {
-        Self { request, level }
-    }
-}
-
-impl std::fmt::Display for RequestDetailsDisplay<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.level.data_headers() {
-            match self.request {
-                RequestDetails::ReadCoils(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadDiscreteInputs(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadHoldingRegisters(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::ReadInputRegisters(details) => {
-                    write!(f, "{}", details.request.get())?;
-                }
-                RequestDetails::WriteSingleCoil(details) => {
-                    write!(f, "{}", details.request)?;
-                }
-                RequestDetails::WriteSingleRegister(details) => {
-                    write!(f, "{}", details.request)?;
-                }
-                RequestDetails::WriteMultipleCoils(details) => {
-                    write!(f, "{}", details.request.range())?;
-                    if self.level.data_values() {
-                        for x in details.request.iter() {
-                            write!(f, "\n{x}")?;
-                        }
-                    }
-                }
-                RequestDetails::WriteMultipleRegisters(details) => {
-                    write!(f, "{}", details.request.range())?;
-                    if self.level.data_values() {
-                        for x in details.request.iter() {
-                            write!(f, "\n{x}")?;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
+impl Completions for Promises {
+    type Sink<T: 'static> = Promise<T>;
+    type Bits = read_bits::Promise;
+    type Registers = read_registers::Promise;
 }
 
 pub(crate) trait Callback<T>:
@@ -404,11 +87,6 @@ where
         }
     }
 
-    /// Deliver the request's result
-    pub(crate) fn complete(mut self, result: Result<T, RequestError>) {
-        self.deliver(result);
-    }
-
     /// Deliver `result`, unless a result was delivered already
     fn deliver(&mut self, result: Result<T, RequestError>) {
         if let Some(inner) = self.inner.take() {
@@ -419,6 +97,15 @@ where
                 PromiseInner::Boxed(callback) => callback(result),
             }
         }
+    }
+}
+
+impl<T> Complete<Result<T, RequestError>> for Promise<T>
+where
+    T: 'static,
+{
+    fn complete(mut self, result: Result<T, RequestError>) {
+        self.deliver(result);
     }
 }
 

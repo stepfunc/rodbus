@@ -13,6 +13,7 @@ pub(crate) mod channel;
 pub(crate) mod listener;
 pub(crate) mod message;
 pub(crate) mod requests;
+pub(crate) mod session;
 pub(crate) mod task;
 #[cfg(test)]
 pub(crate) mod test_support;
