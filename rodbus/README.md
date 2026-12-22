@@ -2,6 +2,9 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 
 A high-performance implementation of the [Modbus](http://modbus.org/) protocol using [Tokio](https://docs.rs/tokio) and Rust's `async/await` syntax.
 
+Clients and servers need a Tokio runtime with I/O and timers enabled. `#[tokio::main]` enables both, and so does
+`enable_all()` on a runtime's `Builder`.
+
 # Features
 
 * Panic-free parsing
