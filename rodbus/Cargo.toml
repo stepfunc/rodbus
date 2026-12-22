@@ -19,6 +19,7 @@ workspace = true
 
 [dependencies]
 scursor = "0.5.0"
+thiserror = { version = "2", default-features = false }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

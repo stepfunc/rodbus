@@ -9,39 +9,21 @@ use crate::error::*;
 use crate::ExceptionCode;
 
 use scursor::{ReadCursor, WriteCursor, WriteError};
+use thiserror::Error;
 
 pub(crate) trait Serialize {
     fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError>;
 }
 
 /// Why a frame couldn't be formatted
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum FormatError {
     /// A reply's handler answered with an exception part way through the body
-    Exception(ExceptionCode),
+    #[error(transparent)]
+    Exception(#[from] ExceptionCode),
     /// The frame didn't fit the writer, or the cursor was misused
-    Internal(InternalError),
-}
-
-impl std::fmt::Display for FormatError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Self::Exception(ex) => ex.fmt(f),
-            Self::Internal(err) => err.fmt(f),
-        }
-    }
-}
-
-impl From<ExceptionCode> for FormatError {
-    fn from(ex: ExceptionCode) -> Self {
-        Self::Exception(ex)
-    }
-}
-
-impl From<InternalError> for FormatError {
-    fn from(err: InternalError) -> Self {
-        Self::Internal(err)
-    }
+    #[error(transparent)]
+    Internal(#[from] InternalError),
 }
 
 impl From<WriteError> for FormatError {
