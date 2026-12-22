@@ -60,16 +60,23 @@ fi
 
 # Match the version only as a whole token, so 1.6.0-RC1 isn't found inside 1.6.0-RC10
 OLD_RE="(^|[^0-9A-Za-z.-])${OLD//./\\.}([^0-9A-Za-z.-]|$)"
+# The dependency on rodbus-core keeps its version, even if that is the same as OLD
+CORE_RE="^rodbus-core = "
+
+# Whether the file $1 has the old version, other than for rodbus-core
+has_old() {
+  sed "/$CORE_RE/d" "$1" | grep -E -- "$OLD_RE" >/dev/null
+}
 
 echo "bumping $OLD -> $NEW"
 for f in "${FILES[@]}"; do
-  if ! grep -qE -- "$OLD_RE" "$f"; then
+  if ! has_old "$f"; then
     echo "  warning: $OLD not found in $f" >&2
     continue
   fi
   # Repeat: two versions one separator apart share it, so one pass can't replace both
-  while grep -qE -- "$OLD_RE" "$f"; do
-    sed -i -E "s/${OLD_RE}/\\1${NEW}\\2/g" "$f"
+  while has_old "$f"; do
+    sed -i -E "/${CORE_RE}/!s/${OLD_RE}/\\1${NEW}\\2/g" "$f"
   done
   echo "  updated $f"
 done
@@ -80,7 +87,7 @@ cargo update -p rodbus -p rodbus-ffi -p rodbus-ffi-c -p rodbus-ffi-java -p rodbu
 echo "verifying no '$OLD' references remain in the bumped files"
 stray=()
 for f in "${FILES[@]}"; do
-  if grep -qE -- "$OLD_RE" "$f"; then
+  if has_old "$f"; then
     stray+=("$f")
   fi
 done
