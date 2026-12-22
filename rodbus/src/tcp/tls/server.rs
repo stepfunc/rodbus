@@ -362,6 +362,8 @@ impl RoleAuthorizer {
             RequestKind::WriteMultipleRegisters(range) => {
                 handler.write_multiple_registers(unit_id, range, role)
             }
+            // a function the handler has no method for
+            _ => Authorization::Deny,
         }
     }
 }

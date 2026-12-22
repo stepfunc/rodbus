@@ -207,7 +207,7 @@ impl ClientLoop {
     ) -> Result<(), SessionEnd> {
         client.set_decode_level(self.decode);
         let command = match client.poll(clock.now()) {
-            Action::Transmit { tx } => {
+            Action::Transmit { tx, .. } => {
                 tokio::select! {
                     biased;
                     reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
@@ -216,10 +216,12 @@ impl ClientLoop {
                 None
             }
             Action::Wait {
-                wait: Wait::Read { read, deadline },
+                wait: Wait::Read { read, deadline, .. },
+                ..
             } => self.wait(io, clock, read, deadline).await?,
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline, .. },
+                ..
             } => {
                 tokio::select! {
                     biased;
@@ -227,7 +229,7 @@ impl ClientLoop {
                     () = clock.sleep_until(deadline) => None,
                 }
             }
-            Action::Close { fault } => return Err(fault.into()),
+            Action::Close { fault, .. } => return Err(fault.into()),
         };
         if let Some(command) = command {
             self.apply(command, client);

@@ -116,7 +116,7 @@ pub(crate) fn stop(channel: &Channel, reason: StopReason) {
 fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
     let mut client = Client::tcp(None);
     assert!(client.send(request).is_ok(), "a new session has room");
-    let Action::Transmit { tx } = client.poll(MonotonicTime::default()) else {
+    let Action::Transmit { tx, .. } = client.poll(MonotonicTime::default()) else {
         panic!("the session didn't write the request");
     };
     let frame = tx.chunk().to_vec();
@@ -128,7 +128,8 @@ fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
 fn wait(client: &mut Client<Promises>) -> (Read<'_, Client<Promises>>, Option<MonotonicTime>) {
     match client.poll(MonotonicTime::default()) {
         Action::Wait {
-            wait: Wait::Read { read, deadline },
+            wait: Wait::Read { read, deadline, .. },
+            ..
         } => (read, deadline),
         _ => panic!("the session didn't wait for more"),
     }

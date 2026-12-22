@@ -17,21 +17,25 @@ pub enum Action<'a> {
     ///
     /// Race the write only against a request to stop, and end the connection after a write cut
     /// short.
+    #[non_exhaustive]
     Transmit {
         /// the bytes to write
         tx: Transmit<'a, Server>,
     },
     /// A request is ready: handle it, and never race the handling
+    #[non_exhaustive]
     Input {
         /// the input for the core
         input: Input<'a>,
     },
     /// Nothing to write or handle now: wait as `wait` says
+    #[non_exhaustive]
     Wait {
         /// what to wait for
         wait: Wait<'a, Server>,
     },
     /// A malformed frame ends the session
+    #[non_exhaustive]
     Close {
         /// what was wrong with the frame
         fault: Fault,

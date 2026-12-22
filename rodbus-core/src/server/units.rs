@@ -39,7 +39,10 @@ pub trait Unit {
 }
 
 /// What a well-formed request asks for, without its values: what an authorizer decides on
+///
+/// A later version may serve other functions, so deny a kind that you don't know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RequestKind {
     /// A read of the coils in this range
     ReadCoils(AddressRange),

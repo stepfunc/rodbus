@@ -140,15 +140,17 @@ where
         let decode = self.control.decode();
         server.set_decode_level(decode);
         match server.poll(clock.now()) {
-            Action::Transmit { tx } => self.transmit(io, clock, decode.physical, tx).await,
-            Action::Input { input } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
+            Action::Transmit { tx, .. } => self.transmit(io, clock, decode.physical, tx).await,
+            Action::Input { input, .. } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
             Action::Wait {
-                wait: Wait::Read { read, deadline },
+                wait: Wait::Read { read, deadline, .. },
+                ..
             } => self.wait(io, clock, decode, read, deadline).await,
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline, .. },
+                ..
             } => self.wait_until(clock, deadline).await,
-            Action::Close { fault } => Err(SessionEnd::Fault(fault)),
+            Action::Close { fault, .. } => Err(SessionEnd::Fault(fault)),
         }
     }
 

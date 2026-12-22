@@ -48,6 +48,7 @@ pub enum Wait<'a, C> {
     /// Read into the space `read` lends until bytes arrive, the deadline passes, or something
     /// else needs the core, and call [`Read::received`] with what was read. Dropping the read
     /// loses nothing
+    #[non_exhaustive]
     Read {
         /// the read to make
         read: Read<'a, C>,
@@ -56,7 +57,11 @@ pub enum Wait<'a, C> {
         deadline: Option<MonotonicTime>,
     },
     /// Read nothing, and poll again at the deadline or when something else needs the core
-    Until(MonotonicTime),
+    #[non_exhaustive]
+    Until {
+        /// when to poll again
+        deadline: MonotonicTime,
+    },
 }
 
 impl<C> core::fmt::Debug for Wait<'_, C> {
@@ -66,7 +71,10 @@ impl<C> core::fmt::Debug for Wait<'_, C> {
                 .debug_struct("Read")
                 .field("deadline", deadline)
                 .finish_non_exhaustive(),
-            Self::Until(deadline) => f.debug_tuple("Until").field(deadline).finish(),
+            Self::Until { deadline } => f
+                .debug_struct("Until")
+                .field("deadline", deadline)
+                .finish_non_exhaustive(),
         }
     }
 }

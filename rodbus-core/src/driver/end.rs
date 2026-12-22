@@ -64,6 +64,7 @@ impl From<std::io::ErrorKind> for IoFault {
 
 /// Why a client's session ended, which decides what the requests without an answer fail with
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EndReason {
     /// There is no connection, or it was lost without an I/O error to say why
     Disconnected,

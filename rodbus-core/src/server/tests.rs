@@ -76,7 +76,7 @@ impl From<Action<'_>> for Polled {
                 wait: Wait::Read { deadline, .. },
             } => Polled::Read(deadline),
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             } => Polled::Until(deadline),
             Action::Close { fault } => Polled::Close(fault),
         }

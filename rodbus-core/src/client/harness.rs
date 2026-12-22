@@ -150,7 +150,7 @@ impl Session {
                 Outcome::Progressed
             }
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             } => {
                 assert_eq!(
                     *bytes,

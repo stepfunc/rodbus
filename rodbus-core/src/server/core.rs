@@ -100,7 +100,7 @@ impl Server {
                 },
             },
             Step::Until(deadline) => Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             },
             Step::Close(fault) => Action::Close { fault },
         }

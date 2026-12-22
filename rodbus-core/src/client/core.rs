@@ -147,7 +147,7 @@ impl<S: Completions> Client<S> {
                 },
             },
             Ok(Step::Until(deadline)) => Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             },
             Err(fault) => Action::Close { fault },
         }

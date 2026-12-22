@@ -40,7 +40,7 @@ impl From<Action<'_, Recorded>> for Polled {
                 deadline,
             },
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             } => Polled::Until(deadline),
             Action::Close { fault } => Polled::Close(fault),
         }

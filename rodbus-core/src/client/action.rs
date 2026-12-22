@@ -15,16 +15,19 @@ pub enum Action<'a, S: Completions> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`].
     ///
     /// End the connection after a write that failed or was cut short.
+    #[non_exhaustive]
     Transmit {
         /// the bytes to write
         tx: Transmit<'a, Client<S>>,
     },
     /// Nothing to write now: wait as `wait` says
+    #[non_exhaustive]
     Wait {
         /// what to wait for
         wait: Wait<'a, Client<S>>,
     },
     /// The session can't go on: end it with [`Client::end`]
+    #[non_exhaustive]
     Close {
         /// why
         fault: Fault,

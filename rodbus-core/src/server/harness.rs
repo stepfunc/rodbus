@@ -89,7 +89,7 @@ impl<U: Units> Session<U> {
                 Outcome::Progressed
             }
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline },
             } => {
                 // a correct RTU core does this when a test sends bytes behind a reply waiting for
                 // its gap
