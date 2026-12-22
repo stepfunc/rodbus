@@ -116,8 +116,7 @@ impl<T: RequestHandler> ServerTaskInner<T> {
 /// The maximum number of sessions the functions below take, where zero is treated as one
 fn max_sessions_from(max_sessions: usize) -> NonZeroUsize {
     NonZeroUsize::new(max_sessions).unwrap_or_else(|| {
-        // the target the warning had before these functions moved here
-        tracing::warn!(target: "rodbus::tcp::server", "Max sessions to 0, defaulting to 1");
+        tracing::warn!("Max sessions to 0, defaulting to 1");
         NonZeroUsize::MIN
     })
 }

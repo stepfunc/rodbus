@@ -22,9 +22,6 @@ use core::time::Duration;
 
 use scursor::WriteCursor;
 
-/// The target of the reader's warnings, which log filters name: it doesn't follow the module's path
-const LOG_TARGET: &str = "rodbus::serial::frame";
-
 pub(crate) mod constants {
     pub(crate) const HEADER_LENGTH: usize = 1;
     pub(crate) const FUNCTION_CODE_LENGTH: usize = 1;
@@ -349,10 +346,10 @@ impl RtuParser {
     fn report(&mut self, report: DiscardReport) {
         match report {
             DiscardReport::Started(reason) => {
-                tracing::warn!(target: LOG_TARGET, "discarding bytes until a frame starts: {}", reason)
+                tracing::warn!("discarding bytes until a frame starts: {}", reason)
             }
             DiscardReport::Ended(count) => {
-                tracing::warn!(target: LOG_TARGET, "discarded {} bytes before a frame", count)
+                tracing::warn!("discarded {} bytes before a frame", count)
             }
         }
         #[cfg(test)]
@@ -383,7 +380,6 @@ impl RtuParser {
             if unit_id.is_rtu_reserved() && !self.reserved_logged {
                 self.reserved_logged = true;
                 tracing::warn!(
-                    target: LOG_TARGET,
                     "received a frame with the reserved unit ID {}, processing it anyway; others on this port won't be logged",
                     unit_id
                 );
