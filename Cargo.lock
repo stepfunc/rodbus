@@ -1157,6 +1157,7 @@ name = "rodbus-core"
 version = "1.0.0-M1"
 dependencies = [
  "crc",
+ "log",
  "no-panic",
  "proptest",
  "scursor",
