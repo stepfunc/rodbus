@@ -22,14 +22,14 @@ no_panic_check::harnesses::rtu_timing_with_unknown_input: test
 no_panic_check::harnesses::writers_with_unknown_input: test'
 
 # a diff means the binary doesn't hold exactly these harnesses; pipefail fails on cargo or sort too
-cargo test -p rodbus-core --features std --lib --release \
+cargo test -p rodbus-core --features std,tracing --lib --release \
   -- --list --format terse no_panic_check:: |
   LC_ALL=C sort |
   diff -u <(printf '%s\n' "$expected") -
 
 # the canary must fail to link, and on its own panic rather than for some other reason
 log=$(mktemp)
-if cargo test -p rodbus-core --features std --release --test no_panic_canary --no-run >"$log" 2>&1; then
+if cargo test -p rodbus-core --features std,tracing --release --test no_panic_canary --no-run >"$log" 2>&1; then
   echo "the no-panic canary linked, so the check no longer detects panics" >&2
   exit 1
 fi

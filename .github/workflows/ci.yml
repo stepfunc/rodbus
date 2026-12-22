@@ -43,11 +43,13 @@ jobs:
         run: cargo clippy -p rodbus --all-targets --features ffi,serialization -- -D warnings
       - name: Clippy rodbus with all features (AWS-LC)
         run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc,serialization -- -D warnings
-      # every workspace build enables std
+      # every workspace build enables std and tracing; without tracing its logging compiles to nothing
       - name: Clippy the no_std crate and its tests without features
         run: cargo clippy -p rodbus-core --all-targets -- -D warnings
       - name: Clippy the no_std crate and its tests with std
         run: cargo clippy -p rodbus-core --all-targets --features std -- -D warnings
+      - name: Clippy the no_std crate and its tests with tracing
+        run: cargo clippy -p rodbus-core --all-targets --features tracing -- -D warnings
       - name: Clippy the no_std crate and its tests with serialization
         run: cargo clippy -p rodbus-core --all-targets --features serialization -- -D warnings
   # Check the feature permutations not built by default
@@ -147,10 +149,13 @@ jobs:
       - name: Run rodbus's tests with the AWS-LC TLS backend
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus --no-default-features --features ffi,serial,tls-aws-lc,serialization
-      # the workspace run enables std, so it never tests the no_std crate without it
+      # the workspace run enables std and tracing, so it never tests the no_std crate without them
       - name: Run the no_std crate's tests without features
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus-core
+      - name: Run the no_std crate's tests with std
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p rodbus-core --features std
   # Check that a change keeps the public APIs of rodbus and rodbus-core semver compatible with the
   # revision it merges into. Only PRs and merge queue runs targeting main compare: tag pushes, manual runs and
   # PRs into any other branch, such as 2.0 development and PRs stacked on another PR's branch, skip
@@ -226,9 +231,10 @@ jobs:
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that reading and parsing frames, answering requests, and formatting requests and replies
   # can't panic for any input
-  # (rodbus-core/src/no_panic_check/, linked with std as rodbus uses it), with arithmetic overflow
-  # checks off as in release and on as in debug. The proof comes from the optimizer, so it depends on the toolchain rust-toolchain.toml
-  # pins: a new one can lose an optimization and fail the link without any change to the code.
+  # (rodbus-core/src/no_panic_check/, linked with std and tracing as rodbus uses it), with
+  # arithmetic overflow checks off as in release and on as in debug. The proof comes from the
+  # optimizer, so it depends on the toolchain rust-toolchain.toml pins: a new one can lose an
+  # optimization and fail the link without any change to the code.
   # After each link the script lists the binary's tests and compares them with the expected
   # harnesses, since a link without them would also pass. Then it requires the canary to fail to
   # link, since a check that no longer detects panics would pass too.
