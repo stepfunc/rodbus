@@ -27,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rodbus_core::app::{ExceptionCode, Indexed, UnitId};
-use rodbus_core::driver::{MonotonicTime, Read, Wait};
+use rodbus_core::driver::{MonotonicTime, Wait};
 use rodbus_core::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
     WriteRegisters,
@@ -87,10 +87,16 @@ fn step(
         }
         // a request: this calls the device below, and the next poll offers the reply
         Action::Input { input, .. } => input.handle(device).map_err(io::Error::other)?,
+        // over TCP a server session has no deadline of its own, so only the idle timeout counts
         Action::Wait {
-            wait: Wait::Read { read, deadline, .. },
+            wait: Wait::Read {
+                read: mut input, ..
+            },
             ..
-        } => read_until(stream, read, deadline, clock)?,
+        } => {
+            let count = read(stream, input.space())?;
+            input.received(count, clock.now());
+        }
         // the quiet time a serial line needs before a reply, which TCP doesn't
         Action::Wait {
             wait: Wait::Until { deadline, .. },
@@ -102,41 +108,31 @@ fn step(
     Ok(())
 }
 
-/// Read into the space `read` lends, waiting no later than `deadline`, and tell the server what was
-/// read. Fails if the client disconnects, or sends nothing for [`IDLE_TIMEOUT`]
-fn read_until(
-    stream: &mut TcpStream,
-    mut read: Read<'_, Server>,
-    deadline: Option<MonotonicTime>,
-    clock: &Clock,
-) -> io::Result<()> {
-    // over TCP a server session has no deadline of its own, so the idle timeout is the one that
-    // counts
-    let timeout = deadline.map_or(IDLE_TIMEOUT, |deadline| {
-        clock.until(deadline).min(IDLE_TIMEOUT)
-    });
-    // the socket refuses a timeout of zero, and there is nothing to wait for
-    if timeout.is_zero() {
-        return Ok(());
-    }
-    stream.set_read_timeout(Some(timeout))?;
-    match stream.read(read.space()) {
-        Ok(0) => Err(io::Error::new(
-            ErrorKind::UnexpectedEof,
-            "the client disconnected",
-        )),
-        Ok(count) => {
-            read.received(count, clock.now());
-            Ok(())
+/// Read into `space` and return how much was read. Fails if the client disconnects, or sends nothing
+/// for [`IDLE_TIMEOUT`]
+fn read(stream: &mut TcpStream, space: &mut [u8]) -> io::Result<usize> {
+    let start = Instant::now();
+    loop {
+        // the socket refuses a timeout of zero
+        let left = IDLE_TIMEOUT.saturating_sub(start.elapsed());
+        stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+        match stream.read(space) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "the client disconnected",
+                ))
+            }
+            // a signal interrupted it, so wait for the rest of the time
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) if is_timeout(err.kind()) => {
+                return Err(io::Error::new(
+                    ErrorKind::TimedOut,
+                    "the client sent nothing for too long",
+                ))
+            }
+            result => return result,
         }
-        Err(err) if err.kind() == ErrorKind::Interrupted => Ok(()),
-        Err(err) if is_timeout(err.kind()) && timeout == IDLE_TIMEOUT => Err(io::Error::new(
-            ErrorKind::TimedOut,
-            "the client sent nothing for too long",
-        )),
-        // the deadline passed: dropping the read loses nothing, and the next poll acts on it
-        Err(err) if is_timeout(err.kind()) => Ok(()),
-        Err(err) => Err(err),
     }
 }
 

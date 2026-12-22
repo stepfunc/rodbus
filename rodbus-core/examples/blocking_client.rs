@@ -52,11 +52,11 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TIMEOUTS: Option<NonZeroUsize> = NonZeroUsize::new(3);
 
 fn main() -> io::Result<()> {
-    let mut requests = requests().map_err(io::Error::other)?;
-
     let mut stream = TcpStream::connect(SERVER)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     println!("connected to {SERVER}");
+
+    let mut requests = requests().map_err(io::Error::other)?;
 
     // a session lasts as long as its connection: a program that connects again makes a new one
     let mut client = Client::tcp(MAX_TIMEOUTS);
@@ -209,11 +209,12 @@ fn read_until(
 
 /// Whether a read failed only because its timeout passed or a signal interrupted it, which leaves
 /// the connection as it was
+///
+/// Windows reports a timeout as `TimedOut` instead. It leaves the socket in a state that can lose
+/// data, so there a response that comes too late ends the session. A program that has to go on
+/// needs another way to wait there, such as a thread that reads.
 fn is_retry(kind: ErrorKind) -> bool {
-    matches!(
-        kind,
-        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-    )
+    matches!(kind, ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 
 /// The reason a session ends for when a read or a write fails

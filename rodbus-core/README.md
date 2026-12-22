@@ -45,7 +45,7 @@ trait Connection {
     fn sleep_until(&mut self, deadline: MonotonicTime);
 }
 
-/// Serve `units` until the connection fails or the client sends something that isn't Modbus
+/// Serve `units` until the connection closes or fails, or the client sends something that isn't Modbus
 fn serve<C: Connection, U: Units>(connection: &mut C, units: &mut U) -> io::Result<()> {
     let mut server = Server::tcp();
     loop {
@@ -56,8 +56,11 @@ fn serve<C: Connection, U: Units>(connection: &mut C, units: &mut U) -> io::Resu
             }
             Action::Input { input, .. } => input.handle(units).map_err(io::Error::other)?,
             Action::Wait { wait: Wait::Read { mut read, deadline, .. }, .. } => {
-                if let Some(count) = connection.read(read.space(), deadline)? {
-                    read.received(count, connection.now());
+                match connection.read(read.space(), deadline)? {
+                    // the client closed the connection
+                    Some(0) => return Ok(()),
+                    Some(count) => read.received(count, connection.now()),
+                    None => {}
                 }
             }
             Action::Wait { wait: Wait::Until { deadline, .. }, .. } => {
@@ -70,8 +73,8 @@ fn serve<C: Connection, U: Units>(connection: &mut C, units: &mut U) -> io::Resu
 ```
 
 A client's loop is the same without the input. It hands the client a request with `send` when a wait
-has room for one, and the client completes the request inside a later poll, through the sink you made
-it with. When the session ends, `end` fails the request that has no answer yet.
+has room for one, and the client completes the request inside a later poll, or at once if it can't be sent, through
+the sink you made it with. When the session ends, `end` fails the request that has no answer yet.
 
 Two examples each run the whole integration on a blocking TCP socket, using only the standard
 library. Start the server, then the client:
