@@ -10,18 +10,17 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::coop::consume_budget;
 
+use rodbus_core::app::Shutdown;
+use rodbus_core::decode::PhysDecodeLevel;
+use rodbus_core::driver::{Fault, MonotonicTime, Read, Transmit, Wait};
+use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
+
 use crate::common::clock::TokioClock;
-use crate::common::end::Fault;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
-use crate::common::time::MonotonicTime;
-use crate::common::token::{Read, Transmit, Wait};
-use crate::decode::PhysDecodeLevel;
-use crate::error::Shutdown;
 use crate::server::control::ServerObserver;
-use crate::server::handler::{lock_handler, RequestHandler, ServerHandlerMap};
-use crate::server::session::{Action, ReplyError, RequestKind, Server, Unit, Units};
-use crate::server::Authorization;
+use crate::server::handler::lock_handler;
+use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
 use crate::{DecodeLevel, UnitId};
 
 /// Runs a server's sessions over the connections or ports it's given, one at a time
@@ -141,15 +140,17 @@ where
         let decode = self.control.decode();
         server.set_decode_level(decode);
         match server.poll(clock.now()) {
-            Action::Transmit { tx } => self.transmit(io, clock, decode.physical, tx).await,
-            Action::Input { input } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
+            Action::Transmit { tx, .. } => self.transmit(io, clock, decode.physical, tx).await,
+            Action::Input { input, .. } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
             Action::Wait {
-                wait: Wait::Read { read, deadline },
+                wait: Wait::Read { read, deadline, .. },
+                ..
             } => self.wait(io, clock, decode, read, deadline).await,
             Action::Wait {
-                wait: Wait::Until(deadline),
+                wait: Wait::Until { deadline, .. },
+                ..
             } => self.wait_until(clock, deadline).await,
-            Action::Close { fault } => Err(SessionEnd::Fault(fault)),
+            Action::Close { fault, .. } => Err(SessionEnd::Fault(fault)),
         }
     }
 
@@ -254,7 +255,6 @@ impl<T: RequestHandler> Units for SessionUnits<T> {
         })
     }
 
-    #[cfg(feature = "serial")]
     fn with_each<F: FnMut(&mut T)>(&mut self, mut f: F) {
         for handler in self.handlers.iter() {
             f(lock_handler(handler).as_mut());

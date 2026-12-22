@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use tracing::Span;
 
+use rodbus_core::decode::DecodeLevel;
+
 use crate::common::phys::PhysLayer;
-use crate::decode::DecodeLevel;
 use crate::serial::SerialSettings;
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
@@ -270,14 +271,14 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::Instant;
 
+    use rodbus_core::app::{RequestErrorKind, Shutdown};
+
     use crate::client::connection::run_connection;
     use crate::client::RequestParam;
-    use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
-    use crate::error::{RequestErrorKind, Shutdown};
+    use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
     use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
-    use crate::common::core_test_support::rtu;
     use crate::serial::test_util::{
         assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
     };

@@ -9,12 +9,14 @@ use std::time::Duration;
 
 use tracing::{Instrument, Span};
 
+use rodbus_core::app::{
+    AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, Shutdown, UnitId,
+};
+use rodbus_core::client::{LimitedWrite, WriteMultiple};
+
 use crate::client::connection::run_connection;
 use crate::client::message::{Command, Request};
 use crate::client::queue::Sender;
-use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::error::*;
-use crate::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::DecodeLevel;
 
 /// How many requests a client built without `max_queued_requests` queues
@@ -106,6 +108,9 @@ pub struct RequestParam {
     /// whatever the channel's limit on consecutive response timeouts.
     ///
     /// A zero timeout is replaced by one millisecond; any other duration is used as given.
+    ///
+    /// [`RequestErrorKind::ResponseTimeout`]: crate::RequestErrorKind::ResponseTimeout
+    /// [`RequestErrorKind::Io`]: crate::RequestErrorKind::Io
     pub response_timeout: Duration,
 }
 
@@ -126,6 +131,8 @@ impl Channel {
     /// called, and until then its requests fail with [`RequestErrorKind::NoConnection`]. One that
     /// is still queued at this call can be sent instead. This returns at once, without waiting for
     /// the connection. It has no effect on a channel that is enabled already or shut down.
+    ///
+    /// [`RequestErrorKind::NoConnection`]: crate::RequestErrorKind::NoConnection
     pub fn enable(&self) {
         self.tx.control().enable();
     }
@@ -141,6 +148,8 @@ impl Channel {
     /// Don't enable the channel again right after this. A request that was still queued can then be
     /// sent on the next connection, and on a serial port a late response to a request that was cut
     /// short can be taken for the response to the next one.
+    ///
+    /// [`RequestErrorKind::NoConnection`]: crate::RequestErrorKind::NoConnection
     pub fn disable(&self) {
         self.tx.control().disable();
     }
@@ -155,6 +164,8 @@ impl Channel {
     /// update it makes, so a [`Listener`](crate::client::Listener) that never completes one keeps
     /// the task alive. Calling this more than once, or after the task has already terminated, has
     /// no effect.
+    ///
+    /// [`RequestErrorKind::Shutdown`]: crate::RequestErrorKind::Shutdown
     pub fn shutdown(&self) {
         self.tx.control().shutdown();
     }
@@ -300,6 +311,8 @@ mod tests {
     use std::future::Future;
 
     use tokio::sync::mpsc::error::TryRecvError;
+
+    use rodbus_core::app::InvalidRange;
 
     use super::*;
     use crate::client::queue::Receiver;

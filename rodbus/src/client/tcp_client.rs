@@ -8,8 +8,9 @@ use std::num::NonZeroUsize;
 
 use tracing::Span;
 
+use rodbus_core::decode::DecodeLevel;
+
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
-use crate::decode::DecodeLevel;
 use crate::retry::RetryStrategy;
 use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
 use crate::ChannelLoggingMode;

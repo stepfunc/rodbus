@@ -19,8 +19,9 @@ use tokio::time::Sleep;
 use tokio_rustls::rustls;
 use tracing::Instrument;
 
+use rodbus_core::server::RequestKind;
+
 use crate::common::phys::{PhysLayer, Socket};
-use crate::server::session::RequestKind;
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler, TcpServer};
 use crate::tcp::server::{Admission, TcpServerConnectionHandler};
@@ -361,6 +362,8 @@ impl RoleAuthorizer {
             RequestKind::WriteMultipleRegisters(range) => {
                 handler.write_multiple_registers(unit_id, range, role)
             }
+            // a function the handler has no method for
+            _ => Authorization::Deny,
         }
     }
 }

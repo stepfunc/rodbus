@@ -12,9 +12,7 @@ pub(crate) mod listener;
 pub(crate) mod message;
 pub(crate) mod options;
 pub(crate) mod queue;
-pub(crate) mod requests;
 pub(crate) mod run_state;
-pub(crate) mod session;
 mod spawn;
 pub(crate) mod task;
 mod tcp_client;
@@ -28,11 +26,12 @@ mod ffi_channel;
 pub use channel::*;
 pub use host_addr::*;
 pub use listener::*;
-pub use requests::write_multiple::WriteMultiple;
 pub use spawn::*;
 pub use tcp_client::*;
 
 pub use crate::retry::*;
+#[doc(inline)]
+pub use rodbus_core::client::WriteMultiple;
 
 #[cfg(feature = "ffi")]
 pub use ffi_channel::*;

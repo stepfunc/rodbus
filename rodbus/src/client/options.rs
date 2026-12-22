@@ -9,8 +9,9 @@
 
 use std::num::NonZeroUsize;
 
+use rodbus_core::decode::DecodeLevel;
+
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
-use crate::decode::DecodeLevel;
 
 /// How verbose to make the event logging of the communication channel itself
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,8 +103,9 @@ impl Default for ClientOptions {
 
 #[cfg(test)]
 mod tests {
+    use rodbus_core::decode::AppDecodeLevel;
+
     use super::*;
-    use crate::decode::AppDecodeLevel;
 
     #[test]
     fn each_client_option_setter_changes_only_its_own_value() {

@@ -1,0 +1,43 @@
+[package]
+name = "rodbus-core"
+version = "1.0.0-M1"
+description = "Sans-I/O Modbus client and server sessions for any runtime, including no_std"
+readme = "README.md"
+
+# inherit from workspace
+authors.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+features = ["std"]
+
+[dependencies]
+scursor = "0.5.0"
+thiserror = { version = "2", default-features = false }
+tracing = { workspace = true }
+
+# serialize dependencies
+serde = { version = "1.0", default-features = false, features = ["derive"], optional = true }
+
+# only for the no-panic check, which sets --cfg rodbus_no_panic
+[target.'cfg(rodbus_no_panic)'.dev-dependencies]
+no-panic = "0.1"
+
+[dev-dependencies]
+# an independent CRC for the tests to check ours against
+crc = "3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[features]
+# I/O errors from std::io, and RequestHandler::wrap
+std = ["tracing/std", "serde?/std"]
+serialization = ["dep:serde"]

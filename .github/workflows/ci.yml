@@ -39,10 +39,17 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy the workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Clippy the core crate with all features (ring)
+      - name: Clippy rodbus with all features (ring)
         run: cargo clippy -p rodbus --all-targets --features ffi,serialization -- -D warnings
-      - name: Clippy the core crate with all features (AWS-LC)
+      - name: Clippy rodbus with all features (AWS-LC)
         run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc,serialization -- -D warnings
+      # every workspace build enables std
+      - name: Clippy the no_std crate and its tests without features
+        run: cargo clippy -p rodbus-core --all-targets -- -D warnings
+      - name: Clippy the no_std crate and its tests with std
+        run: cargo clippy -p rodbus-core --all-targets --features std -- -D warnings
+      - name: Clippy the no_std crate and its tests with serialization
+        run: cargo clippy -p rodbus-core --all-targets --features serialization -- -D warnings
   # Check the feature permutations not built by default
   features:
     strategy:
@@ -69,7 +76,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: features-${{ strategy.job-index }}
-      - name: Clippy the core crate and its tests with the features
+      - name: Clippy rodbus and its tests with the features
         run: cargo clippy -p rodbus --all-targets ${{ matrix.feature-args }} -- -D warnings
       # rodbus is selected too because the FFI crates don't have every feature (serialization)
       - name: Check the FFI crates with the features
@@ -110,6 +117,10 @@ jobs:
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
         run: cargo "+$MSRV" check --locked -p rodbus --no-default-features --features ffi,serial,tls-aws-lc,serialization
+      - name: Check the no_std crate without features
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+        run: cargo "+$MSRV" check --locked -p rodbus-core --all-targets
   # Run the unit tests on Linux; Windows too in the merge queue and for releases
   test:
     # a test that hangs fails the job instead of holding it for GitHub's six-hour default
@@ -133,11 +144,15 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Rust unit tests
         run: cargo test --workspace --features rodbus/ffi,rodbus/serialization
-      - name: Run the core crate's tests with the AWS-LC TLS backend
+      - name: Run rodbus's tests with the AWS-LC TLS backend
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus --no-default-features --features ffi,serial,tls-aws-lc,serialization
-  # Check that a change keeps the core crate's public API semver compatible with the revision it
-  # merges into. Only PRs and merge queue runs targeting main compare: tag pushes, manual runs and
+      # the workspace run enables std, so it never tests the no_std crate without it
+      - name: Run the no_std crate's tests without features
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test -p rodbus-core
+  # Check that a change keeps the public APIs of rodbus and rodbus-core semver compatible with the
+  # revision it merges into. Only PRs and merge queue runs targeting main compare: tag pushes, manual runs and
   # PRs into any other branch, such as 2.0 development and PRs stacked on another PR's branch, skip
   # the comparison, so only the checkout runs there.
   # The checker is pinned, like the toolchain in rust-toolchain.toml, so an upstream release can't
@@ -173,10 +188,46 @@ jobs:
           # (such as X.Y.Z-M3) the tool would skip every check
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      - name: Find whether the base revision has the no_std crate
+        id: core-base
+        if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if git cat-file -e "$BASE:rodbus-core/Cargo.toml"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      # cargo-semver-checks can't follow a re-export into another crate, so it misses one removed
+      - name: Compare rodbus's re-exports of the no_std crate with the base revision
+        if: steps.core-base.outputs.exists == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: .github/scripts/check-core-reexports.sh "$BASE"
+      - name: Compare the no_std crate's public API with the base revision
+        if: steps.core-base.outputs.exists == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+        with:
+          rust-toolchain: manual
+          package: rodbus-core
+          feature-group: only-explicit-features
+          features: std,serialization
+          release-type: minor
+          baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      - name: Compare the no_std crate's public API without std with the base revision
+        if: steps.core-base.outputs.exists == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+        with:
+          rust-toolchain: manual
+          package: rodbus-core
+          # a no_std user sees only this API, so an item moved behind std breaks them even when the
+          # comparison with std passes
+          feature-group: only-explicit-features
+          release-type: minor
+          baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that reading and parsing frames, answering requests, and formatting requests and replies
   # can't panic for any input
-  # (rodbus/src/no_panic_check.rs), with arithmetic overflow checks off as in release and on as in
-  # debug. The proof comes from the optimizer, so it depends on the toolchain rust-toolchain.toml
+  # (rodbus-core/src/no_panic_check/, linked with std as rodbus uses it), with arithmetic overflow
+  # checks off as in release and on as in debug. The proof comes from the optimizer, so it depends on the toolchain rust-toolchain.toml
   # pins: a new one can lose an optimization and fail the link without any change to the code.
   # After each link the script lists the binary's tests and compares them with the expected
   # harnesses, since a link without them would also pass. Then it requires the canary to fail to
@@ -231,7 +282,7 @@ jobs:
       - name: Build FFI and JNI
         run: cargo build --release -p rodbus-ffi-c -p rodbus-ffi-java
       - name: Build Rustdoc
-        run: cargo doc -p rodbus --no-deps
+        run: cargo doc -p rodbus -p rodbus-core --no-deps
       - name: C bindings
         run: cargo run --bin rodbus-bindings -- --c --doxygen --no-tests
       - name: .NET bindings
@@ -536,6 +587,9 @@ jobs:
             echo "❌ tag ${GITHUB_REF_NAME} doesn't match the crate version $VERSION"
             exit 1
           fi
+      # here, since the bindings are published by jobs that don't wait for crates.io
+      - name: Check that a published rodbus-core didn't change without a new version
+        run: .github/scripts/check-core-release.sh
 
   release-docs:
     needs: [release-check]
@@ -747,31 +801,44 @@ jobs:
           persist-credentials: false
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
-      - name: Check whether this version is already published
+      # rodbus-core has its own version, so a release of rodbus may find it published already
+      - name: Check whether these versions are already published
         id: published
         run: |
-          VERSION=${GITHUB_REF_NAME}
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --retry 5 --retry-all-errors \
-            -A "stepfunc/rodbus release workflow" "https://crates.io/api/v1/crates/rodbus/$VERSION")
-          case "$STATUS" in
-            200)
-              echo "✅ rodbus $VERSION already published to crates.io - skipping"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              echo "Publishing rodbus $VERSION to crates.io..."
-              ;;
-            *)
-              echo "❌ crates.io returned HTTP $STATUS"
-              exit 1
-              ;;
-          esac
+          check() {
+            local crate="$1" version="$2" status
+            status=$(curl -s -o /dev/null -w "%{http_code}" --retry 5 --retry-all-errors \
+              -A "stepfunc/rodbus release workflow" "https://crates.io/api/v1/crates/$crate/$version")
+            case "$status" in
+              200)
+                echo "✅ $crate $version already published to crates.io - skipping"
+                ;;
+              404)
+                echo "Publishing $crate $version to crates.io..."
+                echo "$crate=true" >> "$GITHUB_OUTPUT"
+                echo "any=true" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "❌ crates.io returned HTTP $status for $crate"
+                exit 1
+                ;;
+            esac
+          }
+          CORE=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rodbus-core") | .version')
+          check rodbus-core "$CORE"
+          check rodbus "$GITHUB_REF_NAME"
       - name: Authenticate with crates.io
-        if: steps.published.outputs.skip != 'true'
+        if: steps.published.outputs.any == 'true'
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish to crates.io
-        if: steps.published.outputs.skip != 'true'
+      # first, since rodbus depends on this exact version; cargo waits until the index has it
+      - name: Publish rodbus-core to crates.io
+        if: steps.published.outputs.rodbus-core == 'true'
+        run: cargo publish -p rodbus-core
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - name: Publish rodbus to crates.io
+        if: steps.published.outputs.rodbus == 'true'
         run: cargo publish -p rodbus
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

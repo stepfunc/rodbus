@@ -18,14 +18,14 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-scursor = "0.5.0"
-thiserror = { version = "2", default-features = false }
+rodbus-core = { path = "../rodbus-core", version = "=1.0.0-M1", features = ["std"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
 tokio-util = { workspace = true }
-tracing = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
 
 # TLS dependencies
 der = { version = "0.8", default-features = false, optional = true }
+thiserror = { version = "2", default-features = false, optional = true }
 sfio-rustls-config = { version = "0.4", default-features = false, optional = true }
 tokio-rustls = { version = "0.26", features = ["tls12"], default-features = false, optional = true }
 
@@ -34,10 +34,6 @@ tokio-serial = { version = "5.4", default-features = false, optional = true }
 
 # serialize dependencies
 serde = { version = "1.0", default-features = false, features = ["derive", "std"], optional = true}
-
-# only for the no-panic check, which sets --cfg rodbus_no_panic
-[target.'cfg(rodbus_no_panic)'.dev-dependencies]
-no-panic = "0.1"
 
 [dev-dependencies]
 # an independent CRC for the tests to check ours against
@@ -49,10 +45,10 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 default = ["tls", "serial"]
 ffi = []
-enable-tls = ["dep:der", "tokio-rustls"]
+enable-tls = ["dep:der", "dep:thiserror", "tokio-rustls"]
 tls = ["enable-tls", "sfio-rustls-config/crypto-ring"]
 tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc"]
 serial = ["crc", "tokio-serial"]
 # Does nothing: the crc dependency it enabled is gone, and the feature stays so that the feature set is unchanged
 crc = []
-serialization = ["serde"]
+serialization = ["serde", "rodbus-core/serialization"]

@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::session::{self, Complete, Completions};
-use crate::decode::DecodeLevel;
-use crate::error::{RequestError, Shutdown};
-use crate::types::{BitIterator, Indexed, RegisterIterator};
+use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
+use rodbus_core::app::{RequestError, Shutdown};
+use rodbus_core::client::{Complete, Completions};
+use rodbus_core::decode::DecodeLevel;
 
 pub(crate) enum Command {
     /// Execute a Modbus request
@@ -18,7 +18,7 @@ pub(crate) enum Command {
 
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
 /// `FfiChannel`), whose results go to their promises
-pub(crate) type Request = session::Request<Promises>;
+pub(crate) type Request = rodbus_core::client::Request<Promises>;
 
 /// The promises that complete the requests of both front ends
 pub(crate) enum Promises {}
@@ -118,32 +118,20 @@ where
     }
 }
 
-/// The type of the values a [`ReadPromise`] delivers: how a callback borrows them, and how the Rust
-/// API's oneshot owns them
+/// The type of the values a [`ReadPromise`] delivers
 pub(crate) trait ReadValues: Sized {
     /// The values, borrowed from the frame that holds them
-    type Iter<'a>;
-
-    /// The values for the oneshot
-    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self>>;
+    type Iter<'a>: Iterator<Item = Indexed<Self>>;
 }
 
 /// A coil or a discrete input
 impl ReadValues for bool {
     type Iter<'a> = BitIterator<'a>;
-
-    fn collect(iter: BitIterator) -> Vec<Indexed<bool>> {
-        iter.collect()
-    }
 }
 
 /// A holding or an input register
 impl ReadValues for u16 {
     type Iter<'a> = RegisterIterator<'a>;
-
-    fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
-        iter.collect_vec()
-    }
 }
 
 /// The promise of a read of coils or discrete inputs
@@ -202,7 +190,7 @@ impl<V: ReadValues> ReadPromise<V> {
         if let Some(inner) = self.inner.take() {
             match inner {
                 ReadPromiseInner::Oneshot(tx) => {
-                    tx.send(result.map(V::collect)).ok();
+                    tx.send(result.map(Iterator::collect)).ok();
                 }
                 ReadPromiseInner::Boxed(callback) => callback(result),
             }
@@ -228,11 +216,12 @@ mod tests {
 
     use tokio::sync::oneshot;
 
+    use rodbus_core::app::{
+        AddressRange, ExceptionCode, ReadBitsRange, ReadRegistersRange, RequestErrorKind, UnitId,
+    };
+
     use super::*;
     use crate::client::test_support::{answer, Completions};
-    use crate::error::AduParseError;
-    use crate::exception::ExceptionCode;
-    use crate::types::{AddressRange, ReadBitsRange, ReadRegistersRange, UnitId};
 
     const UNIT: UnitId = UnitId { value: 1 };
     const TIMEOUT: Duration = Duration::from_secs(1);
@@ -305,15 +294,16 @@ mod tests {
     // does, through either form of a read or a write
     #[test]
     fn an_exception_and_a_malformed_response_are_delivered_through_a_oneshot_and_a_callback() {
-        let exception = RequestError::from(ExceptionCode::IllegalDataAddress);
-        let malformed = RequestError::from(AduParseError::InsufficientBytes);
-        for (read, write, error) in [
+        let exception = RequestErrorKind::Exception(ExceptionCode::IllegalDataAddress);
+        for (read, write, kind) in [
             (&[0x81, 0x02][..], &[0x85, 0x02][..], exception),
-            (&[0x01], &[0x05], malformed),
+            (&[0x01], &[0x05], RequestErrorKind::BadResponse),
         ] {
             let (tx, mut rx) = oneshot::channel();
             answer(read_coils(tx.into()), read);
-            assert_eq!(rx.try_recv(), Ok(Err(error)));
+            let error = rx.try_recv().unwrap().unwrap_err();
+            assert_eq!(error.kind(), kind);
+            // the same cause through every other promise
             let bits = Completions::new();
             answer(read_coils(BitsPromise::new(bits.bits())), read);
             assert_eq!(bits.take(), [Err(error)]);

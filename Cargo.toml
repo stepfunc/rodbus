@@ -3,6 +3,7 @@ resolver = "2"
 
 members = [
   "rodbus",
+  "rodbus-core",
   "rodbus-client",
   # example binaries
   "examples/client",
@@ -25,17 +26,17 @@ sfio-tracing-ffi = "0.9.0"
 tokio = "1.44"
 tokio-util = "0.7.5"
 tokio-stream = "0.1"
-tracing = "0.1"
+tracing = { version = "0.1", default-features = false }
 tracing-subscriber = "0.3"
 
 [workspace.package]
-authors = ["Step Function I/O LLC <info@stepfunc.io>>"]
+authors = ["Step Function I/O LLC <info@stepfunc.io>"]
 rust-version = "1.94"
 edition = "2021"
 license-file = "LICENSE.txt"
 homepage = "https://stepfunc.io/products/libraries/modbus/"
 repository = "https://github.com/stepfunc/rodbus"
-keywords = ["dnp3", "ics", "scada", "security"]
+keywords = ["modbus", "ics", "scada", "security"]
 categories = ["network-programming"]
 
 [workspace.lints.rust]

@@ -4,13 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::fmt::Write;
 use std::io::ErrorKind;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::common::frame::format_bytes;
-use crate::decode::PhysDecodeLevel;
+use rodbus_core::decode::PhysDecodeLevel;
 
 /// How long a write may take
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -157,7 +157,7 @@ impl PhysLayer {
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
         };
 
-        if decode_level.enabled() {
+        if logs_reads_and_writes(decode_level) {
             if let Some(x) = buffer.get(0..length) {
                 tracing::info!("PHYS RX - {}", PhysDisplay::new(decode_level, x))
             }
@@ -216,9 +216,25 @@ async fn write_flushed<S: tokio::io::AsyncWrite + Unpin>(
     stream.flush().await
 }
 
+/// Whether `level` logs the length of what is read and written
+fn logs_reads_and_writes(level: PhysDecodeLevel) -> bool {
+    match level {
+        PhysDecodeLevel::Nothing => false,
+        PhysDecodeLevel::Length | PhysDecodeLevel::Data => true,
+    }
+}
+
+/// Whether `level` logs the bytes read and written as well as their length
+fn logs_data(level: PhysDecodeLevel) -> bool {
+    match level {
+        PhysDecodeLevel::Nothing | PhysDecodeLevel::Length => false,
+        PhysDecodeLevel::Data => true,
+    }
+}
+
 /// Log a write of `data` at `level`
 fn log_tx(level: PhysDecodeLevel, data: &[u8]) {
-    if level.enabled() {
+    if logs_reads_and_writes(level) {
         tracing::info!("PHYS TX - {}", PhysDisplay::new(level, data));
     }
 }
@@ -237,11 +253,33 @@ impl<'a> PhysDisplay<'a> {
 impl<'a> std::fmt::Display for PhysDisplay<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{} bytes", self.data.len())?;
-        if self.level.data_enabled() {
+        if logs_data(self.level) {
             format_bytes(f, self.data)?;
         }
         Ok(())
     }
+}
+
+/// How many bytes a line of decoded bytes shows
+const BYTES_PER_DECODE_LINE: usize = 18;
+
+/// Write `bytes` in hex, on lines of their own of [`BYTES_PER_DECODE_LINE`] each
+fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
+    let (lines, last) = bytes.as_chunks::<BYTES_PER_DECODE_LINE>();
+    // the bytes after the whole lines, if there are any, make a shorter last line
+    let last = (!last.is_empty()).then_some(last);
+    for line in lines.iter().map(|line| line.as_slice()).chain(last) {
+        writeln!(f)?;
+        let mut first = true;
+        for byte in line {
+            if !first {
+                f.write_char(' ')?;
+            }
+            first = false;
+            write!(f, "{byte:02X?}")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

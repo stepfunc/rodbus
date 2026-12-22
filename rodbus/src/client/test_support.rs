@@ -6,20 +6,22 @@
 
 //! Test helpers shared by the client's tests
 
+use std::io::{ErrorKind, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::client::message::{Command, Promises, Request};
+use rodbus_core::app::ReadBitsRange;
+use rodbus_core::client::{Action, Client};
+use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
+
+use crate::client::message::{BitsPromise, Command, Promises, Request};
 use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
-use crate::client::session::{Action, Client};
 use crate::client::{Channel, RequestParam};
-use crate::common::core_harness::fill;
-use crate::common::core_test_support::mbap;
-use crate::common::time::MonotonicTime;
-use crate::common::token::{Read, Wait};
+use crate::common::test_support::mbap;
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
 
 /// Records every completion of the callbacks it hands out
@@ -92,6 +94,15 @@ pub(crate) fn read_coils(
     })
 }
 
+/// What a request fails with when its session ends with an I/O error of `kind`
+pub(crate) fn io_error(kind: ErrorKind) -> RequestError {
+    let (tx, mut rx) = oneshot::channel();
+    let range = ReadBitsRange::new(AddressRange::try_from(7, 2).unwrap()).unwrap();
+    let request = Request::read_coils(UnitId::new(1), Duration::ZERO, range, BitsPromise::from(tx));
+    request.fail(EndReason::Io(kind.into()));
+    rx.try_recv().unwrap().unwrap_err()
+}
+
 /// Disable `channel` or shut it down, as `reason` says
 pub(crate) fn stop(channel: &Channel, reason: StopReason) {
     match reason {
@@ -105,7 +116,7 @@ pub(crate) fn stop(channel: &Channel, reason: StopReason) {
 fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
     let mut client = Client::tcp(None);
     assert!(client.send(request).is_ok(), "a new session has room");
-    let Action::Transmit { tx } = client.poll(MonotonicTime::default()) else {
+    let Action::Transmit { tx, .. } = client.poll(MonotonicTime::default()) else {
         panic!("the session didn't write the request");
     };
     let frame = tx.chunk().to_vec();
@@ -117,7 +128,8 @@ fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
 fn wait(client: &mut Client<Promises>) -> (Read<'_, Client<Promises>>, Option<MonotonicTime>) {
     match client.poll(MonotonicTime::default()) {
         Action::Wait {
-            wait: Wait::Read { read, deadline },
+            wait: Wait::Read { read, deadline, .. },
+            ..
         } => (read, deadline),
         _ => panic!("the session didn't wait for more"),
     }
@@ -143,13 +155,13 @@ pub(crate) fn unit_and_timeout(request: Request) -> (u8, Option<Duration>) {
 /// Answer `request` with the PDU `response`
 pub(crate) fn answer(request: Request, response: &[u8]) {
     let (mut client, frame) = send(request);
-    let (read, _) = wait(&mut client);
+    let (mut read, _) = wait(&mut client);
     let answer = mbap(u16::from_be_bytes([frame[0], frame[1]]), frame[6], response);
-    assert_eq!(
-        fill(read, &answer, MonotonicTime::default()),
-        answer.len(),
-        "a new session has space for a frame"
-    );
+    let mut space = read.space();
+    space
+        .write_all(&answer)
+        .expect("a new session has space for a frame");
+    read.received(answer.len(), MonotonicTime::default());
     let (read, _) = wait(&mut client);
     assert!(read.has_room(), "the session took no answer");
 }
