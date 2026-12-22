@@ -43,13 +43,18 @@ jobs:
         run: cargo clippy -p rodbus --all-targets --features ffi,serialization -- -D warnings
       - name: Clippy rodbus with all features (AWS-LC)
         run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc,serialization -- -D warnings
-      # every workspace build enables std and tracing; without tracing its logging compiles to nothing
+      # every workspace build enables std and tracing; without tracing or log its logging compiles to nothing
       - name: Clippy the no_std crate and its tests without features
         run: cargo clippy -p rodbus-core --all-targets -- -D warnings
       - name: Clippy the no_std crate and its tests with std
         run: cargo clippy -p rodbus-core --all-targets --features std -- -D warnings
       - name: Clippy the no_std crate and its tests with tracing
         run: cargo clippy -p rodbus-core --all-targets --features tracing -- -D warnings
+      # no workspace build logs with log: it can't be enabled with tracing, which rodbus enables
+      - name: Clippy the no_std crate and its tests with log
+        run: cargo clippy -p rodbus-core --all-targets --features log -- -D warnings
+      - name: Clippy the no_std crate and its tests with std and log
+        run: cargo clippy -p rodbus-core --all-targets --features std,log -- -D warnings
       - name: Clippy the no_std crate and its tests with serialization
         run: cargo clippy -p rodbus-core --all-targets --features serialization -- -D warnings
   # Check the feature permutations not built by default
@@ -159,6 +164,7 @@ jobs:
       - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
+          # cargo tree builds nothing, so it can enable both tracing and log, which don't build together
           tree=$(cargo tree -p rodbus-core --all-features --target all --prefix none)
           if grep -E '^tokio' <<< "$tree"; then
             echo "rodbus-core depends on Tokio" >&2
@@ -296,6 +302,8 @@ jobs:
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf
       - name: Build it again with tracing
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features tracing
+      - name: Build it again with log
+        run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features log
       - name: Build it again with serialization
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features serialization
   # Everything below builds the bindings and their packages: in the merge queue, for release tags and
