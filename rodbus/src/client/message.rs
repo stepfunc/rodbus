@@ -230,6 +230,8 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{answer, Completions};
+    use crate::error::AduParseError;
+    use crate::exception::ExceptionCode;
     use crate::types::{AddressRange, ReadBitsRange, ReadRegistersRange, UnitId};
 
     const UNIT: UnitId = UnitId { value: 1 };
@@ -297,5 +299,31 @@ mod tests {
         let coil = Completions::new();
         answer(write_coil(Promise::new(coil.callback())), &response);
         assert_eq!(coil.take(), [expected]);
+    }
+
+    // catches a promise that delivers another error than its request failed with, as a session's end
+    // does, through either form of a read or a write
+    #[test]
+    fn an_exception_and_a_malformed_response_are_delivered_through_a_oneshot_and_a_callback() {
+        let exception = RequestError::from(ExceptionCode::IllegalDataAddress);
+        let malformed = RequestError::from(AduParseError::InsufficientBytes);
+        for (read, write, error) in [
+            (&[0x81, 0x02][..], &[0x85, 0x02][..], exception),
+            (&[0x01], &[0x05], malformed),
+        ] {
+            let (tx, mut rx) = oneshot::channel();
+            answer(read_coils(tx.into()), read);
+            assert_eq!(rx.try_recv(), Ok(Err(error)));
+            let bits = Completions::new();
+            answer(read_coils(BitsPromise::new(bits.bits())), read);
+            assert_eq!(bits.take(), [Err(error)]);
+
+            let (tx, mut rx) = oneshot::channel();
+            answer(write_coil(tx.into()), write);
+            assert_eq!(rx.try_recv(), Ok(Err(error)));
+            let coil = Completions::new();
+            answer(write_coil(Promise::new(coil.callback())), write);
+            assert_eq!(coil.take(), [Err(error)]);
+        }
     }
 }
