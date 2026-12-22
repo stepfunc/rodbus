@@ -10,6 +10,8 @@ pub(crate) mod traits;
 pub(crate) mod bits;
 pub(crate) mod buffer;
 pub(crate) mod cancellation;
+#[cfg(test)]
+pub(crate) mod core_harness;
 pub(crate) mod deadline;
 pub(crate) mod frame;
 pub(crate) mod io;

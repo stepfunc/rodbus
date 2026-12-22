@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::common::core_harness::fill;
 use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
