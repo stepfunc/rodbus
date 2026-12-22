@@ -66,13 +66,9 @@
 //!#[tokio::main(flavor = "multi_thread")]
 //!async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!
-//!    let channel = spawn_tcp_client_task(
-//!        HostAddr::ip("127.0.0.1".parse()?, 502),
-//!        10,
-//!        default_retry_strategy(),
-//!        DecodeLevel::default(),
-//!        None
-//!    );
+//!    // create a client and spawn its task, which ends when every handle of `channel` is dropped
+//!    let (channel, task) = TcpClient::new(HostAddr::ip("127.0.0.1".parse()?, 502)).task();
+//!    tokio::spawn(task.run());
 //!
 //!    channel.enable().await?;
 //!

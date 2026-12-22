@@ -12,8 +12,8 @@ Create an RTU client channel using the `create_rtu` method. Like a [TCP client](
 disabled: it doesn't open the serial port until you call `enable`.
 
 :::note
-In Rust, you can use `spawn_rtu_client_task` to create a channel and spawn its task in the current runtime.
-Otherwise, `create_rtu_client_task` returns the `Channel` and a `ClientTask`; spawn `task.run()` when ready.
+In Rust, build an `RtuClient`, whose `task` method returns the `Channel` and the client's task, and spawn the `run()` future of
+that task. Its settings other than the serial port are optional.
 :::
 
 <Tabs

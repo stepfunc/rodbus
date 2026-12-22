@@ -135,13 +135,10 @@ async fn test_requests_and_responses() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let listener = ClientStateListener { tx };
 
-    let channel = spawn_tcp_client_task(
-        HostAddr::ip(addr.ip(), addr.port()),
-        10,
-        default_retry_strategy(),
-        DecodeLevel::default(),
-        Some(Box::new(listener)),
-    );
+    let (channel, task) = TcpClient::new(addr.into())
+        .listener(Box::new(listener))
+        .task();
+    tokio::spawn(task.run());
 
     channel.enable().await.unwrap();
 

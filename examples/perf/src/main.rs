@@ -103,17 +103,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..args.sessions.get() {
         let (tx, mut rx) = tokio::sync::watch::channel(ClientState::Disabled);
         let listener = ConnectListener { tx };
-        let channel = spawn_tcp_client_task(
-            addr.into(),
-            10,
-            default_retry_strategy(),
-            DecodeLevel::new(
-                AppDecodeLevel::Nothing,
-                FrameDecodeLevel::Nothing,
-                PhysDecodeLevel::Nothing,
-            ),
-            Some(Box::new(listener)),
-        );
+        let (channel, task) = TcpClient::new(addr.into())
+            .listener(Box::new(listener))
+            .task();
+        tokio::spawn(task.run());
         channel.enable().await.unwrap();
         wait_for_connected(&mut rx).await;
         let params = RequestParam::new(UnitId::new(1), Duration::from_secs(1));

@@ -7,7 +7,7 @@
 //! Command-line Modbus client
 
 use std::net::{AddrParseError, SocketAddr};
-use std::num::ParseIntError;
+use std::num::{NonZeroUsize, ParseIntError};
 use std::str::{FromStr, ParseBoolError};
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use thiserror::Error;
 
 const CHANNEL_BUFFER_SIZE: usize = 32;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_QUEUED_REQUESTS: usize = 1;
+const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::MIN;
 
 #[derive(Debug, Error)]
 enum Error {
@@ -318,13 +318,12 @@ async fn setup_channel(mode: Mode) -> Result<(Channel, Command), Error> {
 
 async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
     let (listener, mut rx) = StateListener::create();
-    let channel = spawn_tcp_client_task(
-        HostAddr::ip(host.ip(), host.port()),
-        MAX_QUEUED_REQUESTS,
-        default_retry_strategy(),
-        AppDecodeLevel::DataValues.into(),
-        Some(Box::new(listener)),
-    );
+    let (channel, task) = TcpClient::new(host.into())
+        .max_queued_requests(MAX_QUEUED_REQUESTS)
+        .decode_level(AppDecodeLevel::DataValues.into())
+        .listener(Box::new(listener))
+        .task();
+    tokio::spawn(task.run());
 
     channel.enable().await?;
 
@@ -343,18 +342,16 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
 async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Channel, Error> {
     let settings: SerialSettings = settings.into();
     let (listener, mut rx) = StateListener::create();
-    let channel = spawn_rtu_client_task(
-        &path,
-        settings,
-        MAX_QUEUED_REQUESTS,
-        default_retry_strategy(),
-        DecodeLevel {
+    let (channel, task) = RtuClient::new(path, settings)
+        .max_queued_requests(MAX_QUEUED_REQUESTS)
+        .decode_level(DecodeLevel {
             app: AppDecodeLevel::DataHeaders,
             frame: FrameDecodeLevel::Nothing,
             physical: PhysDecodeLevel::Nothing,
-        },
-        Some(Box::new(listener)),
-    );
+        })
+        .listener(Box::new(listener))
+        .task();
+    tokio::spawn(task.run());
 
     channel.enable().await?;
 

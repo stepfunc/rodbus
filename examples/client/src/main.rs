@@ -12,6 +12,7 @@
 
 use std::error::Error;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::exit;
 use std::time::Duration;
@@ -27,7 +28,7 @@ const UNIT_ID: u8 = 1;
 const TCP_ENDPOINT: &str = "127.0.0.1:502";
 const TLS_ENDPOINT: &str = "127.0.0.1:802";
 const SERIAL_PORT: &str = "/dev/ttySIM0";
-const MAX_QUEUED_REQUESTS: usize = 10;
+const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 // ANCHOR: runtime_init
@@ -85,17 +86,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 fn create_tcp_channel(endpoint: SocketAddr) -> Channel {
     // ANCHOR: create_tcp_channel
-    let channel = spawn_tcp_client_task(
-        HostAddr::ip(endpoint.ip(), endpoint.port()),
-        MAX_QUEUED_REQUESTS,
-        default_retry_strategy(),
-        DecodeLevel::new(
+    let (channel, task) = TcpClient::new(endpoint.into())
+        .max_queued_requests(MAX_QUEUED_REQUESTS)
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-        Some(Box::new(ClientStateListener)),
-    );
+        ))
+        .listener(Box::new(ClientStateListener))
+        .task();
+    tokio::spawn(task.run());
     // ANCHOR_END: create_tcp_channel
 
     channel
@@ -103,18 +103,16 @@ fn create_tcp_channel(endpoint: SocketAddr) -> Channel {
 
 fn create_rtu_channel(path: &str) -> Channel {
     // ANCHOR: create_rtu_channel
-    let channel = spawn_rtu_client_task(
-        path,                              // path
-        rodbus::SerialSettings::default(), // serial settings
-        MAX_QUEUED_REQUESTS,               // max queued requests
-        default_retry_strategy(),          // retry delays
-        DecodeLevel::new(
+    let (channel, task) = RtuClient::new(path, SerialSettings::default())
+        .max_queued_requests(MAX_QUEUED_REQUESTS)
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-        Some(Box::new(PortStateListener)),
-    );
+        ))
+        .listener(Box::new(PortStateListener))
+        .task();
+    tokio::spawn(task.run());
     // ANCHOR_END: create_rtu_channel
 
     channel
@@ -122,18 +120,17 @@ fn create_rtu_channel(path: &str) -> Channel {
 
 fn create_tls_channel(endpoint: SocketAddr, tls_config: TlsClientConfig) -> Channel {
     // ANCHOR: create_tls_channel
-    let channel = spawn_tls_client_task(
-        HostAddr::ip(endpoint.ip(), endpoint.port()),
-        MAX_QUEUED_REQUESTS,
-        default_retry_strategy(),
-        tls_config,
-        DecodeLevel::new(
+    let (channel, task) = TcpClient::new(endpoint.into())
+        .tls(tls_config)
+        .max_queued_requests(MAX_QUEUED_REQUESTS)
+        .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
-        ),
-        Some(Box::new(ClientStateListener)),
-    );
+        ))
+        .listener(Box::new(ClientStateListener))
+        .task();
+    tokio::spawn(task.run());
     // ANCHOR_END: create_tls_channel
 
     channel
