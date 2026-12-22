@@ -358,7 +358,9 @@ mod tests {
 
     use super::*;
     use crate::client::{Channel, RequestParam, WriteMultiple};
-    use crate::common::test_support::{localhost_listener, mbap, watchdog};
+    use crate::common::test_support::{
+        localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
+    };
     use crate::decode::AppDecodeLevel;
     use crate::error::{AduParseError, FrameParseError};
     use crate::types::{AddressRange, UnitId};
@@ -378,15 +380,6 @@ mod tests {
 
     /// The PDU of a response to [`READ_COILS`]: coil 7 on, coil 8 off
     const COILS_ON_OFF: [u8; 3] = [0x01, 0x01, 0b01];
-
-    /// The PDU of a read of the holding register at 0x10
-    const READ_REGISTER: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
-
-    /// The PDU of a response to [`READ_REGISTER`] with `value`
-    fn register_value(value: u16) -> [u8; 4] {
-        let [high, low] = value.to_be_bytes();
-        [0x03, 0x02, high, low]
-    }
 
     /// How to build a client loop under test
     struct Setup {

@@ -116,3 +116,14 @@ pub(crate) fn fill<C: Core>(mut read: Read<'_, C>, bytes: &[u8], now: MonotonicT
     }
     count
 }
+
+/// The time `ms` milliseconds after the epoch
+pub(crate) fn at(ms: u64) -> MonotonicTime {
+    MonotonicTime::from_elapsed(Duration::from_millis(ms))
+}
+
+/// The time `after` past `time`
+#[cfg(feature = "serial")]
+pub(crate) fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
+    time.checked_add(after).unwrap()
+}

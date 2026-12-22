@@ -14,8 +14,8 @@ use super::*;
 use crate::client::message::{Promises, Request, RequestDetails};
 use crate::client::requests::read_registers;
 use crate::client::test_support::Completions as Results;
-use crate::common::core_harness::fill;
-use crate::common::test_support::mbap;
+use crate::common::core_harness::{at, fill};
+use crate::common::test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::error::{FrameParseError, RequestError};
@@ -27,15 +27,6 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The smallest step of the clock
 const INSTANT: Duration = Duration::from_nanos(1);
-
-/// The PDU of a read of the holding register at 0x10
-const READ_REGISTER: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
-
-/// The PDU of a response to [`READ_REGISTER`] with `value`
-fn register_value(value: u16) -> [u8; 4] {
-    let [high, low] = value.to_be_bytes();
-    [0x03, 0x02, high, low]
-}
 
 /// What reads of registers completed with, in order
 type Reads = Results<Vec<Indexed<u16>>>;
@@ -103,11 +94,6 @@ fn waits_until(deadline: MonotonicTime) -> Polled {
         has_room: false,
         deadline: Some(deadline),
     }
-}
-
-/// The time `ms` milliseconds after the epoch
-fn at(ms: u64) -> MonotonicTime {
-    MonotonicTime::from_elapsed(Duration::from_millis(ms))
 }
 
 /// What `client` offers when polled at `now`
@@ -360,6 +346,7 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 mod rtu {
     use super::*;
     use crate::client::message::Promise;
+    use crate::common::core_harness::plus;
     use crate::common::frame::{FrameDestination, FrameHeader};
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::serial::timing::MIN_RTU_SILENCE;
@@ -370,11 +357,6 @@ mod rtu {
 
     /// How long a request of 8 bytes, as all of the tests' are, takes to send
     const SENDING: Duration = CHAR_TIME.saturating_mul(8);
-
-    /// The time `after` past `time`
-    fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
-        time.checked_add(after).unwrap()
-    }
 
     /// A write of 0x1234 to the holding register at 0x10 of `unit`, whose result goes to `writes`
     fn write_register(writes: &Results<Indexed<u16>>, unit: u8) -> Request {

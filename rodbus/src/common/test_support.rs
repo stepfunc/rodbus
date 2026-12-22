@@ -60,6 +60,15 @@ pub(crate) const SINGLE_REGISTER_WRITE: (Indexed<u16>, [u8; 4]) = (
     [0x00, 0x01, 0x00, 0x03],
 );
 
+/// The PDU of a read of the holding register at 0x10
+pub(crate) const READ_REGISTER: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
+
+/// The PDU of the response to [`READ_REGISTER`] when the register holds `value`
+pub(crate) const fn register_value(value: u16) -> [u8; 4] {
+    let [high, low] = value.to_be_bytes();
+    [0x03, 0x02, high, low]
+}
+
 /// How long a test may run in wall-clock time before [`watchdog`] fails it
 const WATCHDOG: Duration = Duration::from_secs(30);
 

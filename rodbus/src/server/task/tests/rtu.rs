@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::harness::*;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, Stop};
+use crate::common::test_support::{decode_every_layer, Stop, READ_REGISTER};
 use crate::decode::DecodeLevel;
 use crate::serial::test_util::{assert_waited, rtu, with_crc, T3_5_AT_1200 as T3_5, T3_5_AT_9600};
 use crate::serial::SerialSettings;
@@ -105,7 +105,7 @@ const QUIET: Duration = Duration::from_secs(1);
 #[test]
 fn an_rtu_session_answers_requests_after_bytes_that_cant_start_a_frame() {
     let mut harness = rtu_values_core();
-    let request = rtu(1, &READ_REGISTER_0X10);
+    let request = rtu(1, &READ_REGISTER);
     let reply = rtu(1, &REGISTER_0X10);
     // each of these bytes is dropped on its own: the first two because 0xA5 isn't a function
     // code, the last because the read of coils it would start with the request's unit id as its
@@ -195,7 +195,7 @@ async fn an_rtu_reply_starts_once_the_line_has_been_quiet_for_t3_5_after_the_req
         // long after the port opened, so only the request decides the wait
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
+        peer.write_all(&rtu(1, &READ_REGISTER)).await.unwrap();
         let sent = Instant::now();
         let (started, _) = read_reply(&mut peer, &rtu(1, &REGISTER_0X10)).await;
         assert_waited(started.duration_since(sent), T3_5);
@@ -215,7 +215,7 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
         let first = rtu(1, &[0x03, 0x00, 0x10, 0x00, 0x28]);
         let values = (0x10u16..0x38).flat_map(u16::to_be_bytes);
         let first_reply = rtu(1, &[0x03, 80].into_iter().chain(values).collect::<Vec<_>>());
-        peer.write_all(&[first, rtu(1, &READ_REGISTER_0X10)].concat())
+        peer.write_all(&[first, rtu(1, &READ_REGISTER)].concat())
             .await
             .unwrap();
 
@@ -291,7 +291,7 @@ async fn a_stop_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() 
             let (local, mut peer) = tokio::io::duplex(64);
             let task =
                 tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-            peer.write_all(&rtu(1, &READ_REGISTER_0X10)).await.unwrap();
+            peer.write_all(&rtu(1, &READ_REGISTER)).await.unwrap();
             tokio::time::sleep(Duration::from_millis(10)).await;
             let stopped = Instant::now();
 
