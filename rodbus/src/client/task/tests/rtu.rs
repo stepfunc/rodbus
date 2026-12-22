@@ -56,6 +56,25 @@ async fn an_rtu_request_that_cant_be_written_ends_the_session_at_the_write_timeo
     .await;
 }
 
+// catches a loop that takes the queue before the read, so that a late response already waiting on
+// the port is read only once the next request is written, and answers it
+#[tokio::test(start_paused = true)]
+async fn a_response_waiting_on_the_port_doesnt_answer_a_request_queued_with_it() {
+    watchdog(async {
+        let (channel, client_loop) = Setup::rtu().build();
+        let request = read_register(&channel, 1);
+        // the request is queued before the loop first runs
+        tokio::task::yield_now().await;
+        let mut session = Session::run(client_loop, PIPE);
+        session.send(&rtu(1, &register_value(0x1111))).await;
+
+        session.expect(&rtu(1, &READ_REGISTER)).await;
+        session.send(&rtu(1, &register_value(0x2222))).await;
+        assert_eq!(request.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x2222)]));
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_rtu_response_after_bytes_that_cant_start_a_frame_is_read() {
     watchdog(async {

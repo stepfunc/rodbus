@@ -796,6 +796,25 @@ mod tests {
         .await;
     }
 
+    // catches a loop that loses a setting it takes with a read
+    #[tokio::test(start_paused = true)]
+    async fn a_decode_level_taken_with_a_read_is_set() {
+        watchdog(async {
+            let (channel, mut client_loop) = Setup::tcp().build();
+            // a session runs once the channel is enabled; a setting received while disabled ends it
+            client_loop.change_setting(Setting::Enable);
+            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            channel.set_decode_level(level).await.unwrap();
+
+            // the level is queued and the frame waits on the socket before the loop first runs
+            let mut session = Session::run(client_loop, PIPE);
+            session.send(&mbap(7, 1, &COILS_ON_OFF)).await;
+            let (_, client_loop) = session.hang_up().await;
+            assert_eq!(client_loop.decode, level);
+        })
+        .await;
+    }
+
     /// A session whose peer keeps the socket readable for as long as the session runs
     struct Flooded {
         channel: Channel,

@@ -185,6 +185,22 @@ fn an_answer_read_wins_over_a_deadline_due_at_the_same_poll() {
     assert_eq!(reads.take(), [holds(0x1111)]);
 }
 
+// catches a poll that runs the deadline between the frames it processes, and transaction ids
+// compared in part: the first frame's differs only in its high byte
+#[test]
+fn an_answer_read_behind_another_frame_completes_at_the_deadline() {
+    let reads = Reads::new();
+    let mut client = Client::tcp(None);
+    send(&mut client, read(&reads, 1));
+    write(&mut client, at(0), at(0));
+
+    let other = mbap(0x0100, 1, &register_value(0x1111));
+    let answer = mbap(0, 1, &register_value(0x2222));
+    feed(&mut client, &[other, answer].concat(), at(0), at(1000));
+    assert_eq!(poll(&mut client, at(1000)), IDLE);
+    assert_eq!(reads.take(), [holds(0x2222)]);
+}
+
 // catches a deadline counted from when the request was made or offered rather than written
 #[test]
 fn the_response_timeout_starts_when_the_request_was_written() {
@@ -192,6 +208,16 @@ fn the_response_timeout_starts_when_the_request_was_written() {
     send(&mut client, read(&Reads::new(), 1));
     write(&mut client, at(0), at(5000));
     assert_eq!(poll(&mut client, at(5000)), waits_until(at(6000)));
+}
+
+// catches a timeout rounded up to a whole millisecond, or to anything Tokio's timer needs
+#[test]
+fn a_response_timeout_is_kept_to_the_nanosecond() {
+    let mut client = Client::tcp(None);
+    send(&mut client, read_within(&Reads::new(), 1, INSTANT));
+    write(&mut client, at(5), at(5));
+    let deadline = MonotonicTime::from_elapsed(Duration::from_nanos(5_000_001));
+    assert_eq!(poll(&mut client, at(5)), waits_until(deadline));
 }
 
 // catches a deadline too far ahead to represent that falls back to one already due
@@ -320,6 +346,33 @@ fn an_answer_ahead_of_a_bad_header_completes_before_the_session_closes() {
         Polled::Close(Fault::BadFrame(FrameParseError::UnknownProtocolId(1)))
     );
     assert_eq!(reads.take(), [holds(0x1111)]);
+}
+
+// catches a poll that offers a staged request before it processes everything read with it, which
+// writes to a connection that is about to close
+#[test]
+fn a_bad_header_read_with_a_request_closes_the_session_before_the_request_is_offered() {
+    // protocol id 1 isn't Modbus
+    let bad_header = [0x00, 0x01, 0x00, 0x01, 0x00, 0x05, 0x01];
+    let fault = FrameParseError::UnknownProtocolId(1);
+    // alone, and behind a frame that answers nothing
+    for ahead in [vec![], mbap(7, 1, &register_value(0x1111))] {
+        let reads = Reads::new();
+        let mut client = Client::tcp(None);
+        feed(
+            &mut client,
+            &[&ahead[..], &bad_header].concat(),
+            at(0),
+            at(0),
+        );
+        send(&mut client, read(&reads, 1));
+
+        let closed = Polled::Close(Fault::BadFrame(fault));
+        assert_eq!(poll(&mut client, at(0)), closed);
+        assert_eq!(reads.take(), []);
+        client.end(fault.into());
+        assert_eq!(reads.take(), [Err(RequestError::BadFrame(fault))]);
+    }
 }
 
 // catches an end that drops the request it finds, which reports a shutdown, or misses one
@@ -534,6 +587,26 @@ mod rtu {
 
         send(&mut client, read(&reads, 1));
         assert_offered_t3_5_after(&mut client, sent, rtu(1, &READ_REGISTER));
+    }
+
+    // catches a wait while idle that has no deadline, so that a partial frame is kept past its
+    // silence, or that has no room for a request
+    #[test]
+    fn an_idle_wait_with_a_partial_frame_has_room_and_ends_with_the_silence() {
+        let mut client = rtu_client();
+        feed(
+            &mut client,
+            &rtu(1, &register_value(0x1111))[..3],
+            at(0),
+            at(100),
+        );
+        let silence_ends = plus(at(100), MIN_RTU_SILENCE);
+        let waits = Polled::Read {
+            has_room: true,
+            deadline: Some(silence_ends),
+        };
+        assert_eq!(poll(&mut client, at(100)), waits);
+        assert_eq!(poll(&mut client, silence_ends), IDLE);
     }
 
     // catches a wait for only one of the two: past the response timeout for a partial frame's
