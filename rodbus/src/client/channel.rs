@@ -484,7 +484,7 @@ mod tests {
         let queued = async {
             // the request, dropped unanswered, fails the read with Shutdown
             match rx.queue.recv().await {
-                Some(Command::Request(request)) => test_support::timeout(request),
+                Some(Command::Request(request)) => test_support::unit_and_timeout(request).1,
                 _ => None,
             }
         };

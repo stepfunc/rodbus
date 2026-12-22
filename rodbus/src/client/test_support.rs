@@ -138,11 +138,13 @@ pub(crate) fn pdu(request: Request) -> Vec<u8> {
     frame[7..].to_vec()
 }
 
-/// How long a session waits for the answer to `request`, which is then dropped unanswered
-pub(crate) fn timeout(request: Request) -> Option<Duration> {
-    let (mut client, _) = send(request);
+/// The unit `request` is sent to, and how long a session waits for the answer. The request is then
+/// dropped unanswered
+pub(crate) fn unit_and_timeout(request: Request) -> (u8, Option<Duration>) {
+    let (mut client, frame) = send(request);
     let (_, deadline) = wait(&mut client);
-    deadline.map(MonotonicTime::elapsed)
+    // the unit id is the last byte of the MBAP header
+    (frame[6], deadline.map(MonotonicTime::elapsed))
 }
 
 /// Answer `request` with the PDU `response`

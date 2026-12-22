@@ -498,6 +498,21 @@ mod tests {
         }
     }
 
+    // catches a request made for another unit or with another timeout than its parameters say, in the
+    // one place every method makes its request
+    #[test]
+    fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
+        let timeout = Duration::from_millis(7300);
+        let param = RequestParam::new(UnitId::new(0x82), timeout);
+        let (mut channel, mut rx) = channel(1);
+        assert_eq!(
+            outcome(channel.read_coils(param, range(0, 1), |_| {})),
+            Ok(())
+        );
+        let sent = test_support::unit_and_timeout(next_request(&mut rx));
+        assert_eq!(sent, (0x82, Some(timeout)));
+    }
+
     #[test]
     fn bad_read_ranges_are_rejected_before_queueing_without_a_callback() {
         let (mut channel, mut rx) = channel(1);
