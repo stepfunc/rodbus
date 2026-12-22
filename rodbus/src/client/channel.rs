@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use tracing::{Instrument, Span};
 
-use crate::channel::Sender;
 use crate::client::connection::run_connection;
 use crate::client::message::{Command, Request, RequestDetails};
+use crate::client::queue::Sender;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::error::*;
 use crate::types::{AddressRange, Indexed, UnitId};
@@ -123,9 +123,9 @@ impl Channel {
     /// Enable communications
     ///
     /// A channel is created disabled: it doesn't connect (or open its serial port) until this is
-    /// called, and until then its requests fail with [`RequestError::NoConnection`]. This returns
-    /// at once, without waiting for the connection. It has no effect on a channel that is enabled
-    /// already or shut down.
+    /// called, and until then its requests fail with [`RequestError::NoConnection`]. One that is
+    /// still queued at this call can be sent instead. This returns at once, without waiting for the
+    /// connection. It has no effect on a channel that is enabled already or shut down.
     pub fn enable(&self) {
         self.tx.control().enable();
     }
@@ -307,7 +307,7 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::channel::Receiver;
+    use crate::client::queue::Receiver;
     use crate::client::test_support::{self, pdu};
     use crate::common::test_support::watchdog;
     use crate::decode::AppDecodeLevel;

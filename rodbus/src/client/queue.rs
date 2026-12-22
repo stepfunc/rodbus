@@ -97,13 +97,12 @@ impl<T> Sender<T> {
     /// waits for the queue to close too.
     pub(crate) async fn reply<R>(
         &self,
-        mut reply: oneshot::Receiver<Result<R, RequestError>>,
+        reply: oneshot::Receiver<Result<R, RequestError>>,
     ) -> Result<R, RequestError> {
         tokio::select! {
             biased;
-            result = &mut reply => result?,
-            // the reply may have been sent since it was polled above
-            () = self.inner.closed() => reply.try_recv().unwrap_or(Err(RequestError::Shutdown)),
+            result = reply => result?,
+            () = self.inner.closed() => Err(RequestError::Shutdown),
         }
     }
 }
@@ -188,7 +187,7 @@ mod tests {
         .await;
     }
 
-    // catches a `reply` that looks for the close first, or takes the close for the answer
+    // catches a `reply` that looks for the close before the answer
     #[tokio::test]
     async fn a_reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {

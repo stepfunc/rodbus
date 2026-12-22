@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use tokio::task::coop::consume_budget;
 
-use crate::channel::Receiver;
 use crate::client::message::{Command, Promises};
+use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
 use crate::client::session::{Action, Client, Fault};
 use crate::common::io::{read_into, write_from};
@@ -120,7 +120,7 @@ impl ClientFraming {
 /// Runs a channel's sessions over the connections or ports it's given, one at a time, and answers
 /// the handles in between
 pub(crate) struct ClientLoop {
-    pub(crate) rx: Receiver<Command>,
+    rx: Receiver<Command>,
     pub(crate) framing: ClientFraming,
     pub(crate) decode: DecodeLevel,
 }
@@ -132,6 +132,11 @@ impl ClientLoop {
             framing,
             decode,
         }
+    }
+
+    /// What stops the channel now, if anything
+    pub(crate) fn stop(&self) -> Option<StopReason> {
+        self.rx.run.stop()
     }
 
     /// Fail everything still queued, and every request made from now on, with `Shutdown`
@@ -323,6 +328,8 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+    use crate::client::queue::bounded;
+    use crate::client::test_support::{read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
@@ -347,6 +354,13 @@ mod tests {
 
     /// The PDU of a response to [`READ_COILS`]: coil 7 on, coil 8 off
     const COILS_ON_OFF: [u8; 3] = [0x01, 0x01, 0b01];
+
+    impl ClientLoop {
+        /// How many requests the channel queues
+        pub(crate) fn max_queued_requests(&self) -> usize {
+            self.rx.queue.max_capacity()
+        }
+    }
 
     /// How to build a client loop under test
     struct Setup {
@@ -379,7 +393,7 @@ mod tests {
 
         /// A client loop that isn't running, and a channel to it, which is enabled
         fn build(self) -> (Channel, ClientLoop) {
-            let (tx, mut rx) = crate::channel::bounded(16);
+            let (tx, mut rx) = bounded(16);
             let channel = Channel { tx };
             channel.enable();
             assert!(rx.run.begin());
@@ -459,19 +473,6 @@ mod tests {
         }
     }
 
-    /// Read coils 7 and 8 from unit 1 in the background
-    fn read_coils(channel: &Channel) -> JoinHandle<Result<Vec<Indexed<bool>>, RequestError>> {
-        let channel = channel.clone();
-        tokio::spawn(async move {
-            channel
-                .read_coils(
-                    RequestParam::new(UnitId::new(1), TIMEOUT),
-                    AddressRange::try_from(7, 2).unwrap(),
-                )
-                .await
-        })
-    }
-
     /// Read the holding register at 0x10 from `unit` in the background
     fn read_register(
         channel: &Channel,
@@ -499,7 +500,7 @@ mod tests {
 
     /// A read of coils, sent with `tx_id`, that times out
     async fn a_read_of_coils_times_out(channel: &Channel, session: &mut Session, tx_id: u16) {
-        let request = read_coils(channel);
+        let request = read_coils(channel, TIMEOUT);
         session.expect(&mbap(tx_id, 1, &READ_COILS)).await;
         assert_eq!(request.await.unwrap(), Err(RequestError::ResponseTimeout));
     }
@@ -508,7 +509,7 @@ mod tests {
     async fn a_read_of_coils_is_answered(channel: &Channel, session: &mut Session, tx_id: u16) {
         let result = session
             .exchange(
-                read_coils(channel),
+                read_coils(channel, TIMEOUT),
                 &mbap(tx_id, 1, &READ_COILS),
                 &mbap(tx_id, 1, &COILS_ON_OFF),
             )
@@ -690,7 +691,7 @@ mod tests {
     async fn a_connection_lost_during_a_write_fails_the_request_and_the_session() {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
-            let request = read_coils(&channel);
+            let request = read_coils(&channel, TIMEOUT);
             // the request doesn't fit in the pipe, so the write is pending once the peer has
             // something to read, and fails when the peer goes away
             session.read::<1>().await;
@@ -718,7 +719,7 @@ mod tests {
         watchdog(async {
             for setup in setups {
                 let (channel, mut session) = setup.capacity(SMALL_PIPE).spawn();
-                let request = read_coils(&channel);
+                let request = read_coils(&channel, TIMEOUT);
                 // the request doesn't fit in the pipe, so the write is pending once the peer has
                 // something to read
                 session.read::<1>().await;
@@ -755,7 +756,7 @@ mod tests {
             ];
             for (header, error) in refused {
                 let (channel, mut session) = Setup::tcp().spawn();
-                let request = read_coils(&channel);
+                let request = read_coils(&channel, TIMEOUT);
                 session.expect(&mbap(0, 1, &READ_COILS)).await;
                 session.send(&header).await;
 
@@ -781,7 +782,7 @@ mod tests {
             let (channel, mut first) = Setup::new(framing).spawn();
             a_read_of_coils_times_out(&channel, &mut first, 0).await;
             a_read_of_coils_times_out(&channel, &mut first, 1).await;
-            let request = read_coils(&channel);
+            let request = read_coils(&channel, TIMEOUT);
             first.expect(&mbap(2, 1, &READ_COILS)).await;
             // a whole MBAP header, which the parser takes, and part of the body
             first.send(&mbap(2, 1, &COILS_ON_OFF)[..8]).await;
@@ -823,7 +824,7 @@ mod tests {
     async fn a_request_fails_with_shutdown_when_the_task_is_dropped() {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_coils(&channel);
+            let request = read_coils(&channel, TIMEOUT);
             // once the request is written, the loop is waiting for the response
             session.expect(&mbap(0, 1, &READ_COILS)).await;
 
@@ -842,7 +843,7 @@ mod tests {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
             let start = Instant::now();
-            let request = read_coils(&channel);
+            let request = read_coils(&channel, TIMEOUT);
 
             // the peer takes the whole request, but only after a while, and never answers
             session.read::<1>().await;
@@ -890,46 +891,47 @@ mod tests {
     }
 
     /// Stop `channel` for `reason`, and check that this ends `session` at once and fails `request`,
-    /// which it left without an answer
+    /// which it left without an answer. Returns what the client had written that the peer hadn't
+    /// read
     async fn assert_stopped_at_once<T: std::fmt::Debug + PartialEq>(
         reason: StopReason,
         channel: &Channel,
-        session: Session,
+        mut session: Session,
         request: JoinHandle<Result<T, RequestError>>,
-    ) {
+    ) -> Vec<u8> {
         let stopped_at = Instant::now();
+        stop(channel, reason);
         let error = match reason {
-            StopReason::Disable => {
-                channel.disable();
-                RequestError::NoConnection
-            }
-            StopReason::Shutdown => {
-                channel.shutdown();
-                RequestError::Shutdown
-            }
+            StopReason::Disable => RequestError::NoConnection,
+            StopReason::Shutdown => RequestError::Shutdown,
         };
         assert_eq!(request.await.unwrap(), Err(error));
-        assert_eq!(session.ended().await, SessionEnd::Stopped(reason));
+        let (ended, _) = session.task.await.unwrap();
+        assert_eq!(ended, SessionEnd::Stopped(reason));
         assert_eq!(stopped_at.elapsed(), Duration::ZERO);
+        let mut unread = Vec::new();
+        session.peer.read_to_end(&mut unread).await.unwrap();
+        unread
     }
 
     // catches a write or a wait for a response that a stop doesn't end, which would last until its
-    // timeout, and a stop that waits in the queue behind a request
+    // timeout, a write that goes on before it looks for a stop, and a stop that waits in the queue
+    // behind a request
     #[tokio::test(start_paused = true)]
     async fn a_stop_ends_a_write_partly_made_and_a_wait_for_a_response() {
         watchdog(async {
             for reason in [StopReason::Disable, StopReason::Shutdown] {
                 let (channel, mut session) = Setup::tcp().capacity(SMALL_PIPE).spawn();
-                let request = read_coils(&channel);
-                // the request doesn't fit in the pipe, so the write is pending once the peer has
-                // something to read
-                session.read::<1>().await;
+                let request = read_coils(&channel, TIMEOUT);
                 let _queued = read_register(&channel, 1);
-                tokio::task::yield_now().await;
-                assert_stopped_at_once(reason, &channel, session, request).await;
+                // the request doesn't fit in the pipe, so the write is pending once the peer has
+                // something to read, and has room again when the stop comes
+                session.read::<1>().await;
+                let unread = assert_stopped_at_once(reason, &channel, session, request).await;
+                assert_eq!(unread, mbap(0, 1, &READ_COILS)[1..SMALL_PIPE]);
 
                 let (channel, mut session) = Setup::tcp().spawn();
-                let request = read_coils(&channel);
+                let request = read_coils(&channel, TIMEOUT);
                 session.expect(&mbap(0, 1, &READ_COILS)).await;
                 let _queued = read_register(&channel, 1);
                 tokio::task::yield_now().await;
@@ -1021,7 +1023,7 @@ mod tests {
     async fn a_request_is_sent_while_the_peer_keeps_the_socket_readable() {
         watchdog(async {
             let mut session = Flooded::new().await;
-            let request = read_coils(&session.channel);
+            let request = read_coils(&session.channel, TIMEOUT);
             let mut written = [0; 12];
             session.from_client.read_exact(&mut written).await.unwrap();
             assert_eq!(written.as_slice(), mbap(0, 1, &READ_COILS));

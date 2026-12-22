@@ -7,14 +7,17 @@
 //! Test helpers shared by the client's tests
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use scursor::WriteCursor;
+use tokio::task::JoinHandle;
 
-use crate::channel::Receiver;
 use crate::client::message::{Command, Request};
-use crate::client::Channel;
+use crate::client::queue::{bounded, Receiver};
+use crate::client::run_state::StopReason;
+use crate::client::{Channel, RequestParam};
 use crate::common::traits::Serialize;
-use crate::{BitIterator, Indexed, RegisterIterator, RequestError};
+use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {
@@ -66,8 +69,32 @@ impl Completions<Vec<Indexed<u16>>> {
 
 /// A [`Channel`] with no task and a queue of `capacity`: the test is the receiving end
 pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Command>) {
-    let (tx, rx) = crate::channel::bounded(capacity);
+    let (tx, rx) = bounded(capacity);
     (Channel { tx }, rx)
+}
+
+/// Read coils 7 and 8 from unit 1 in the background, with a response timeout of `timeout`
+pub(crate) fn read_coils(
+    channel: &Channel,
+    timeout: Duration,
+) -> JoinHandle<Result<Vec<Indexed<bool>>, RequestError>> {
+    let channel = channel.clone();
+    tokio::spawn(async move {
+        channel
+            .read_coils(
+                RequestParam::new(UnitId::new(1), timeout),
+                AddressRange::try_from(7, 2).unwrap(),
+            )
+            .await
+    })
+}
+
+/// Disable `channel` or shut it down, as `reason` says
+pub(crate) fn stop(channel: &Channel, reason: StopReason) {
+    match reason {
+        StopReason::Disable => channel.disable(),
+        StopReason::Shutdown => channel.shutdown(),
+    }
 }
 
 /// The PDU `request` is sent as: its function code, then its fields

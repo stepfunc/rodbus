@@ -65,7 +65,8 @@ values={[
 ## Enabling
 
 The channel is created disabled: it doesn't connect until you call `enable`, and requests made while it has no connection fail
-with a `NoConnection` error. Once enabled, it keeps a connection open, reconnecting when it fails.
+with a `NoConnection` error. One that is still queued when you call `enable` can be sent instead. Once enabled, the channel keeps
+a connection open, reconnecting when it fails.
 
 Call `disable` to close the connection and stop communicating. It takes effect at once: requests that are queued or waiting for a
 response fail with a `NoConnection` error, although the server may still execute one that was already sent. To let your requests

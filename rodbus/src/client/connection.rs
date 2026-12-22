@@ -45,7 +45,7 @@ pub(crate) enum OpenError {
 ///
 /// A channel already shut down is never reported as disabled.
 pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
-    if connection.client().rx.run.stop() != Some(StopReason::Shutdown) {
+    if connection.client().stop() != Some(StopReason::Shutdown) {
         run_until_shutdown(connection).await;
     }
     connection.client().shutdown().await;
@@ -95,6 +95,6 @@ async fn open_and_run<C: Connection>(connection: &mut C) -> Result<(), StopReaso
 async fn run_session(client: &mut ClientLoop, mut phys: PhysLayer) -> Result<(), StopReason> {
     match client.run(&mut phys).await {
         SessionEnd::Stopped(reason) => Err(reason),
-        SessionEnd::Failed(_) => client.rx.run.stop().map_or(Ok(()), Err),
+        SessionEnd::Failed(_) => client.stop().map_or(Ok(()), Err),
     }
 }

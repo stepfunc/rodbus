@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::channel::Sender;
 use crate::client::channel::wrap;
 use crate::client::message::{Command, Promise, RequestDetails};
+use crate::client::queue::Sender;
 use crate::client::requests::read_bits;
 use crate::client::requests::read_registers;
 use crate::client::requests::write_multiple::LimitedWrite;
@@ -238,8 +238,8 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use super::*;
-    use crate::channel::Receiver;
     use crate::client::message::Request;
+    use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
     use crate::decode::AppDecodeLevel;

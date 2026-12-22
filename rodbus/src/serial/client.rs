@@ -15,6 +15,7 @@ use crate::serial::SerialSettings;
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::connection::{Connection, OpenError};
+use crate::client::queue::bounded;
 use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
 use crate::client::{Channel, ClientTask, Listener, NullListener, PortState};
@@ -124,7 +125,7 @@ impl RtuClient {
 
     /// Create a channel and the task that serves it
     fn build(self) -> (Channel, SerialChannelTask) {
-        let (tx, rx) = crate::channel::bounded(self.max_queued_requests);
+        let (tx, rx) = bounded(self.max_queued_requests);
         let framing = ClientFraming::Rtu {
             baud_rate: self.settings.baud_rate,
         };
@@ -185,10 +186,6 @@ impl Connection for SerialChannelTask {
                 Ok(PhysLayer::new_serial(port))
             }
             Err(err) => {
-                // opening blocks, and a stop requested meanwhile isn't a failure to report
-                if let Some(reason) = self.client_loop.rx.run.stop() {
-                    return Err(OpenError::Stop(reason));
-                }
                 let delay = self.retry.after_failed_connect();
                 self.listener.update(PortState::Wait(delay)).get().await;
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
@@ -257,7 +254,7 @@ pub(crate) mod test_util {
         let (_channel, mut task) = client.build();
         assert_eq!(task.path, PATH);
         assert_eq!(task.serial_settings, OTHER_SETTINGS);
-        assert_eq!(task.client_loop.rx.queue.max_capacity(), queued);
+        assert_eq!(task.client_loop.max_queued_requests(), queued);
         assert_eq!(task.client_loop.decode, decode_every_layer());
         task.retry.reset();
         assert_eq!(recorded.retry.try_recv(), Ok(RetryCall::Reset));
@@ -326,7 +323,7 @@ mod tests {
     fn a_client_built_with_no_options_has_the_documented_defaults() {
         let (_channel, task) = RtuClient::new("unused", SerialSettings::default()).build();
 
-        assert_eq!(task.client_loop.rx.queue.max_capacity(), 16);
+        assert_eq!(task.client_loop.max_queued_requests(), 16);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_default_retry(task.retry);
     }
@@ -474,7 +471,7 @@ mod tests {
             };
             let (channel, mut task) = RtuClient::new("unused", settings).build();
             channel.enable();
-            assert!(task.client_loop.rx.run.begin());
+            task.client_loop.wait_for_enabled().await.unwrap();
             let (port, mut peer) = tokio::io::duplex(64);
             tokio::spawn(async move {
                 let mut port = PhysLayer::new_duplex(port);
