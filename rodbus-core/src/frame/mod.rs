@@ -15,5 +15,7 @@ pub(crate) mod line;
 pub(crate) mod mbap;
 pub(crate) mod rtu;
 pub(crate) mod timing;
+#[cfg(test)]
+mod timing_model;
 
 pub(crate) use framing::*;
