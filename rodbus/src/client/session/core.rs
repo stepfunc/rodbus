@@ -184,9 +184,11 @@ impl<S: Completions> Client<S> {
         let answered = self.sent.take_if(|sent| answers(frame.header, sent.header));
         let Some(Sent { span, request, .. }) = answered else {
             // a late answer to an earlier request, whose timeout was already reported
+            let expected = self.sent.as_ref().map(|sent| sent.header);
             tracing::debug!(
-                "ignoring a frame that answers no request: {:?}",
-                frame.header
+                "ignoring a frame that answers no request: {:?}, expected: {:?}",
+                frame.header,
+                expected
             );
             return;
         };
