@@ -329,9 +329,9 @@ impl RoleAuthorizer {
         let result = self.check(unit_id, request);
         if let Authorization::Deny = result {
             tracing::warn!(
-                "Role \"{}\" not authorized for request: {:?}",
+                "Role \"{}\" not authorized for request: {}",
                 self.role,
-                request.function()
+                request
             );
         }
         result
