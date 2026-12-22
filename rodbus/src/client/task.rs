@@ -348,7 +348,6 @@ impl ClientLoop {
 mod tests {
     #[cfg(feature = "serial")]
     mod rtu;
-    mod session_model;
 
     use std::io::ErrorKind;
 
@@ -792,6 +791,28 @@ mod tests {
                     SessionEnd::Failed(SessionFailure::MaxTimeouts(2))
                 );
             }
+        })
+        .await;
+    }
+
+    // catches a loop that ends a session for any setting, or for none
+    #[tokio::test(start_paused = true)]
+    async fn disabling_the_channel_ends_the_session_and_other_settings_dont() {
+        watchdog(async {
+            let (channel, mut client_loop) = Setup::tcp().build();
+            // a session runs once the channel is enabled; a setting received while disabled ends it
+            client_loop.change_setting(Setting::Enable);
+            let mut session = Session::run(client_loop, PIPE);
+
+            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            channel.set_decode_level(level).await.unwrap();
+            channel.enable().await.unwrap();
+            a_read_of_coils_is_answered(&channel, &mut session).await;
+
+            channel.disable().await.unwrap();
+            let (ended, client_loop) = session.task.await.unwrap();
+            assert_eq!(ended, SessionEnd::Stopped(StateChange::Disable));
+            assert_eq!(client_loop.decode, level);
         })
         .await;
     }

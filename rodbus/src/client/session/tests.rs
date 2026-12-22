@@ -11,46 +11,14 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use super::*;
-use crate::client::message::{Promises, Request, RequestDetails};
-use crate::client::requests::read_registers;
-use crate::client::test_support::Completions as Results;
+use crate::client::message::{Promises, Request};
 use crate::common::core_harness::{at, fill};
 use crate::common::test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::error::{FrameParseError, RequestError};
 use crate::exception::ExceptionCode;
-use crate::types::{AddressRange, Indexed, UnitId};
-
-/// The response timeout of the requests, unless a test gives another
-const TIMEOUT: Duration = Duration::from_secs(1);
-
-/// The smallest step of the clock
-const INSTANT: Duration = Duration::from_nanos(1);
-
-/// What reads of registers completed with, in order
-type Reads = Results<Vec<Indexed<u16>>>;
-
-/// What a read of the register at 0x10 completes with when it holds `value`
-fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
-    Ok(vec![Indexed::new(0x10, value)])
-}
-
-/// A read of the holding register at 0x10 from `unit` with `timeout`, whose result goes to `reads`
-fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request {
-    let range = AddressRange::try_from(0x10, 1).unwrap();
-    let promise = read_registers::Promise::new(reads.registers());
-    Request::new(
-        UnitId::new(unit),
-        timeout,
-        RequestDetails::read_holding_registers(range.of_read_registers().unwrap(), promise),
-    )
-}
-
-/// [`read_within`] with [`TIMEOUT`]
-fn read(reads: &Reads, unit: u8) -> Request {
-    read_within(reads, unit, TIMEOUT)
-}
+use crate::types::UnitId;
 
 /// What a poll offered, to compare
 #[derive(Debug, PartialEq)]
@@ -185,18 +153,20 @@ fn an_answer_read_wins_over_a_deadline_due_at_the_same_poll() {
     assert_eq!(reads.take(), [holds(0x1111)]);
 }
 
-// catches a poll that runs the deadline between the frames it processes, and transaction ids
-// compared in part: the first frame's differs only in its high byte
+// catches a poll that runs the deadline between the frames it processes, transaction ids compared
+// in part, the first frame's differing only in its high byte, and units that aren't compared
 #[test]
-fn an_answer_read_behind_another_frame_completes_at_the_deadline() {
+fn an_answer_read_behind_other_frames_completes_at_the_deadline() {
     let reads = Reads::new();
     let mut client = Client::tcp(None);
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
 
-    let other = mbap(0x0100, 1, &register_value(0x1111));
+    let other_transaction = mbap(0x0100, 1, &register_value(0x1111));
+    let other_unit = mbap(0, 2, &register_value(0x1111));
     let answer = mbap(0, 1, &register_value(0x2222));
-    feed(&mut client, &[other, answer].concat(), at(0), at(1000));
+    let frames = [other_transaction, other_unit, answer].concat();
+    feed(&mut client, &frames, at(0), at(1000));
     assert_eq!(poll(&mut client, at(1000)), IDLE);
     assert_eq!(reads.take(), [holds(0x2222)]);
 }
@@ -398,11 +368,13 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 #[cfg(feature = "serial")]
 mod rtu {
     use super::*;
-    use crate::client::message::Promise;
+    use crate::client::message::{Promise, RequestDetails};
+    use crate::client::test_support::Completions as Results;
     use crate::common::core_harness::plus;
     use crate::common::frame::{FrameDestination, FrameHeader};
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::serial::timing::MIN_RTU_SILENCE;
+    use crate::types::Indexed;
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]

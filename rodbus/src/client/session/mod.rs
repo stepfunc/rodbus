@@ -14,7 +14,8 @@ mod core;
 #[cfg(test)]
 mod harness;
 mod request;
-
+#[cfg(test)]
+mod session_model;
 #[cfg(test)]
 mod tests;
 

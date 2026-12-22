@@ -11,11 +11,45 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::client::message::{Promises, Request};
+use crate::client::message::{Promises, Request, RequestDetails};
+use crate::client::requests::read_registers;
 use crate::client::session::{Action, Client, Fault};
+use crate::client::test_support::Completions;
 use crate::common::core_harness::{fill, Outcome, Pace};
 use crate::common::time::MonotonicTime;
 use crate::common::token::Wait;
+use crate::error::RequestError;
+use crate::types::{AddressRange, Indexed, UnitId};
+
+/// The response timeout of the requests, unless a test gives another
+pub(super) const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The smallest step of the clock
+pub(super) const INSTANT: Duration = Duration::from_nanos(1);
+
+/// What reads of registers completed with, in order
+pub(super) type Reads = Completions<Vec<Indexed<u16>>>;
+
+/// What a read of the register at 0x10 completes with when it holds `value`
+pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
+    Ok(vec![Indexed::new(0x10, value)])
+}
+
+/// A read of the holding register at 0x10 from `unit` with `timeout`, whose result goes to `reads`
+pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request {
+    let range = AddressRange::try_from(0x10, 1).unwrap();
+    let promise = read_registers::Promise::new(reads.registers());
+    Request::new(
+        UnitId::new(unit),
+        timeout,
+        RequestDetails::read_holding_registers(range.of_read_registers().unwrap(), promise),
+    )
+}
+
+/// [`read_within`] with [`TIMEOUT`]
+pub(super) fn read(reads: &Reads, unit: u8) -> Request {
+    read_within(reads, unit, TIMEOUT)
+}
 
 /// A client core, the requests queued for it, the bytes it wrote, and the time
 pub(crate) struct Harness {
@@ -76,6 +110,11 @@ impl Harness {
     /// Why the core closed the session, if it did
     pub(crate) fn closed(&self) -> Option<Fault> {
         self.session.closed
+    }
+
+    /// End the session, as an I/O loop does once the core closed it or the connection is lost
+    pub(super) fn end(self, error: RequestError) {
+        self.session.client.end(error);
     }
 }
 
