@@ -6,7 +6,7 @@
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::frame::{
-    Frame, FrameHeader, FrameInfo, FrameType, FunctionField, PduLength, TxId,
+    format_bytes, Frame, FrameHeader, FrameInfo, FrameType, FunctionField, PduLength, TxId,
 };
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::FrameDecodeLevel;
@@ -186,7 +186,7 @@ impl<'a> std::fmt::Display for MbapDisplay<'a> {
             self.header.length_field()
         )?;
         if self.level.payload_enabled() {
-            crate::common::phys::format_bytes(f, self.bytes)?;
+            format_bytes(f, self.bytes)?;
         }
         Ok(())
     }

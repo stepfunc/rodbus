@@ -4,12 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::fmt::Write;
 use std::io::ErrorKind;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::common::frame::format_bytes;
 use crate::decode::PhysDecodeLevel;
 
 /// How long a write may take
@@ -242,26 +242,6 @@ impl<'a> std::fmt::Display for PhysDisplay<'a> {
         }
         Ok(())
     }
-}
-
-const BYTES_PER_DECODE_LINE: usize = 18;
-
-pub(crate) fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
-    let (lines, last) = bytes.as_chunks::<BYTES_PER_DECODE_LINE>();
-    // the bytes after the whole lines, if there are any, make a shorter last line
-    let last = (!last.is_empty()).then_some(last);
-    for line in lines.iter().map(|line| line.as_slice()).chain(last) {
-        writeln!(f)?;
-        let mut first = true;
-        for byte in line {
-            if !first {
-                f.write_char(' ')?;
-            }
-            first = false;
-            write!(f, "{byte:02X?}")?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

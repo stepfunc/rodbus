@@ -7,8 +7,8 @@
 use crate::common::buffer::ReadBuffer;
 use crate::common::crc::crc;
 use crate::common::frame::{
-    Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType, FramedReader,
-    FunctionField, Pdu, PduLength,
+    format_bytes, Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType,
+    FramedReader, FunctionField, Pdu, PduLength,
 };
 use crate::common::function::{is_exception, FunctionCode};
 use crate::common::time::MonotonicTime;
@@ -488,7 +488,7 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
             self.payload.len(),
         )?;
         if self.level.payload_enabled() {
-            crate::common::phys::format_bytes(f, self.payload)?;
+            format_bytes(f, self.payload)?;
         }
         Ok(())
     }

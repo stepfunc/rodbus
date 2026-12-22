@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::fmt::Write;
 use std::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
@@ -580,6 +581,28 @@ impl FramedReader {
     pub(crate) fn parser(&self) -> &FrameParser {
         &self.parser
     }
+}
+
+/// How many bytes a line of decoded bytes shows
+const BYTES_PER_DECODE_LINE: usize = 18;
+
+/// Write `bytes` in hex, on lines of their own of [`BYTES_PER_DECODE_LINE`] each
+pub(crate) fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
+    let (lines, last) = bytes.as_chunks::<BYTES_PER_DECODE_LINE>();
+    // the bytes after the whole lines, if there are any, make a shorter last line
+    let last = (!last.is_empty()).then_some(last);
+    for line in lines.iter().map(|line| line.as_slice()).chain(last) {
+        writeln!(f)?;
+        let mut first = true;
+        for byte in line {
+            if !first {
+                f.write_char(' ')?;
+            }
+            first = false;
+            write!(f, "{byte:02X?}")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
