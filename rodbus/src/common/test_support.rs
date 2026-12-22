@@ -17,6 +17,7 @@ use crate::common::frame::{Frame, FramedReader};
 use crate::common::time::MonotonicTime;
 use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 use crate::error::FrameParseError;
+use crate::retry::RetryStrategy;
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::types::Indexed;
 use crate::UnitId;
@@ -29,6 +30,13 @@ pub(crate) fn decode_every_layer() -> DecodeLevel {
         FrameDecodeLevel::Payload,
         PhysDecodeLevel::Data,
     )
+}
+
+/// Check that `retry` waits as the default strategy is documented to, from its first delay on
+pub(crate) fn assert_default_retry(mut retry: Box<dyn RetryStrategy>) {
+    let delays = [(); 6].map(|()| retry.after_failed_connect());
+    assert_eq!(delays, [1, 2, 4, 8, 10, 10].map(Duration::from_secs));
+    assert_eq!(retry.after_disconnect(), Duration::from_secs(1));
 }
 
 /// Single coil writes and their bytes, from the example of MODBUS Application Protocol

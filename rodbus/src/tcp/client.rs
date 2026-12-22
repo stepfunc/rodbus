@@ -240,9 +240,12 @@ impl<C: Connect> TcpChannelTask<C> {
 pub(crate) mod test_util {
     use super::*;
     use crate::client::{ClientTask, TcpClient};
+    use crate::common::test_support::decode_every_layer;
+    use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::{Fault, PIPE};
-    use std::net::Ipv4Addr;
+    use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
 
@@ -295,9 +298,106 @@ pub(crate) mod test_util {
         }
     }
 
+    /// The host of the clients that tests build without dialing it
+    pub(crate) fn host() -> HostAddr {
+        HostAddr::dns("device".to_string(), 1502)
+    }
+
     /// A client to build over an in-memory connector, which never dials its host
     pub(crate) fn in_memory() -> TcpClient {
-        TcpClient::new(HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502))
+        TcpClient::new(host())
+    }
+
+    /// Options that all differ from their defaults
+    pub(crate) fn every_option() -> ClientOptions {
+        ClientOptions {
+            channel_logging: ChannelLoggingMode::StateChanges,
+            max_queued_requests: 3,
+            decode_level: decode_every_layer(),
+            max_timeouts: NonZeroUsize::new(5),
+        }
+    }
+
+    /// Check that `client`, a client of [`host`], builds a task with `options` that connects as
+    /// `mode` says, and whose retry strategy and listener are the [`Recorder`] of `events`
+    pub(crate) async fn assert_built_with(
+        client: TcpClient,
+        mut events: mpsc::UnboundedReceiver<Event>,
+        options: ClientOptions,
+        mode: &str,
+    ) {
+        let (channel, mut task, _signal) = client.build();
+        assert_eq!(task.host, host());
+        assert_eq!(task.connection_handler.mode(), mode);
+        assert_eq!(channel.tx.max_capacity(), options.max_queued_requests);
+        assert_eq!(max_timeouts(&task.client_loop), options.max_timeouts);
+        assert_eq!(task.client_loop.decode, options.decode_level);
+        assert_eq!(task.channel_logging, options.channel_logging);
+        assert_eq!(task.connect_retry.after_failed_connect(), FAILED);
+        assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
+        task.listener.update(ClientState::Connected).get().await;
+        assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
+    }
+
+    /// The limit on consecutive response timeouts of the sessions `client_loop` runs
+    pub(crate) fn max_timeouts(client_loop: &ClientLoop) -> Option<NonZeroUsize> {
+        match client_loop.framing {
+            ClientFraming::Tcp { max_timeouts } => max_timeouts,
+            #[cfg(feature = "serial")]
+            ClientFraming::Rtu { .. } => panic!("a TCP client frames its requests as RTU"),
+        }
+    }
+
+    /// The delay a [`Recorder`] returns after a failed connection attempt
+    pub(crate) const FAILED: Duration = Duration::from_secs(3);
+    /// The delay a [`Recorder`] returns after a disconnect, distinct from [`FAILED`]
+    pub(crate) const DISCONNECT: Duration = Duration::from_millis(100);
+
+    /// What a channel told its listener, or asked of its retry strategy
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    pub(crate) enum Event {
+        State(ClientState),
+        Reset,
+        AfterFailedConnect,
+        AfterDisconnect,
+    }
+
+    /// Records, in order, the states a channel reports and the calls it makes to its retry
+    /// strategy
+    #[derive(Clone)]
+    pub(crate) struct Recorder {
+        tx: mpsc::UnboundedSender<Event>,
+    }
+
+    impl Recorder {
+        /// A recorder, and the events it records
+        pub(crate) fn new() -> (Self, mpsc::UnboundedReceiver<Event>) {
+            let (tx, events) = mpsc::unbounded_channel();
+            (Self { tx }, events)
+        }
+    }
+
+    impl Listener<ClientState> for Recorder {
+        fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+            self.tx.send(Event::State(value)).ok();
+            MaybeAsync::ready(())
+        }
+    }
+
+    impl RetryStrategy for Recorder {
+        fn reset(&mut self) {
+            self.tx.send(Event::Reset).ok();
+        }
+
+        fn after_failed_connect(&mut self) -> Duration {
+            self.tx.send(Event::AfterFailedConnect).ok();
+            FAILED
+        }
+
+        fn after_disconnect(&mut self) -> Duration {
+            self.tx.send(Event::AfterDisconnect).ok();
+            DISCONNECT
+        }
     }
 
     /// The channel that `client` configures, served by a task that connects through `connector`
@@ -316,7 +416,7 @@ pub(crate) mod test_util {
 mod tests {
     use super::*;
     use crate::client::{RequestParam, TcpClient};
-    use crate::common::test_support::decode_every_layer;
+    use crate::common::test_support::assert_default_retry;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
     use crate::{AddressRange, DecodeLevel, RequestError, RetryStrategy, UnitId};
@@ -324,6 +424,11 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+    use super::test_util::{
+        assert_built_with, every_option, in_memory, max_timeouts, Event, Recorder, DISCONNECT,
+        FAILED,
+    };
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -374,50 +479,6 @@ mod tests {
         }
     }
 
-    /// The delay a [`Recorder`] returns after a failed connection attempt
-    const FAILED: Duration = Duration::from_secs(3);
-    /// The delay a [`Recorder`] returns after a disconnect, distinct from [`FAILED`]
-    const DISCONNECT: Duration = Duration::from_millis(100);
-
-    /// What a channel told its listener, or asked of its retry strategy
-    #[derive(Copy, Clone, Debug, PartialEq)]
-    enum Event {
-        State(ClientState),
-        Reset,
-        AfterFailedConnect,
-        AfterDisconnect,
-    }
-
-    /// Records, in order, the states a channel reports and the calls it makes to its retry
-    /// strategy
-    #[derive(Clone)]
-    struct Recorder {
-        tx: tokio::sync::mpsc::UnboundedSender<Event>,
-    }
-
-    impl Listener<ClientState> for Recorder {
-        fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
-            self.tx.send(Event::State(value)).ok();
-            MaybeAsync::ready(())
-        }
-    }
-
-    impl RetryStrategy for Recorder {
-        fn reset(&mut self) {
-            self.tx.send(Event::Reset).ok();
-        }
-
-        fn after_failed_connect(&mut self) -> Duration {
-            self.tx.send(Event::AfterFailedConnect).ok();
-            FAILED
-        }
-
-        fn after_disconnect(&mut self) -> Duration {
-            self.tx.send(Event::AfterDisconnect).ok();
-            DISCONNECT
-        }
-    }
-
     /// What a channel connects over
     #[derive(Copy, Clone, Debug)]
     enum Transport {
@@ -435,15 +496,6 @@ mod tests {
                 Self::Tls => client.tls(crate::tcp::tls::test_util::client_config(
                     crate::tcp::tls::MinTlsVersion::V1_2,
                 )),
-            }
-        }
-
-        /// What a client names this transport
-        fn mode(self) -> &'static str {
-            match self {
-                Self::Tcp => "plain",
-                #[cfg(feature = "enable-tls")]
-                Self::Tls => "TLS",
             }
         }
 
@@ -586,10 +638,9 @@ mod tests {
     impl Recorded {
         fn start(transport: Transport, faults: Vec<Fault>) -> Self {
             let (connector, peers) = test_util::MemoryConnector::new(faults);
-            let (tx, events) = tokio::sync::mpsc::unbounded_channel();
-            let recorder = Recorder { tx };
+            let (recorder, events) = Recorder::new();
             let client = transport
-                .select(test_util::in_memory())
+                .select(in_memory())
                 .retry(Box::new(recorder.clone()))
                 .max_response_timeouts(NonZeroUsize::MIN)
                 .listener(Box::new(recorder));
@@ -767,66 +818,50 @@ mod tests {
         }
     }
 
-    /// The limit on consecutive response timeouts of the sessions `client_loop` runs
-    fn max_timeouts(client_loop: &ClientLoop) -> Option<NonZeroUsize> {
-        match client_loop.framing {
-            ClientFraming::Tcp { max_timeouts } => max_timeouts,
-            #[cfg(feature = "serial")]
-            ClientFraming::Rtu { .. } => panic!("a TCP client frames its requests as RTU"),
-        }
-    }
-
     // catches another default of any option but the listener: a queue of another capacity, a limit
     // on response timeouts, another decode level or logging mode, TLS, and other retry delays or a
     // strategy already advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
-        let host = HostAddr::dns("unused".to_string(), 502);
-        let (channel, mut task, _signal) = test_util::in_memory().config.build(host);
+        let (channel, task, _signal) = in_memory().build();
 
         assert_eq!(channel.tx.max_capacity(), 16);
         assert_eq!(max_timeouts(&task.client_loop), None);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
         assert_eq!(task.connection_handler.mode(), "plain");
-        let delays = [(); 5].map(|()| task.connect_retry.after_failed_connect().as_secs());
-        assert_eq!(delays, [1, 2, 4, 8, 10]);
-        assert_eq!(
-            task.connect_retry.after_disconnect(),
-            Duration::from_secs(1)
-        );
+        assert_default_retry(task.connect_retry);
     }
 
-    // catches a setter or an assembly that drops an option or gives it to another, and a selection
-    // of TLS that resets the options set before it, or that a later setter undoes
+    // catches a setter or an assembly that drops an option or gives it to another, and a setter that
+    // resets any other option: each of two setters is called after the other in one of the orders
     #[tokio::test]
-    async fn the_task_has_every_option_the_client_was_built_with() {
-        const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+    async fn the_task_has_every_option_in_whatever_order_they_are_set() {
+        type Setter = fn(TcpClient, &Recorder) -> TcpClient;
         const TIMEOUTS: NonZeroUsize = NonZeroUsize::new(5).unwrap();
-        for &transport in TRANSPORTS {
-            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-            let recorder = Recorder { tx };
-            let client = test_util::in_memory()
-                .retry(Box::new(recorder.clone()))
-                .listener(Box::new(recorder))
-                .decode_level(decode_every_layer())
-                .max_queued_requests(QUEUED)
-                .max_response_timeouts(TIMEOUTS);
-            let client = transport
-                .select(client)
-                .channel_logging(ChannelLoggingMode::StateChanges);
-            let host = HostAddr::dns("unused".to_string(), 502);
-            let (channel, mut task, _signal) = client.config.build(host);
-
-            assert_eq!(channel.tx.max_capacity(), QUEUED.get());
-            assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
-            assert_eq!(task.client_loop.decode, decode_every_layer());
-            assert_eq!(task.channel_logging, ChannelLoggingMode::StateChanges);
-            assert_eq!(task.connection_handler.mode(), transport.mode());
-            assert_eq!(task.connect_retry.after_failed_connect(), FAILED);
-            assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
-            task.listener.update(ClientState::Connected).get().await;
-            assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
+        const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+        let mode = if cfg!(feature = "enable-tls") {
+            "TLS"
+        } else {
+            "plain"
+        };
+        let mut setters: Vec<Setter> = vec![
+            |client, recorder| client.retry(Box::new(recorder.clone())),
+            |client, recorder| client.listener(Box::new(recorder.clone())),
+            |client, _| client.decode_level(every_option().decode_level),
+            |client, _| client.max_queued_requests(QUEUED),
+            |client, _| client.max_response_timeouts(TIMEOUTS),
+            |client, _| client.channel_logging(ChannelLoggingMode::StateChanges),
+            #[cfg(feature = "enable-tls")]
+            |client, _| Transport::Tls.select(client),
+        ];
+        for _ in 0..2 {
+            let (recorder, events) = Recorder::new();
+            let client = setters
+                .iter()
+                .fold(in_memory(), |client, set| set(client, &recorder));
+            assert_built_with(client, events, every_option(), mode).await;
+            setters.reverse();
         }
     }
 
@@ -889,9 +924,7 @@ mod tests {
         crate::common::test_support::watchdog(async {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             // the channel is never enabled, so the host is never dialed
-            let (channel, task) = test_util::in_memory()
-                .listener(Box::new(StateRecorder { tx }))
-                .task();
+            let (channel, task) = in_memory().listener(Box::new(StateRecorder { tx })).task();
             let task = tokio::spawn(task.run());
 
             assert_eq!(states.recv().await, Some(ClientState::Disabled));
@@ -912,7 +945,7 @@ mod tests {
         let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
         let (channel, task) = test_util::memory_channel(
             connector,
-            test_util::in_memory().listener(Box::new(StateRecorder { tx })),
+            in_memory().listener(Box::new(StateRecorder { tx })),
         );
         let task = tokio::spawn(task.run());
         channel.enable().await.unwrap();
@@ -984,7 +1017,7 @@ mod tests {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             let (channel, task) = test_util::memory_channel(
                 connector,
-                test_util::in_memory()
+                in_memory()
                     .retry(Box::new(NeverRetry))
                     .listener(Box::new(StateRecorder { tx })),
             );
@@ -1024,7 +1057,7 @@ mod tests {
         let (tx, states) = tokio::sync::mpsc::unbounded_channel();
         let (channel, task) = test_util::memory_channel(
             connector,
-            test_util::in_memory().listener(Box::new(StateRecorder { tx })),
+            in_memory().listener(Box::new(StateRecorder { tx })),
         );
         (channel, tokio::spawn(task.run()), states, peers)
     }
@@ -1091,7 +1124,7 @@ mod tests {
 
             let (channel, task) = test_util::memory_channel(
                 connector,
-                test_util::in_memory().listener(Box::new(BlockingShutdownListener {
+                in_memory().listener(Box::new(BlockingShutdownListener {
                     tx,
                     release: Some(release_rx),
                 })),
@@ -1150,7 +1183,7 @@ mod tests {
 
     #[cfg(feature = "enable-tls")]
     mod tls {
-        use super::super::test_util::{in_memory, memory_channel, MemoryConnector};
+        use super::super::test_util::{memory_channel, MemoryConnector};
         use super::*;
         use crate::common::test_support::{handlers, localhost_listener, watchdog};
         use crate::server::TcpServer;

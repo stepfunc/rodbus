@@ -80,6 +80,17 @@ pub(crate) mod test_util {
 
     use crate::RetryStrategy;
 
+    use super::{DataBits, FlowControl, Parity, SerialSettings, StopBits};
+
+    /// Settings that all differ from their defaults
+    pub(crate) const OTHER_SETTINGS: SerialSettings = SerialSettings {
+        baud_rate: 19200,
+        data_bits: DataBits::Seven,
+        flow_control: FlowControl::Hardware,
+        stop_bits: StopBits::Two,
+        parity: Parity::Even,
+    };
+
     /// `frame` followed by its CRC-16/MODBUS, low byte first, as an RTU frame ends
     ///
     /// This builds its CRC with the crc crate rather than the one the RTU framing uses, so tests

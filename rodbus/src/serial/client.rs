@@ -222,6 +222,68 @@ impl SerialChannelTask {
 }
 
 #[cfg(test)]
+pub(crate) mod test_util {
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+    use crate::common::test_support::decode_every_layer;
+    use crate::maybe_async::MaybeAsync;
+    use crate::serial::test_util::{RecordingRetry, RetryCall, OTHER_SETTINGS};
+
+    use super::*;
+
+    /// The path of the clients that tests build without opening it
+    pub(crate) const PATH: &str = "/dev/ttyUSB7";
+
+    /// Records each state of a port
+    pub(crate) struct StateRecorder {
+        pub(crate) states: UnboundedSender<PortState>,
+    }
+
+    impl Listener<PortState> for StateRecorder {
+        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
+            self.states.send(state).ok();
+            MaybeAsync::ready(())
+        }
+    }
+
+    /// What a retry strategy and a listener of [`recorders`] record
+    pub(crate) struct Recorded {
+        retry: UnboundedReceiver<RetryCall>,
+        states: UnboundedReceiver<PortState>,
+    }
+
+    /// A retry strategy and a listener, and what they record
+    pub(crate) fn recorders() -> (
+        Box<dyn RetryStrategy>,
+        Box<dyn Listener<PortState>>,
+        Recorded,
+    ) {
+        let (strategy, retry) = RecordingRetry::boxed();
+        let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
+        let listener = Box::new(StateRecorder { states: states_tx });
+        (strategy, listener, Recorded { retry, states })
+    }
+
+    /// Check that `client`, a client on [`PATH`] with [`OTHER_SETTINGS`], builds a task that decodes
+    /// every layer, with a queue of `queued` requests and the [`recorders`] of `recorded`
+    pub(crate) async fn assert_built_with(
+        client: RtuClient,
+        mut recorded: Recorded,
+        queued: usize,
+    ) {
+        let (channel, mut task, _signal) = client.build();
+        assert_eq!(task.path, PATH);
+        assert_eq!(task.serial_settings, OTHER_SETTINGS);
+        assert_eq!(channel.tx.max_capacity(), queued);
+        assert_eq!(task.client_loop.decode, decode_every_layer());
+        task.retry.reset();
+        assert_eq!(recorded.retry.try_recv(), Ok(RetryCall::Reset));
+        task.listener.update(PortState::Open).get().await;
+        assert_eq!(recorded.states.try_recv(), Ok(PortState::Open));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
@@ -231,30 +293,19 @@ mod tests {
     use tokio::time::Instant;
 
     use crate::client::RequestParam;
-    use crate::common::test_support::{decode_every_layer, watchdog};
+    use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
     use crate::maybe_async::MaybeAsync;
-    use crate::{
-        AddressRange, DataBits, FlowControl, Indexed, Parity, RequestError, StopBits, UnitId,
-    };
+    use crate::{AddressRange, Indexed, RequestError, UnitId};
 
     use super::*;
     use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
+        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
     };
+
+    use super::test_util::StateRecorder;
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
     const NEVER: Duration = Duration::from_secs(3600);
-
-    struct StateRecorder {
-        states: UnboundedSender<PortState>,
-    }
-
-    impl Listener<PortState> for StateRecorder {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
-            self.states.send(state).ok();
-            MaybeAsync::ready(())
-        }
-    }
 
     /// A running channel whose port can't be opened
     struct UnopenablePort {
@@ -292,38 +343,36 @@ mod tests {
     // advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
-        let (channel, mut task, _signal) =
-            RtuClient::new("unused", SerialSettings::default()).build();
+        let (channel, task, _signal) = RtuClient::new("unused", SerialSettings::default()).build();
 
         assert_eq!(channel.tx.max_capacity(), 16);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
-        let delays = [(); 5].map(|()| task.retry.after_failed_connect().as_secs());
-        assert_eq!(delays, [1, 2, 4, 8, 10]);
-        assert_eq!(task.retry.after_disconnect(), Duration::from_secs(1));
+        assert_default_retry(task.retry);
     }
 
-    // catches a client that drops or replaces the path, the settings, the queue size or the decode
-    // level; the tests below run with the retry strategy and listener they give the client
-    #[test]
-    fn the_task_has_the_path_settings_queue_size_and_decode_level_the_client_was_built_with() {
-        const PATH: &str = "/dev/ttyUSB7";
+    // catches a client that drops or replaces the path, the settings or an option, and a setter that
+    // resets any other option: each of two setters is called after the other in one of the orders
+    #[tokio::test]
+    async fn the_task_has_every_option_in_whatever_order_they_are_set() {
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
-        let settings = SerialSettings {
-            baud_rate: 19200,
-            data_bits: DataBits::Seven,
-            flow_control: FlowControl::Hardware,
-            stop_bits: StopBits::Two,
-            parity: Parity::Even,
-        };
-        let (channel, task, _signal) = RtuClient::new(PATH, settings)
-            .max_queued_requests(QUEUED)
-            .decode_level(decode_every_layer())
-            .build();
-
-        assert_eq!(task.path, PATH);
-        assert_eq!(task.serial_settings, settings);
-        assert_eq!(channel.tx.max_capacity(), QUEUED.get());
-        assert_eq!(task.client_loop.decode, decode_every_layer());
+        for reversed in [false, true] {
+            let (retry, listener, recorded) = test_util::recorders();
+            let client = RtuClient::new(test_util::PATH, OTHER_SETTINGS);
+            let client = if reversed {
+                client
+                    .max_queued_requests(QUEUED)
+                    .decode_level(decode_every_layer())
+                    .listener(listener)
+                    .retry(retry)
+            } else {
+                client
+                    .retry(retry)
+                    .listener(listener)
+                    .decode_level(decode_every_layer())
+                    .max_queued_requests(QUEUED)
+            };
+            test_util::assert_built_with(client, recorded, QUEUED.get()).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
