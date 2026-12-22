@@ -78,13 +78,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || BitsPromise::new(callback);
-        self.queue(
-            param,
-            ReadBitsRange::new(range),
-            promise,
-            Request::read_coils,
-        )
+        let range = ReadBitsRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_coils(unit, timeout, range, BitsPromise::new(callback))
+        })
     }
 
     /// Read discrete inputs from the server
@@ -100,13 +97,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || BitsPromise::new(callback);
-        self.queue(
-            param,
-            ReadBitsRange::new(range),
-            promise,
-            Request::read_discrete_inputs,
-        )
+        let range = ReadBitsRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_discrete_inputs(unit, timeout, range, BitsPromise::new(callback))
+        })
     }
 
     /// Read holding registers from the server
@@ -122,13 +116,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || RegistersPromise::new(callback);
-        self.queue(
-            param,
-            ReadRegistersRange::new(range),
-            promise,
-            Request::read_holding_registers,
-        )
+        let range = ReadRegistersRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_holding_registers(unit, timeout, range, RegistersPromise::new(callback))
+        })
     }
 
     /// Read input registers from the server
@@ -144,13 +135,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || RegistersPromise::new(callback);
-        self.queue(
-            param,
-            ReadRegistersRange::new(range),
-            promise,
-            Request::read_input_registers,
-        )
+        let range = ReadRegistersRange::new(range)?;
+        self.queue(param, |unit, timeout| {
+            Request::read_input_registers(unit, timeout, range, RegistersPromise::new(callback))
+        })
     }
 
     /// Write a single coil to the server
@@ -163,8 +151,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || Promise::new(callback);
-        self.queue(param, Ok(value), promise, Request::write_single_coil)
+        self.queue(param, |unit, timeout| {
+            Request::write_single_coil(unit, timeout, value, Promise::new(callback))
+        })
     }
 
     /// Write a single register to the server
@@ -177,8 +166,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || Promise::new(callback);
-        self.queue(param, Ok(value), promise, Request::write_single_register)
+        self.queue(param, |unit, timeout| {
+            Request::write_single_register(unit, timeout, value, Promise::new(callback))
+        })
     }
 
     /// Write multiple contiguous registers to the server
@@ -191,13 +181,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || Promise::new(callback);
-        self.queue(
-            param,
-            LimitedWrite::registers(value),
-            promise,
-            Request::write_multiple_registers,
-        )
+        let value = LimitedWrite::registers(value)?;
+        self.queue(param, |unit, timeout| {
+            Request::write_multiple_registers(unit, timeout, value, Promise::new(callback))
+        })
     }
 
     /// Write multiple contiguous coils to the server
@@ -210,33 +197,19 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        let promise = || Promise::new(callback);
-        self.queue(
-            param,
-            LimitedWrite::coils(value),
-            promise,
-            Request::write_multiple_coils,
-        )
+        let value = LimitedWrite::coils(value)?;
+        self.queue(param, |unit, timeout| {
+            Request::write_multiple_coils(unit, timeout, value, Promise::new(callback))
+        })
     }
 
-    /// Queue the request `make` makes from `param`, its validated `input` and a promise, as
-    /// [`Self::send`] does. `promise` makes the promise only once there is room for the request
-    fn queue<I, P, B, F>(
-        &mut self,
-        param: RequestParam,
-        input: Result<I, InvalidRange>,
-        promise: B,
-        make: F,
-    ) -> Result<(), FfiChannelError>
+    /// Queue the request `make` makes for the unit and timeout of `param`, as [`Self::send`] does.
+    /// `make` runs only once there is room for the request
+    fn queue<F>(&mut self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
     where
-        B: FnOnce() -> P,
-        F: FnOnce(UnitId, Duration, I, P) -> Request,
+        F: FnOnce(UnitId, Duration) -> Request,
     {
-        let input = input?;
-        self.send(|| {
-            let request = make(param.id, param.response_timeout, input, promise());
-            Command::Request(request)
-        })
+        self.send(|| Command::Request(make(param.id, param.response_timeout)))
     }
 
     /// Queue the command `build` makes. A callback only becomes a promise, which completes it
