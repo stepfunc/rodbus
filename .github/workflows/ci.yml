@@ -237,12 +237,14 @@ jobs:
           feature-group: only-explicit-features
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-  # Check that reading and parsing frames, answering requests, and formatting requests and replies
-  # can't panic for any input
-  # (rodbus-core/src/no_panic_check/, linked with std and tracing as rodbus uses it), with
-  # arithmetic overflow checks off as in release and on as in debug. The proof comes from the
-  # optimizer, so it depends on the toolchain rust-toolchain.toml pins: a new one can lose an
-  # optimization and fail the link without any change to the code.
+  # Check that a server session on rodbus-core can't panic for any input, at any step and time, and
+  # neither can a client's parsing of a response's frame and values or its formatting of a request
+  # (rodbus-core/src/no_panic_check/, whose docs say what is proven). The application's handlers and
+  # authorizer, the handler lock, logging and everything in rodbus itself are outside the check:
+  # rodbus-core is linked without tracing, whose formatting can't be proven. Arithmetic overflow
+  # checks are off as in release, then on as in debug. The proof comes from the optimizer, so it
+  # depends on the toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail
+  # the link without any change to the code.
   # After each link the script lists the binary's tests and compares them with the expected
   # harnesses, since a link without them would also pass. Then it requires the canary to fail to
   # link, since a check that no longer detects panics would pass too.
