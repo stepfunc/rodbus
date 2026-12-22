@@ -166,22 +166,6 @@ impl FrameDecodeLevel {
     }
 }
 
-impl PhysDecodeLevel {
-    pub(crate) fn enabled(&self) -> bool {
-        match self {
-            PhysDecodeLevel::Nothing => false,
-            PhysDecodeLevel::Length | PhysDecodeLevel::Data => true,
-        }
-    }
-
-    pub(crate) fn data_enabled(&self) -> bool {
-        match self {
-            PhysDecodeLevel::Nothing | PhysDecodeLevel::Length => false,
-            PhysDecodeLevel::Data => true,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
