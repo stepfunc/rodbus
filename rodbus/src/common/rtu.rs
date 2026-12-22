@@ -18,9 +18,9 @@ use crate::error::{FrameParseError, InternalError};
 use crate::types::UnitId;
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
 use scursor::WriteCursor;
-use tokio::time::Duration;
 
 pub(crate) mod constants {
     pub(crate) const HEADER_LENGTH: usize = 1;
@@ -496,10 +496,8 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::common::function::FunctionCode;
-    use std::time::Duration;
-
     use crate::common::frame::FramedReader;
+    use crate::common::function::FunctionCode;
     use crate::common::test_support::read_frames;
     use crate::error::InternalError;
     use crate::serial::test_util::with_crc;

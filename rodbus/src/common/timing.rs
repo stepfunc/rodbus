@@ -6,6 +6,8 @@
 
 //! Timing on a serial line: the silence between RTU frames
 
+use std::time::Duration;
+
 use crate::common::time::MonotonicTime;
 
 /// Keeps the frames sent on a serial port apart by at least t3.5 of silence on the line
@@ -19,9 +21,9 @@ use crate::common::time::MonotonicTime;
 /// as the initial state of Figure 14 in the same clause does.
 pub(crate) struct InterFrameGap {
     /// t3.5, the minimum silence between two frames
-    t3_5: tokio::time::Duration,
+    t3_5: Duration,
     /// how long one character takes to send
-    char_time: tokio::time::Duration,
+    char_time: Duration,
     /// when the line went, or is expected to go, quiet: at first, when the port opened
     quiet_from: MonotonicTime,
 }
@@ -74,36 +76,36 @@ impl InterFrameGap {
 ///
 /// A host sees bytes when its driver delivers them, often in bursts with gaps well above t3.5
 /// inside one frame, so a silence of t3.5 alone would drop frames that are still arriving.
-pub(crate) const MIN_RTU_SILENCE: tokio::time::Duration = tokio::time::Duration::from_millis(50);
+pub(crate) const MIN_RTU_SILENCE: Duration = Duration::from_millis(50);
 
 /// How long the line at `baud_rate` is silent before an RTU reader drops a partial frame: t3.5,
 /// but never less than [`MIN_RTU_SILENCE`]
-pub(crate) fn rtu_silence(baud_rate: u32) -> tokio::time::Duration {
+pub(crate) fn rtu_silence(baud_rate: u32) -> Duration {
     inter_frame_delay(baud_rate).max(MIN_RTU_SILENCE)
 }
 
 /// The delay used above [`MAX_TIMED_BAUD_RATE`], or for a baud rate of zero
-const FIXED_INTER_FRAME_DELAY: tokio::time::Duration = tokio::time::Duration::from_micros(1750);
+const FIXED_INTER_FRAME_DELAY: Duration = Duration::from_micros(1750);
 
 /// The character time for a baud rate of zero, the one for which
 /// [`FIXED_INTER_FRAME_DELAY`] is 3.5 character times
-const FIXED_CHARACTER_TIME: tokio::time::Duration = tokio::time::Duration::from_micros(500);
+const FIXED_CHARACTER_TIME: Duration = Duration::from_micros(500);
 
 /// Above this baud rate t3.5 is fixed, as MODBUS over Serial Line V1.02 2.5.1.1 recommends
 const MAX_TIMED_BAUD_RATE: u32 = 19200;
 
 /// How long one character takes to send at `baud_rate`, or [`FIXED_CHARACTER_TIME`]
-fn character_time(baud_rate: u32) -> tokio::time::Duration {
+fn character_time(baud_rate: u32) -> Duration {
     // Modbus RTU uses 11-bit characters (1 start, 8 data, 1 parity or stop, 1 stop)
     const NUM_BITS_IN_CHAR: u64 = 11;
 
-    tokio::time::Duration::from_secs(NUM_BITS_IN_CHAR)
+    Duration::from_secs(NUM_BITS_IN_CHAR)
         .checked_div(baud_rate)
         .unwrap_or(FIXED_CHARACTER_TIME)
 }
 
 /// t3.5, 3.5 character times at `baud_rate`, or [`FIXED_INTER_FRAME_DELAY`]
-fn inter_frame_delay(baud_rate: u32) -> tokio::time::Duration {
+fn inter_frame_delay(baud_rate: u32) -> Duration {
     if baud_rate > MAX_TIMED_BAUD_RATE {
         return FIXED_INTER_FRAME_DELAY;
     }
@@ -117,8 +119,6 @@ fn inter_frame_delay(baud_rate: u32) -> tokio::time::Duration {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 
