@@ -22,21 +22,33 @@ trap 'git -C "$root" worktree remove --force "$work/base" 2>/dev/null || true; r
 
 toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$root/rust-toolchain.toml")"
 
-# list the re-exports of the checkout at $1, building into $2
+# list the re-exports of the checkout at $1, building into $2 with the feature arguments after them
 reexports() {
-  (cd "$1" && RUSTUP_TOOLCHAIN="$toolchain" RUSTC_BOOTSTRAP=1 CARGO_TARGET_DIR="$2" \
-    cargo rustdoc --locked -q -p rodbus --lib -- -Z unstable-options --output-format json)
-  python3 "$here/core-reexports.py" "$2/doc/rodbus.json" rodbus_core
+  local checkout="$1" target="$2"
+  shift 2
+  (cd "$checkout" && RUSTUP_TOOLCHAIN="$toolchain" RUSTC_BOOTSTRAP=1 CARGO_TARGET_DIR="$target" \
+    cargo rustdoc --locked -q -p rodbus --lib "$@" -- -Z unstable-options --output-format json)
+  python3 "$here/core-reexports.py" "$target/doc/rodbus.json" rodbus_core
+}
+
+# compare the two revisions with the feature arguments given
+compare() {
+  local features="${*:-default features}" removed
+  reexports "$work/base" "$target/base" "$@" > "$work/base.txt"
+  reexports "$root" "$target/head" "$@" > "$work/head.txt"
+
+  removed="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$work/base.txt") <(LC_ALL=C sort "$work/head.txt"))"
+  echo "$features: $(wc -l < "$work/head.txt") re-exports of rodbus-core, $(wc -l < "$work/base.txt") at the base"
+  if [ -n "$removed" ]; then
+    echo "$features: re-exports of rodbus-core removed or moved since the base revision:"
+    echo "$removed"
+    failed=1
+  fi
 }
 
 git -C "$root" worktree add -q --detach "$work/base" "$base"
-reexports "$work/base" "$target/base" > "$work/base.txt"
-reexports "$root" "$target/head" > "$work/head.txt"
-
-removed="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$work/base.txt") <(LC_ALL=C sort "$work/head.txt"))"
-echo "$(wc -l < "$work/head.txt") re-exports of rodbus-core, $(wc -l < "$work/base.txt") at the base"
-if [ -n "$removed" ]; then
-  echo "re-exports of rodbus-core removed or moved since the base revision:"
-  echo "$removed"
-  exit 1
-fi
+failed=0
+compare
+# on its own, so that a re-export which now needs a feature isn't hidden by the default ones
+compare --no-default-features
+exit "$failed"
