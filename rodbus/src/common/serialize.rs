@@ -241,8 +241,8 @@ mod tests {
     use crate::client::requests::write_single::SingleWrite;
     use crate::client::session::{Recorded, RequestDetails, Results};
     use crate::client::WriteMultiple;
+    use crate::common::core_test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
     use crate::common::function::FunctionCode;
-    use crate::common::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
     use crate::error::{AduParseError, InternalError, InvalidRange};
     use crate::server::request::{BadValue, Rejection, Request, WriteRequest};
     use crate::types::strategies::{packed_bits, packed_registers};

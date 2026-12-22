@@ -17,7 +17,7 @@ use crate::client::run_state::StopReason;
 use crate::client::session::{Action, Client};
 use crate::client::{Channel, RequestParam};
 use crate::common::core_harness::fill;
-use crate::common::test_support::mbap;
+use crate::common::core_test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::error::RequestErrorDetail;

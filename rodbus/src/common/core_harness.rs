@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::common::test_support::{arm, copy_into, Finished};
+use crate::common::core_test_support::{arm, copy_into, Finished};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Core, Read};
 

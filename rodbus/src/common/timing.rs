@@ -120,7 +120,7 @@ fn inter_frame_delay(baud_rate: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600};
+    use crate::common::core_test_support::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 
     #[test]
     fn the_inter_frame_delay_is_3_5_character_times_up_to_19200_baud() {

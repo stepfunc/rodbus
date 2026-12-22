@@ -24,12 +24,12 @@ use proptest::test_runner::TestRunner;
 use super::*;
 #[cfg(feature = "serial")]
 use crate::common::core_harness::at;
+use crate::common::core_test_support::{frame, register_value, Link, READ_REGISTER};
+#[cfg(feature = "serial")]
+use crate::common::core_test_support::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 use crate::common::end::Fault;
-use crate::common::test_support::{frame, register_value, Link, READ_REGISTER};
 use crate::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
 use crate::exception::ExceptionCode;
-#[cfg(feature = "serial")]
-use crate::serial::test_util::{CHAR_TIME_AT_9600, T3_5_AT_9600};
 use crate::types::Indexed;
 
 /// How long after a late answer the next step follows

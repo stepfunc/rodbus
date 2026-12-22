@@ -496,11 +496,10 @@ impl<'a> std::fmt::Display for RtuDisplay<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::core_test_support::{read_frames, with_crc};
     use crate::common::frame::FramedReader;
     use crate::common::function::FunctionCode;
-    use crate::common::test_support::read_frames;
     use crate::error::InternalError;
-    use crate::serial::test_util::with_crc;
     use crate::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
 
     use super::*;

@@ -14,11 +14,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::harness::*;
+use crate::common::core_test_support::{rtu, with_crc, READ_REGISTER};
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, Stop, READ_REGISTER};
+use crate::common::test_support::{decode_every_layer, Stop};
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
-use crate::serial::test_util::{assert_waited, rtu, with_crc, T3_5_AT_1200 as T3_5};
+use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::handler::{RequestHandler, ServerHandlerMap};

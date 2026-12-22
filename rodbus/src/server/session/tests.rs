@@ -9,8 +9,8 @@
 
 use super::*;
 use crate::common::core_harness::{at, fill};
+use crate::common::core_test_support::mbap;
 use crate::common::end::Fault;
-use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::exception::ExceptionCode;
@@ -188,9 +188,10 @@ mod rtu {
 
     use super::*;
     use crate::common::core_harness::plus;
-    use crate::common::test_support::READ_REGISTER;
+    use crate::common::core_test_support::{
+        rtu, CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5,
+    };
     use crate::common::timing::MIN_RTU_SILENCE;
-    use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]

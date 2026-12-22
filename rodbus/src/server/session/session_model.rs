@@ -49,8 +49,8 @@ use proptest::test_runner::TestRunner;
 
 use super::*;
 use crate::common::bits::div_ceil;
+use crate::common::core_test_support::{frame, Link};
 use crate::common::function::FunctionCode;
-use crate::common::test_support::{frame, Link};
 use crate::exception::ExceptionCode;
 use crate::server::{Authorization, RequestHandler, WriteCoils, WriteRegisters};
 use crate::types::strategies::{packed_bits, packed_registers};

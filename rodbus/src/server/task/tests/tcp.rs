@@ -13,8 +13,9 @@ use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
 
 use super::harness::*;
 use crate::common::clock::TokioClock;
+use crate::common::core_test_support::{mbap, READ_REGISTER};
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
+use crate::common::test_support::{decode_every_layer, watchdog, Stop};
 use crate::decode::DecodeLevel;
 use crate::error::FrameParseError;
 use crate::server::control::{pair, ServerObserver};

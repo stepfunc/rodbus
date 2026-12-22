@@ -174,12 +174,13 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::time::Instant;
 
+    use crate::common::core_test_support::rtu;
     use crate::common::test_support::{
         assert_default_retry, decode_every_layer, handlers, watchdog, DefaultHandler, Stop,
     };
     use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS,
-        T3_5_AT_1200, UNOPENABLE,
+        assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, T3_5_AT_1200,
+        UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
 

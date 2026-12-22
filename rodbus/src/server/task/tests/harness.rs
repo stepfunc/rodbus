@@ -9,8 +9,8 @@
 
 use std::sync::Arc;
 
+use crate::common::core_test_support::register_value;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::register_value;
 use crate::decode::DecodeLevel;
 use crate::exception::ExceptionCode;
 use crate::server::control::{pair, ServerObserver};
@@ -53,7 +53,7 @@ where
     (peer, task)
 }
 
-/// The PDU of the reply to [`READ_REGISTER`](crate::common::test_support::READ_REGISTER) from
+/// The PDU of the reply to [`READ_REGISTER`](crate::common::core_test_support::READ_REGISTER) from
 /// [`Values`]
 pub(super) const REGISTER_0X10: [u8; 4] = register_value(0x10);
 

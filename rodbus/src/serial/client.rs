@@ -278,8 +278,9 @@ mod tests {
     use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
+    use crate::common::core_test_support::rtu;
     use crate::serial::test_util::{
-        assert_waited, rtu, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
+        assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
     };
 
     use super::test_util::StateRecorder;

@@ -194,9 +194,9 @@ impl<'a> std::fmt::Display for MbapDisplay<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::common::core_test_support::read_frames;
     use crate::common::frame::FramedReader;
     use crate::common::function::FunctionCode;
-    use crate::common::test_support::read_frames;
     use crate::common::time::MonotonicTime;
     use crate::DecodeLevel;
 
@@ -316,7 +316,7 @@ mod tests {
     mod properties {
         use proptest::prelude::*;
 
-        use crate::common::test_support::mbap;
+        use crate::common::core_test_support::mbap;
 
         use super::*;
         use constants::HEADER_LENGTH;

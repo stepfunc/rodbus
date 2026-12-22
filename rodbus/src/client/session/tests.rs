@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::common::core_harness::{at, fill};
+use crate::common::core_test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::end::{EndReason, Fault};
-use crate::common::test_support::{mbap, register_value, READ_REGISTER};
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::error::{AduParseError, FrameParseError, RequestErrorDetail};
@@ -399,8 +399,10 @@ mod rtu {
     use super::*;
     use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
     use crate::common::core_harness::plus;
+    use crate::common::core_test_support::{
+        rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5,
+    };
     use crate::common::timing::MIN_RTU_SILENCE;
-    use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
     use crate::types::{AddressRange, Indexed};
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
