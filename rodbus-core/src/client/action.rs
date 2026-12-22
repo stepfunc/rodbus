@@ -7,9 +7,7 @@
 //! What a poll of the client core returns
 
 use crate::client::{Client, Completions};
-use crate::driver::Fault;
-use crate::driver::MonotonicTime;
-use crate::driver::{Transmit, Wait};
+use crate::driver::{Fault, MonotonicTime, Transmit, Wait};
 
 /// What [`Client::poll`] returns: the one thing for the I/O loop to do before it polls again
 #[must_use]

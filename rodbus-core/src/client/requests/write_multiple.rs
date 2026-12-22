@@ -6,8 +6,7 @@
 
 use alloc::vec::Vec;
 
-use crate::app::error::RequestError;
-use crate::app::error::{InvalidRange, InvalidRequest};
+use crate::app::error::{InvalidRange, InvalidRequest, RequestError};
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::{AddressIterator, AddressRange, Indexed, LimitedRange};
@@ -203,7 +202,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "serial")]
     #[test]
     fn the_largest_writes_fit_an_rtu_frame() {
         for request in largest_writes() {

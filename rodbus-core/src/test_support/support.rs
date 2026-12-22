@@ -115,7 +115,6 @@ impl Drop for Finished {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Link {
     Tcp,
-    #[cfg(feature = "serial")]
     Rtu,
 }
 
@@ -123,7 +122,6 @@ pub(crate) enum Link {
 pub(crate) fn frame(link: Link, tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
     match link {
         Link::Tcp => mbap(tx_id, unit, pdu),
-        #[cfg(feature = "serial")]
         Link::Rtu => rtu(unit, pdu),
     }
 }
@@ -144,24 +142,20 @@ pub(crate) fn mbap(tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
 ///
 /// This builds its CRC with the crc crate rather than the one the RTU framing uses, so tests
 /// don't check the framing against itself.
-#[cfg(feature = "serial")]
 pub(crate) fn with_crc(frame: &[u8]) -> Vec<u8> {
     let crc = crc::Crc::<u16>::new(&crc::CRC_16_MODBUS).checksum(frame);
     frame.iter().copied().chain(crc.to_le_bytes()).collect()
 }
 
 /// An RTU frame carrying `pdu` to or from `unit`
-#[cfg(feature = "serial")]
 pub(crate) fn rtu(unit: u8, pdu: &[u8]) -> Vec<u8> {
     with_crc(&[&[unit], pdu].concat())
 }
 
 /// t3.5 at 9600 baud, in whole nanoseconds
-#[cfg(feature = "serial")]
 pub(crate) const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
 
 /// One character time at 9600 baud, in whole nanoseconds
-#[cfg(feature = "serial")]
 pub(crate) const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
 
 /// Copy as many of `bytes` as fit into `space`, as a read would; returns how many

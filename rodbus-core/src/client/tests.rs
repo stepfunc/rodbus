@@ -14,11 +14,8 @@ use super::*;
 use crate::app::error::{AduParseError, FrameParseError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
 use crate::app::types::UnitId;
-use crate::driver::MonotonicTime;
-use crate::driver::{EndReason, Fault};
-use crate::driver::{Read, Wait};
-use crate::test_support::{at, fill};
-use crate::test_support::{mbap, register_value, READ_REGISTER};
+use crate::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
+use crate::test_support::{at, fill, mbap, register_value, READ_REGISTER};
 
 /// What a poll offered, to compare
 #[derive(Debug, PartialEq)]
@@ -403,14 +400,12 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 
 /// Over RTU: the silence around frames, answers that don't say which request they're for, and
 /// broadcasts
-#[cfg(feature = "serial")]
 mod rtu {
     use super::*;
     use crate::app::types::{AddressRange, Indexed};
     use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
     use crate::frame::timing::MIN_RTU_SILENCE;
-    use crate::test_support::plus;
-    use crate::test_support::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
+    use crate::test_support::{plus, rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]

@@ -5,9 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::exception::ExceptionCode;
-use crate::app::traits::Loggable;
-use crate::app::traits::Parse;
-use crate::app::traits::{FormatError, Serialize};
+use crate::app::traits::{FormatError, Loggable, Parse, Serialize};
 use crate::app::types::{
     coil_to_u16, AddressRange, BitIterator, BitIteratorDisplay, Indexed, RegisterIterator,
     RegisterIteratorDisplay,

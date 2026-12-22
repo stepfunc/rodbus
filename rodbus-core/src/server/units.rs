@@ -22,7 +22,6 @@ pub trait Units {
     fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Self::Handler> + '_>;
 
     /// Run `f` on every unit's handler in turn, for a broadcast write
-    #[cfg(feature = "serial")]
     fn with_each<F: FnMut(&mut Self::Handler)>(&mut self, f: F);
 }
 

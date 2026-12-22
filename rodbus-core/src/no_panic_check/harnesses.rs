@@ -41,6 +41,7 @@ use crate::client::{self, Recorded, RequestDetails, Results};
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::mbap::MbapParser;
+use crate::frame::rtu::RtuParser;
 use crate::frame::{
     format, FrameDestination, FrameHeader, FrameParser, FrameType, FrameWriter, FunctionField,
     TxId, TxLog,
@@ -144,15 +145,11 @@ fn parsers_with_unknown_input() {
     let data = core::hint::black_box(input());
 
     frames(FrameParser::Tcp(MbapParser::new()), &data);
-    #[cfg(feature = "serial")]
-    {
-        use crate::frame::rtu::RtuParser;
-        frames(FrameParser::Rtu(RtuParser::new_request_parser(9600)), &data);
-        frames(
-            FrameParser::Rtu(RtuParser::new_response_parser(9600)),
-            &data,
-        );
-    }
+    frames(FrameParser::Rtu(RtuParser::new_request_parser(9600)), &data);
+    frames(
+        FrameParser::Rtu(RtuParser::new_response_parser(9600)),
+        &data,
+    );
 
     if let [function, start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
         if let Some(function) = FunctionCode::get(*function) {
@@ -189,9 +186,7 @@ fn framed<T: Serialize>(
 fn headers(unit_id: UnitId, tx_id: TxId) -> Vec<FrameHeader> {
     vec![
         FrameHeader::new_tcp_header(unit_id, tx_id),
-        #[cfg(feature = "serial")]
         FrameHeader::new_rtu_header(FrameDestination::UnitId(unit_id)),
-        #[cfg(feature = "serial")]
         FrameHeader::new_rtu_header(FrameDestination::Broadcast),
     ]
 }
@@ -464,13 +459,11 @@ fn writers_with_unknown_input() {
 }
 
 /// the silence an RTU channel keeps around a frame, for any baud rate
-#[cfg(feature = "serial")]
 #[no_panic::no_panic]
 fn silence(baud_rate: u32) -> Duration {
     crate::frame::timing::rtu_silence(baud_rate)
 }
 
-#[cfg(feature = "serial")]
 #[test]
 fn rtu_timing_with_unknown_input() {
     let data = core::hint::black_box(input());

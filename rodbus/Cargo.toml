@@ -48,7 +48,7 @@ ffi = []
 enable-tls = ["dep:der", "dep:thiserror", "tokio-rustls"]
 tls = ["enable-tls", "sfio-rustls-config/crypto-ring"]
 tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc"]
-serial = ["crc", "tokio-serial", "rodbus-core/serial"]
+serial = ["crc", "tokio-serial"]
 # Does nothing: the crc dependency it enabled is gone, and the feature stays so that the feature set is unchanged
 crc = []
 serialization = ["serde", "rodbus-core/serialization"]

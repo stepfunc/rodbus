@@ -6,11 +6,8 @@
 
 use crate::app::types::UnitId;
 use crate::driver::MonotonicTime;
-#[cfg(feature = "serial")]
 use crate::frame::timing::InterFrameGap;
-#[cfg(feature = "serial")]
-use crate::frame::FrameDestination;
-use crate::frame::{FrameHeader, TxId};
+use crate::frame::{FrameDestination, FrameHeader, TxId};
 
 /// The line a session's frames go out on, which decides when one may be written and how a request
 /// is addressed
@@ -18,7 +15,6 @@ pub(crate) enum Line {
     /// TCP or TLS: at once
     Tcp,
     /// once the serial line has been quiet for t3.5
-    #[cfg(feature = "serial")]
     Rtu(InterFrameGap),
 }
 
@@ -27,27 +23,24 @@ impl Line {
     pub(crate) fn ready_at(&self) -> Option<MonotonicTime> {
         match self {
             Self::Tcp => None,
-            #[cfg(feature = "serial")]
             Self::Rtu(gap) => Some(gap.ready_at()),
         }
     }
 
     /// `count` bytes were received at `now`
     pub(crate) fn received(&mut self, count: usize, now: MonotonicTime) {
-        match (self, count, now) {
-            (Self::Tcp, _, _) => {}
-            #[cfg(feature = "serial")]
-            (Self::Rtu(gap), count, now) => gap.after_read(count, now),
+        match self {
+            Self::Tcp => {}
+            Self::Rtu(gap) => gap.after_read(count, now),
         }
     }
 
     /// A frame of `length` bytes was written at `now`; returns when its last byte is sent, which on
     /// a serial line is an estimate, since the driver may still be sending
     pub(crate) fn written(&mut self, length: usize, now: MonotonicTime) -> MonotonicTime {
-        match (self, length) {
-            (Self::Tcp, _) => now,
-            #[cfg(feature = "serial")]
-            (Self::Rtu(gap), length) => gap.after_write(length, now),
+        match self {
+            Self::Tcp => now,
+            Self::Rtu(gap) => gap.after_write(length, now),
         }
     }
 
@@ -56,7 +49,6 @@ impl Line {
         match self {
             Self::Tcp => FrameHeader::new_tcp_header(unit_id, tx_id),
             // a request to address 0 is a broadcast, which nothing answers
-            #[cfg(feature = "serial")]
             Self::Rtu(_) => FrameHeader::new_rtu_header(FrameDestination::UnitId(unit_id)),
         }
     }

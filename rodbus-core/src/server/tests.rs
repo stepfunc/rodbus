@@ -11,12 +11,9 @@ use super::*;
 use crate::app::error::FrameParseError;
 use crate::app::exception::ExceptionCode;
 use crate::app::types::{Indexed, UnitId};
-use crate::driver::Fault;
-use crate::driver::MonotonicTime;
-use crate::driver::{Read, Wait};
+use crate::driver::{Fault, MonotonicTime, Read, Wait};
 use crate::server::{Authorization, RequestHandler};
-use crate::test_support::mbap;
-use crate::test_support::{at, fill};
+use crate::test_support::{at, fill, mbap};
 
 /// Records the registers written to it
 #[derive(Default)]
@@ -41,7 +38,6 @@ impl Units for UnitOne<'_> {
         (id == UnitId::new(1)).then_some(Unlocked(&mut *self.0))
     }
 
-    #[cfg(feature = "serial")]
     fn with_each<F: FnMut(&mut Registers)>(&mut self, mut f: F) {
         f(self.0);
     }
@@ -201,15 +197,13 @@ fn a_request_ahead_of_a_bad_header_is_answered_before_the_session_closes() {
 }
 
 /// Over RTU: the line's silence ends partial requests, never whole ones
-#[cfg(feature = "serial")]
 mod rtu {
     use ::core::time::Duration;
 
     use super::*;
     use crate::frame::timing::MIN_RTU_SILENCE;
-    use crate::test_support::plus;
     use crate::test_support::{
-        rtu, CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5,
+        plus, rtu, CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5,
     };
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time

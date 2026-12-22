@@ -272,7 +272,6 @@ impl Units for Served {
         })
     }
 
-    #[cfg(feature = "serial")]
     fn with_each<F: FnMut(&mut Handler)>(&mut self, f: F) {
         self.handlers.values_mut().for_each(f);
     }
@@ -418,22 +417,18 @@ enum Kind {
     /// the write's echo
     Write,
     /// a valid broadcast write: every handler writes, and nothing replies
-    #[cfg(feature = "serial")]
     BroadcastWrite,
     /// any other broadcast: nothing happens
-    #[cfg(feature = "serial")]
     BroadcastIgnored,
 }
 
 impl Kind {
     /// Whether the session replies to a request of this kind
     fn is_answered(self) -> bool {
-        match self {
-            Kind::Unserved | Kind::Empty => false,
-            #[cfg(feature = "serial")]
-            Kind::BroadcastWrite | Kind::BroadcastIgnored => false,
-            _ => true,
-        }
+        !matches!(
+            self,
+            Kind::Unserved | Kind::Empty | Kind::BroadcastWrite | Kind::BroadcastIgnored
+        )
     }
 }
 
@@ -722,7 +717,6 @@ impl Model {
 
     /// The reply PDU to `pdu` sent to `unit`, if there is one, and the kind of the request
     fn reply(&mut self, unit: u8, pdu: &[u8]) -> (Option<Vec<u8>>, Kind) {
-        #[cfg(feature = "serial")]
         if unit == 0 && self.link == Link::Rtu {
             return (None, self.broadcast(pdu));
         }
@@ -772,7 +766,6 @@ impl Model {
     }
 
     /// Executes a broadcast `pdu` on every unit if it's a valid write, and returns its kind
-    #[cfg(feature = "serial")]
     fn broadcast(&mut self, pdu: &[u8]) -> Kind {
         match decode(pdu) {
             Decoded::Valid(Op::Read { .. }) | Decoded::Empty | Decoded::Unknown(_) => {
@@ -823,7 +816,6 @@ fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
 
 /// How long an RTU case waits after each request: longer than any reply and its gap take on the
 /// line at any baud rate (the largest is under 10 s at 300 baud)
-#[cfg(feature = "serial")]
 const RTU_PAUSE: ::core::time::Duration = ::core::time::Duration::from_secs(60);
 
 /// Runs a session of `case`, and returns what it did
@@ -845,7 +837,6 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     };
     let server = match link {
         Link::Tcp => Server::tcp(),
-        #[cfg(feature = "serial")]
         Link::Rtu => Server::rtu(9600),
     };
     let mut harness = Harness::new(server, units);
@@ -857,7 +848,6 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
         .collect();
     match link {
         Link::Tcp => harness.send(&requests.concat()),
-        #[cfg(feature = "serial")]
         Link::Rtu => {
             for request in &requests {
                 harness.send(request);
@@ -1003,7 +993,6 @@ fn pdu(link: Link) -> BoxedStrategy<Vec<u8>> {
             ]
             .boxed()
         }
-        #[cfg(feature = "serial")]
         Link::Rtu => implemented().boxed(),
     }
 }
@@ -1059,7 +1048,6 @@ proptest! {
     }
 }
 
-#[cfg(feature = "serial")]
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(CASES))]
 
@@ -1177,7 +1165,6 @@ fn the_tcp_generator_reaches_every_kind_of_request_of_each_function_but_broadcas
     );
 }
 
-#[cfg(feature = "serial")]
 #[test]
 fn the_rtu_generator_reaches_every_kind_of_request_of_each_function_the_framing_carries() {
     // a single register write the generator draws is always valid
@@ -1214,11 +1201,7 @@ const BAD: [u8; 2] = BAD_ADDRESS.to_be_bytes();
 const BEFORE_BAD: [u8; 2] = (BAD_ADDRESS - 1).to_be_bytes();
 
 /// The links every fixed case that isn't specific to one runs over
-const LINKS: &[Link] = &[
-    Link::Tcp,
-    #[cfg(feature = "serial")]
-    Link::Rtu,
-];
+const LINKS: &[Link] = &[Link::Tcp, Link::Rtu];
 
 /// A read of the holding register at 0x10
 const REGISTER_READ: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
@@ -1687,7 +1670,6 @@ fn reads_at_the_last_address_are_answered() {
     }
 }
 
-#[cfg(feature = "serial")]
 #[test]
 fn an_rtu_broadcast_write_reaches_every_unit_in_turn_without_a_reply() {
     let (seen, kinds) = fixed(

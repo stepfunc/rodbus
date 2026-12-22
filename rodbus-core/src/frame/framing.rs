@@ -16,7 +16,6 @@ use crate::decode::{DecodeLevel, FrameDecodeLevel};
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::mbap::{MbapDisplay, MbapHeader, MbapParser};
-#[cfg(feature = "serial")]
 use crate::frame::rtu::DiscardReason;
 
 use scursor::WriteCursor;
@@ -29,7 +28,6 @@ pub(crate) mod constants {
     pub(crate) const MAX_FRAME_LENGTH: usize = crate::frame::mbap::constants::MAX_FRAME_LENGTH;
 
     // an RTU frame fits in the buffer sized for the larger TCP frame
-    #[cfg(feature = "serial")]
     #[expect(clippy::disallowed_macros, reason = "the assert runs at compile time")]
     const _: () = assert!(crate::frame::rtu::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
 }
@@ -112,7 +110,6 @@ pub(crate) enum FrameDestination {
     /// Normal unit ID
     UnitId(UnitId),
     /// Broadcast ID (only in RTU)
-    #[cfg(feature = "serial")]
     Broadcast,
 }
 
@@ -120,7 +117,6 @@ impl core::fmt::Display for FrameDestination {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnitId(unit_id) => write!(f, "{unit_id}"),
-            #[cfg(feature = "serial")]
             Self::Broadcast => write!(f, "BCAST ({})", UnitId::broadcast()),
         }
     }
@@ -134,7 +130,6 @@ pub(crate) enum FrameHeader {
     /// MBAP: the unit and the transaction id
     Tcp { unit_id: UnitId, tx_id: TxId },
     /// RTU: the address, which may be the broadcast address
-    #[cfg(feature = "serial")]
     Rtu(FrameDestination),
 }
 
@@ -147,7 +142,6 @@ impl FrameHeader {
     pub(crate) fn destination(&self) -> FrameDestination {
         match self {
             Self::Tcp { unit_id, .. } => FrameDestination::UnitId(*unit_id),
-            #[cfg(feature = "serial")]
             Self::Rtu(destination) => *destination,
         }
     }
@@ -182,7 +176,6 @@ impl Frame {
 
 ///  Defines an interface for parsing frames (TCP or RTU)
 pub(crate) enum FrameParser {
-    #[cfg(feature = "serial")]
     Rtu(crate::frame::rtu::RtuParser),
     Tcp(MbapParser),
 }
@@ -202,7 +195,6 @@ impl FrameParser {
         cursor: &mut ReadBuffer,
     ) -> Result<Option<(Frame, FrameType)>, FrameParseError> {
         match self {
-            #[cfg(feature = "serial")]
             FrameParser::Rtu(x) => Ok(x.parse(cursor)),
             FrameParser::Tcp(x) => x.parse(cursor),
         }
@@ -211,11 +203,10 @@ impl FrameParser {
     /// The bytes in `buffer` are seen at `now`, before a read adds to them: an RTU parser drops a
     /// partial frame that the line's silence ended by `now`, and times the silence anew from it
     fn observe(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match (self, buffer, now) {
-            #[cfg(feature = "serial")]
-            (FrameParser::Rtu(x), buffer, now) => x.observe(buffer, now),
+        match self {
+            FrameParser::Rtu(x) => x.observe(buffer, now),
             // MBAP frames carry their length, so time changes nothing
-            (FrameParser::Tcp(_), _, _) => {}
+            FrameParser::Tcp(_) => {}
         }
     }
 
@@ -223,40 +214,36 @@ impl FrameParser {
     /// partial frame that the line's silence ended by `now`, and reports the start of a run of
     /// bytes it dropped
     fn waiting(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match (self, buffer, now) {
-            #[cfg(feature = "serial")]
-            (FrameParser::Rtu(x), buffer, now) => {
+        match self {
+            FrameParser::Rtu(x) => {
                 x.expire(buffer, now);
                 x.report_start();
             }
-            (FrameParser::Tcp(_), _, _) => {}
+            FrameParser::Tcp(_) => {}
         }
     }
 
     /// A request was sent, after every whole frame in `buffer` was taken: an RTU parser drops what
     /// is left
     fn request_sent(&mut self, buffer: &mut ReadBuffer) {
-        match (self, buffer) {
-            #[cfg(feature = "serial")]
-            (FrameParser::Rtu(x), buffer) => x.discard_all(buffer, DiscardReason::RequestSent),
-            (FrameParser::Tcp(_), _) => {}
+        match self {
+            FrameParser::Rtu(x) => x.discard_all(buffer, DiscardReason::RequestSent),
+            FrameParser::Tcp(_) => {}
         }
     }
 
     /// When the line's silence will end the partial frame in `buffer`, for an RTU parser holding
     /// one
     fn silent_at(&self, buffer: &ReadBuffer) -> Option<MonotonicTime> {
-        match (self, buffer) {
-            #[cfg(feature = "serial")]
-            (FrameParser::Rtu(x), buffer) => x.silent_at(buffer.len()),
-            (FrameParser::Tcp(_), _) => None,
+        match self {
+            FrameParser::Rtu(x) => x.silent_at(buffer.len()),
+            FrameParser::Tcp(_) => None,
         }
     }
 
     /// Log a frame the reader is about to return, which a parse just found
     fn received(&mut self, frame: &Frame, frame_type: &FrameType, level: FrameDecodeLevel) {
         match self {
-            #[cfg(feature = "serial")]
             FrameParser::Rtu(x) => x.received(frame.header.destination()),
             FrameParser::Tcp(_) => {}
         }
@@ -269,7 +256,6 @@ impl FrameParser {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FrameType {
     Mbap(MbapHeader),
-    #[cfg(feature = "serial")]
     // destination and CRC
     Rtu(FrameDestination, u16),
 }
@@ -284,7 +270,6 @@ impl FrameType {
                     MbapDisplay::new(level, *header, bytes)
                 );
             }
-            #[cfg(feature = "serial")]
             FrameType::Rtu(dest, crc) => {
                 tracing::info!(
                     "RTU {direction} - {}",
@@ -321,7 +306,6 @@ pub(crate) fn format<T: Serialize>(
         FrameHeader::Tcp { unit_id, tx_id } => {
             crate::frame::mbap::format_mbap(cursor, unit_id, tx_id, function, body)
         }
-        #[cfg(feature = "serial")]
         FrameHeader::Rtu(destination) => {
             crate::frame::rtu::format_rtu_pdu(cursor, destination, function, body)
         }
@@ -578,7 +562,7 @@ impl FramedReader {
     }
 
     /// The parser, for the RTU reader tests to inspect
-    #[cfg(all(test, feature = "serial"))]
+    #[cfg(test)]
     pub(crate) fn parser(&self) -> &FrameParser {
         &self.parser
     }
@@ -733,7 +717,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "serial")]
     #[test]
     fn format_reply_replaces_a_partial_body_with_an_rtu_exception_frame() {
         let header = FrameHeader::new_rtu_header(FrameDestination::UnitId(UnitId::new(1)));

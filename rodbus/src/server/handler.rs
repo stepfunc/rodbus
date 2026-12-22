@@ -89,7 +89,6 @@ where
     }
 
     /// Every handler, in the order of their unit ids
-    #[cfg(feature = "serial")]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Mutex<Box<T>>> {
         self.handlers.values().map(Arc::as_ref)
     }

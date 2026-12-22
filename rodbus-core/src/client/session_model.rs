@@ -26,11 +26,9 @@ use crate::app::error::{AduParseError, FrameParseError, RequestError, RequestErr
 use crate::app::exception::ExceptionCode;
 use crate::app::types::Indexed;
 use crate::driver::Fault;
-#[cfg(feature = "serial")]
-use crate::test_support::at;
-use crate::test_support::{frame, register_value, Link, READ_REGISTER};
-#[cfg(feature = "serial")]
-use crate::test_support::{CHAR_TIME_AT_9600, T3_5_AT_9600};
+use crate::test_support::{
+    at, frame, register_value, Link, CHAR_TIME_AT_9600, READ_REGISTER, T3_5_AT_9600,
+};
 
 /// How long after a late answer the next step follows
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -217,7 +215,6 @@ fn garbage(link: Link, tx_id: u16, unit: u8) -> Vec<u8> {
             frame[2] = 0xCA;
             frame[3] = 0xFE;
         }
-        #[cfg(feature = "serial")]
         Link::Rtu => *frame.last_mut().unwrap() ^= 0xFF,
     }
     frame
@@ -262,7 +259,6 @@ impl Run {
     fn new(link: Link, max_timeouts: Option<NonZeroUsize>) -> Self {
         let (client, sending, gap) = match link {
             Link::Tcp => (Client::tcp(max_timeouts), Duration::ZERO, Duration::ZERO),
-            #[cfg(feature = "serial")]
             Link::Rtu => (
                 Client::rtu(9600, at(0)),
                 // every request has 8 bytes
@@ -412,7 +408,6 @@ fn reply(link: Link, unit: u8) -> BoxedStrategy<Reply> {
                 .prop_map(|(tx, value)| Reply::OtherTxThenAnswer { tx, value }),
         ]
         .boxed(),
-        #[cfg(feature = "serial")]
         Link::Rtu => reply.boxed(),
     }
 }
@@ -516,7 +511,6 @@ fn the_tcp_generator_reaches_every_step_and_ending() {
 }
 
 /// The cases only RTU framing runs
-#[cfg(feature = "serial")]
 mod rtu_cases {
     use super::*;
 

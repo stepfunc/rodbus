@@ -12,8 +12,7 @@ use crate::app::types::*;
 use crate::decode::AppDecodeLevel;
 use crate::frame::{ExceptionFor, FrameHeader, FrameWriter, TxLog};
 use crate::server::response::{BitWriter, RegisterWriter};
-use crate::server::RequestKind;
-use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
+use crate::server::{RequestHandler, RequestKind, WriteCoils, WriteRegisters};
 
 use scursor::ReadCursor;
 

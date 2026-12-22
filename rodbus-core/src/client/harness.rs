@@ -14,9 +14,7 @@ use core::time::Duration;
 use crate::app::error::{RequestError, RequestErrorDetail};
 use crate::app::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
 use crate::client::{Action, Client, Recorded, Request, Results};
-use crate::driver::Fault;
-use crate::driver::MonotonicTime;
-use crate::driver::Wait;
+use crate::driver::{Fault, MonotonicTime, Wait};
 use crate::test_support::{fill, Outcome, Pace};
 
 /// The response timeout of the requests, unless a test gives another

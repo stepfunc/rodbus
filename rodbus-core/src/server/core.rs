@@ -11,10 +11,8 @@ use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::traits::FormatError;
 use crate::decode::DecodeLevel;
-use crate::driver::MonotonicTime;
-use crate::driver::{Core, CoreOps, Read, Transmit, Wait};
+use crate::driver::{Core, CoreOps, MonotonicTime, Read, Transmit, Wait};
 use crate::frame::line::Line;
-#[cfg(feature = "serial")]
 use crate::frame::timing::InterFrameGap;
 use crate::frame::{ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader};
 use crate::server::action::{Action, Input, Step};
@@ -64,7 +62,6 @@ impl Server {
     ///
     /// Each reply starts once the line has been quiet for t3.5 since the latest of the last bytes
     /// received and the estimated end of the last reply.
-    #[cfg(feature = "serial")]
     pub fn rtu(baud_rate: u32) -> Self {
         // the port's open never decides a reply's gap: every reply follows the bytes of its
         // request, which arrive after it
@@ -202,7 +199,6 @@ fn answer<U: Units>(
             let Some(unit) = units.unit(unit_id) else {
                 match frame.header {
                     // on a shared serial line every server sees the requests to the others
-                    #[cfg(feature = "serial")]
                     FrameHeader::Rtu(_) => {
                         tracing::debug!("ignoring a request for unit id: {}", unit_id)
                     }
@@ -214,7 +210,6 @@ fn answer<U: Units>(
             };
             reply(unit, frame.header, &mut pdu, writer, decode)
         }
-        #[cfg(feature = "serial")]
         FrameDestination::Broadcast => {
             broadcast(&mut pdu, decode, units);
             Ok(None)
@@ -259,7 +254,6 @@ fn reply<N: Unit>(
 
 /// Run the broadcast request in `pdu` on every unit: a write, which nothing answers, so a refused
 /// one is only dropped and a handler's exception goes nowhere; a broadcast read is dropped
-#[cfg(feature = "serial")]
 fn broadcast<U: Units>(pdu: &mut ReadCursor, decode: DecodeLevel, units: &mut U) {
     let Ok(request) = parse(pdu, decode) else {
         return;

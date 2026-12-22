@@ -253,7 +253,6 @@ impl<T: RequestHandler> Units for SessionUnits<T> {
         })
     }
 
-    #[cfg(feature = "serial")]
     fn with_each<F: FnMut(&mut T)>(&mut self, mut f: F) {
         for handler in self.handlers.iter() {
             f(lock_handler(handler).as_mut());

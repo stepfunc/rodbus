@@ -38,5 +38,4 @@ crc = "3"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
-serial = []
 serialization = ["dep:serde"]

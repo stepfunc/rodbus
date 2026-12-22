@@ -10,11 +10,8 @@ use crate::app::error::RequestErrorDetail;
 use crate::client::action::{Action, Step};
 use crate::client::{Completions, Request};
 use crate::decode::DecodeLevel;
-use crate::driver::MonotonicTime;
-use crate::driver::{Core, CoreOps, Read, Transmit, Wait};
-use crate::driver::{EndReason, Fault};
+use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::frame::line::Line;
-#[cfg(feature = "serial")]
 use crate::frame::timing::InterFrameGap;
 use crate::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
 
@@ -71,7 +68,6 @@ impl<S: Completions> Client<S> {
     ///
     /// Each request starts once the line has been quiet for t3.5 since the latest of the port's
     /// open, the last bytes received and the estimated end of the last request.
-    #[cfg(feature = "serial")]
     pub fn rtu(baud_rate: u32, opened: MonotonicTime) -> Self {
         let gap = InterFrameGap::new(baud_rate, opened);
         Self::new(FramedReader::rtu_response(baud_rate), Line::Rtu(gap), None)

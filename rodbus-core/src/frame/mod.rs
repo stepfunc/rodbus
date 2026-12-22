@@ -7,14 +7,11 @@
 //! Reading and writing frames: MBAP over TCP, and RTU with its CRC and timing
 
 pub(crate) mod buffer;
-#[cfg(feature = "serial")]
 pub(crate) mod crc;
 mod framing;
 pub(crate) mod line;
 pub(crate) mod mbap;
-#[cfg(feature = "serial")]
 pub(crate) mod rtu;
-#[cfg(feature = "serial")]
 pub(crate) mod timing;
 
 pub(crate) use framing::*;

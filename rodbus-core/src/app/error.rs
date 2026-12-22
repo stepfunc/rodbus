@@ -172,7 +172,6 @@ pub(crate) enum FrameParseError {
     /// Unknown function code in an RTU frame
     ///
     /// Not returned by requests: an RTU reader drops bytes that can't start a frame
-    #[cfg(feature = "serial")]
     #[error(
         "Received unknown function code ({0:#04X}), cannot determine the length of the message"
     )]
@@ -180,7 +179,6 @@ pub(crate) enum FrameParseError {
     /// RTU CRC validation failed
     ///
     /// Not returned by requests: an RTU reader drops bytes that can't start a frame
-    #[cfg(feature = "serial")]
     #[error("Received incorrect CRC value {0:#06X}, expected {1:#06X}")]
     CrcValidationFailure(u16, u16), // received CRC, expected CRC
 }

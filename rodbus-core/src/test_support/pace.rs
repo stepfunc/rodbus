@@ -9,8 +9,7 @@
 
 use core::time::Duration;
 
-use crate::driver::MonotonicTime;
-use crate::driver::{Core, Read};
+use crate::driver::{Core, MonotonicTime, Read};
 use crate::test_support::{arm, copy_into, Finished};
 
 /// How many polls one instant may take before the harness fails the test as a core that makes no
@@ -123,7 +122,6 @@ pub(crate) fn at(ms: u64) -> MonotonicTime {
 }
 
 /// The time `after` past `time`
-#[cfg(feature = "serial")]
 pub(crate) fn plus(time: MonotonicTime, after: Duration) -> MonotonicTime {
     time.checked_add(after).unwrap()
 }

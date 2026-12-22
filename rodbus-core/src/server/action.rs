@@ -6,9 +6,7 @@
 
 //! What a poll of the server core returns
 
-use crate::driver::Fault;
-use crate::driver::MonotonicTime;
-use crate::driver::{Transmit, Wait};
+use crate::driver::{Fault, MonotonicTime, Transmit, Wait};
 use crate::server::Server;
 
 /// What [`Server::poll`] returns: the one thing for the I/O loop to do before it polls again

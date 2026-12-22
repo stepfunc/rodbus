@@ -8,11 +8,9 @@
 //! every reply at once, hands every request to the units at once, and moves its clock only when
 //! a test advances it
 
-#[cfg(feature = "serial")]
 use core::time::Duration;
 
-use crate::driver::MonotonicTime;
-use crate::driver::Wait;
+use crate::driver::{MonotonicTime, Wait};
 use crate::server::{Action, Server, Units};
 use crate::test_support::{fill, Outcome, Pace};
 
@@ -53,7 +51,6 @@ impl<U: Units> Harness<U> {
     }
 
     /// The clock moves `by`, as [`Pace::advance`] moves it
-    #[cfg(feature = "serial")]
     pub(crate) fn advance(&mut self, by: Duration) {
         let Self { session, pace } = self;
         pace.advance(by, |now| session.poll(now, &mut &[][..]));

@@ -26,7 +26,6 @@ pub(crate) const fn as_exception(function: u8) -> u8 {
 }
 
 /// Whether `function` is the function code of an exception response
-#[cfg(feature = "serial")]
 pub(crate) const fn is_exception(function: u8) -> bool {
     function & constants::EXCEPTION_BIT != 0
 }
