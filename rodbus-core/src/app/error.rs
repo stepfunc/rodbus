@@ -91,6 +91,7 @@ pub(crate) enum RequestErrorDetail {
     Io(IoFault),
 }
 
+#[doc(hidden)]
 impl From<RequestErrorDetail> for RequestError {
     fn from(detail: RequestErrorDetail) -> Self {
         Self(detail)
@@ -121,6 +122,7 @@ impl From<InvalidRange> for RequestError {
     }
 }
 
+#[doc(hidden)]
 impl From<AduParseError> for RequestError {
     fn from(err: AduParseError) -> Self {
         Self(RequestErrorDetail::BadResponse(err))

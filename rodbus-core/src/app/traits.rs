@@ -39,6 +39,7 @@ impl From<WriteError> for FormatError {
     }
 }
 
+#[doc(hidden)]
 impl From<FormatError> for RequestError {
     fn from(err: FormatError) -> Self {
         match err {
