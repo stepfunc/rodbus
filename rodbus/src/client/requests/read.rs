@@ -120,13 +120,6 @@ pub(crate) struct ReadRequest<K: ReadKind, P> {
     sink: P,
 }
 
-#[cfg(test)]
-impl<K: ReadKind> ReadRequest<K, Promise<K>> {
-    pub(crate) fn channel(request: K::Range, tx: Sender<K>) -> Self {
-        Self::new(request, Promise::oneshot(tx))
-    }
-}
-
 impl<K: ReadKind, P> ReadRequest<K, P> {
     pub(crate) fn new(request: K::Range, sink: P) -> Self {
         Self { request, sink }

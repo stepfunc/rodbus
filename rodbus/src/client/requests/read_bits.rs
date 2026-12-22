@@ -43,5 +43,3 @@ impl ReadKind for Bits {
 }
 
 pub(crate) type Promise = read::Promise<Bits>;
-#[cfg(test)]
-pub(crate) type ReadBits = read::ReadRequest<Bits, Promise>;

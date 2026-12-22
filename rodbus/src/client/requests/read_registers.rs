@@ -44,5 +44,3 @@ impl ReadKind for Registers {
 }
 
 pub(crate) type Promise = read::Promise<Registers>;
-#[cfg(test)]
-pub(crate) type ReadRegisters = read::ReadRequest<Registers, Promise>;

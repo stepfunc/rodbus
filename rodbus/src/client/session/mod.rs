@@ -17,6 +17,8 @@ mod harness;
 mod recording;
 mod request;
 #[cfg(test)]
+mod response_model;
+#[cfg(test)]
 mod session_model;
 #[cfg(test)]
 mod tests;
