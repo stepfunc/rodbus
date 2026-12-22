@@ -104,12 +104,13 @@ pub struct RequestParam {
     pub id: UnitId,
     /// Response timeout
     ///
-    /// It covers sending the request and receiving the response. A request that can't be sent in
-    /// time fails with [`RequestError::Io`] of kind [`std::io::ErrorKind::TimedOut`], and the
-    /// connection (or serial port) is closed and reopened, whatever the channel's limit on
-    /// consecutive response timeouts. A response that doesn't arrive in time is
-    /// [`RequestError::ResponseTimeout`]. On a serial port, the delay between frames is part of
-    /// sending the request.
+    /// It starts once the request was sent, which on a serial port is after the delay between
+    /// frames and the time the request takes on the line, estimated from the baud rate. A response
+    /// that doesn't arrive in time is [`RequestError::ResponseTimeout`].
+    ///
+    /// Sending has a limit of its own: a request that can't be written within 30 seconds fails with
+    /// [`RequestError::Io`] of kind [`std::io::ErrorKind::TimedOut`], and the connection (or serial
+    /// port) is closed and reopened, whatever the channel's limit on consecutive response timeouts.
     ///
     /// A zero timeout is replaced by one millisecond; any other duration is used as given.
     pub response_timeout: Duration,
