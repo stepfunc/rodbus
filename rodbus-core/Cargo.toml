@@ -46,3 +46,8 @@ tracing = ["dep:tracing"]
 # log with the log crate, which has no spans; it can't be enabled with tracing
 log = ["dep:log"]
 serialization = ["dep:serde"]
+
+# reports the I/O error that ended a session
+[[example]]
+name = "blocking_client"
+required-features = ["std"]
