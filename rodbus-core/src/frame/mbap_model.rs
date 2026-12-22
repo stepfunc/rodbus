@@ -66,8 +66,9 @@ fn chunk_sizes() -> impl Strategy<Value = Vec<usize>> {
     prop::collection::vec(prop_oneof![Just(1usize), 1usize..=300], 1..=8)
 }
 
+/// Modbus's id of zero, one whose low byte alone is zero, or any
 fn protocol_id() -> impl Strategy<Value = u16> {
-    prop_oneof![Just(0u16), any::<u16>()]
+    prop_oneof![Just(0u16), Just(0x0100), any::<u16>()]
 }
 
 fn length_field() -> impl Strategy<Value = u16> {
