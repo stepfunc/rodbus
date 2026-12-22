@@ -13,6 +13,10 @@ pub(crate) mod crc;
 mod framing;
 pub(crate) mod line;
 pub(crate) mod mbap;
+#[cfg(test)]
+mod mbap_harness;
+#[cfg(test)]
+mod mbap_model;
 pub(crate) mod rtu;
 pub(crate) mod timing;
 #[cfg(test)]
