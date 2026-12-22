@@ -177,6 +177,15 @@ pub(crate) fn mbap(tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// Copy as many of `bytes` as fit into `space`, as a read would; returns how many
+pub(crate) fn copy_into(space: &mut [u8], bytes: &[u8]) -> usize {
+    space
+        .iter_mut()
+        .zip(bytes)
+        .map(|(dest, src)| *dest = *src)
+        .count()
+}
+
 /// What `reader` produces once `bytes` arrive at `now`: each whole frame, up to the first error
 ///
 /// Bytes past the reader's free space are read in parts, as they wait in a socket or a port's
@@ -189,12 +198,7 @@ pub(crate) fn read_frames(
 ) -> Vec<Result<Frame, FrameParseError>> {
     let mut frames = Vec::new();
     loop {
-        let count = reader
-            .space()
-            .iter_mut()
-            .zip(bytes)
-            .map(|(dest, src)| *dest = *src)
-            .count();
+        let count = copy_into(reader.space(), bytes);
         assert!(count > 0 || bytes.is_empty(), "no space to read into");
         reader.received(count, now);
         bytes = &bytes[count..];

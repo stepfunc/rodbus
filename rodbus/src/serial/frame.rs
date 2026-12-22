@@ -1241,6 +1241,16 @@ mod tests {
             Self { reader }
         }
 
+        /// `reader` holds [`STALLED`], which arrived at the epoch
+        fn stalled(reader: FramedReader) -> Self {
+            let mut timed = Self::new(reader);
+            assert_eq!(
+                timed.receive(&STALLED, Duration::ZERO),
+                Vec::<Vec<u8>>::new()
+            );
+            timed
+        }
+
         /// `bytes` arrive; returns the PDUs of the frames they complete
         fn receive(&mut self, bytes: &[u8], at: Duration) -> Vec<Vec<u8>> {
             let now = MonotonicTime::from_elapsed(at);
@@ -1260,6 +1270,15 @@ mod tests {
             assert_eq!(self.reader.silent_at(), at.map(MonotonicTime::from_elapsed));
         }
 
+        /// The silence drops the partial frame of `length` bytes `at` this time and not before
+        fn assert_dropped_at(&mut self, at: Duration, length: usize) {
+            self.assert_silent_at(Some(at));
+            self.wait(at.checked_sub(TICK).unwrap());
+            assert_eq!(self.dropped(), 0);
+            self.wait(at);
+            assert_eq!(self.dropped(), length);
+        }
+
         /// How many bytes were dropped since the last frame
         fn dropped(&self) -> usize {
             dropped(&self.reader)
@@ -1273,11 +1292,7 @@ mod tests {
     #[test]
     fn bytes_kept_after_a_dropped_partial_frame_start_the_silence_anew() {
         let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(&STALLED, Duration::ZERO),
-            Vec::<Vec<u8>>::new()
-        );
+        let mut timed = Timed::stalled(response_reader());
         assert_eq!(timed.receive(start, SILENCE), Vec::<Vec<u8>>::new());
         // just inside a silence counted from `start`, not from the stalled frame
         assert_eq!(
@@ -1293,11 +1308,7 @@ mod tests {
 
     #[test]
     fn bytes_that_arrive_before_the_silence_ends_join_the_partial_frame() {
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(&STALLED, Duration::ZERO),
-            Vec::<Vec<u8>>::new()
-        );
+        let mut timed = Timed::stalled(response_reader());
         // the stalled frame announces more bytes than this frame has, so it takes them all
         assert_eq!(
             timed.receive(READ_COILS_RESPONSE, SILENCE - TICK),
@@ -1309,11 +1320,7 @@ mod tests {
     #[test]
     fn bytes_that_arrive_once_the_silence_has_ended_drop_the_partial_frame_and_are_kept() {
         for late in [Duration::ZERO, TICK] {
-            let mut timed = Timed::new(response_reader());
-            assert_eq!(
-                timed.receive(&STALLED, Duration::ZERO),
-                Vec::<Vec<u8>>::new()
-            );
+            let mut timed = Timed::stalled(response_reader());
             assert_eq!(
                 timed.receive(READ_COILS_RESPONSE, SILENCE + late),
                 [pdu(READ_COILS_RESPONSE)]
@@ -1327,17 +1334,8 @@ mod tests {
 
     #[test]
     fn drops_a_partial_frame_once_the_line_has_been_silent() {
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(&STALLED, Duration::ZERO),
-            Vec::<Vec<u8>>::new()
-        );
-        timed.assert_silent_at(Some(SILENCE));
-        timed.wait(SILENCE - TICK);
-        assert_eq!(timed.dropped(), 0);
-
-        timed.wait(SILENCE);
-        assert_eq!(timed.dropped(), STALLED.len());
+        let mut timed = Timed::stalled(response_reader());
+        timed.assert_dropped_at(SILENCE, STALLED.len());
         timed.assert_silent_at(None);
 
         assert_eq!(
@@ -1349,19 +1347,10 @@ mod tests {
 
     #[test]
     fn each_byte_restarts_the_silence() {
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(&STALLED, Duration::ZERO),
-            Vec::<Vec<u8>>::new()
-        );
+        let mut timed = Timed::stalled(response_reader());
         let most = SILENCE - Duration::from_millis(10);
         assert_eq!(timed.receive(&[0xA5], most), Vec::<Vec<u8>>::new());
-        timed.assert_silent_at(Some(most + SILENCE));
-        timed.wait(most + SILENCE - TICK);
-        assert_eq!(timed.dropped(), 0);
-
-        timed.wait(most + SILENCE);
-        assert_eq!(timed.dropped(), 4);
+        timed.assert_dropped_at(most + SILENCE, 4);
     }
 
     #[test]
@@ -1423,16 +1412,8 @@ mod tests {
     fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
         // t3.5 at 300 baud is longer than the shortest silence
         let silence = Duration::from_nanos(128_333_331);
-        let mut timed = Timed::new(FramedReader::rtu_response(300));
-        assert_eq!(
-            timed.receive(&STALLED, Duration::ZERO),
-            Vec::<Vec<u8>>::new()
-        );
-        timed.assert_silent_at(Some(silence));
-        timed.wait(silence - TICK);
-        assert_eq!(timed.dropped(), 0);
-        timed.wait(silence);
-        assert_eq!(timed.dropped(), STALLED.len());
+        let mut timed = Timed::stalled(FramedReader::rtu_response(300));
+        timed.assert_dropped_at(silence, STALLED.len());
     }
 
     #[test]
