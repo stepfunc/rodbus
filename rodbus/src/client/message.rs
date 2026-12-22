@@ -1351,8 +1351,7 @@ mod test {
 
         /// The correct response, from this module's encoder and from the server's writer,
         /// delivers exactly the request's values or echo, through either kind of promise; the
-        /// corrupted response fails with the error the model expects and leaves the promise to
-        /// the failure that follows
+        /// corrupted response is refused with the error the model expects, and delivers it
         fn check(answered: &Answered, corruption: &Corruption) {
             let corrupted = apply(answered, corruption);
             let rejected = Outcome::Rejected(expected(answered, corruption));
