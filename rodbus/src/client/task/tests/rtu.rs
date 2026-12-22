@@ -7,7 +7,7 @@
 //! The I/O loop over a serial line
 
 use super::*;
-use crate::common::core_test_support::{rtu, CHAR_TIME_AT_9600, T3_5_AT_9600};
+use crate::common::test_support::{rtu, CHAR_TIME_AT_9600, T3_5_AT_9600};
 use crate::serial::test_util::{assert_waited, TIMER_RESOLUTION};
 
 /// The baud rate of the sessions under test

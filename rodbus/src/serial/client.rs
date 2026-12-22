@@ -272,12 +272,11 @@ mod tests {
 
     use crate::client::connection::run_connection;
     use crate::client::RequestParam;
-    use crate::common::test_support::{assert_default_retry, decode_every_layer, watchdog};
+    use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
     use crate::error::{RequestErrorKind, Shutdown};
     use crate::{AddressRange, Indexed, UnitId};
 
     use super::*;
-    use crate::common::core_test_support::rtu;
     use crate::serial::test_util::{
         assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
     };

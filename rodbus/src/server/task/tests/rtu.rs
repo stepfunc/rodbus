@@ -13,9 +13,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::harness::*;
-use crate::common::core_test_support::{rtu, with_crc, READ_REGISTER};
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, Stop};
+use crate::common::test_support::{decode_every_layer, rtu, with_crc, Stop, READ_REGISTER};
 use crate::decode::DecodeLevel;
 use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::serial::SerialSettings;

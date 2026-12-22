@@ -6,6 +6,7 @@
 
 //! Test helpers shared by the client's tests
 
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,8 +17,7 @@ use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
 use crate::client::session::{Action, Client};
 use crate::client::{Channel, RequestParam};
-use crate::common::core_harness::fill;
-use crate::common::core_test_support::mbap;
+use crate::common::test_support::mbap;
 use crate::common::time::MonotonicTime;
 use crate::common::token::{Read, Wait};
 use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
@@ -143,13 +143,13 @@ pub(crate) fn unit_and_timeout(request: Request) -> (u8, Option<Duration>) {
 /// Answer `request` with the PDU `response`
 pub(crate) fn answer(request: Request, response: &[u8]) {
     let (mut client, frame) = send(request);
-    let (read, _) = wait(&mut client);
+    let (mut read, _) = wait(&mut client);
     let answer = mbap(u16::from_be_bytes([frame[0], frame[1]]), frame[6], response);
-    assert_eq!(
-        fill(read, &answer, MonotonicTime::default()),
-        answer.len(),
-        "a new session has space for a frame"
-    );
+    let mut space = read.space();
+    space
+        .write_all(&answer)
+        .expect("a new session has space for a frame");
+    read.received(answer.len(), MonotonicTime::default());
     let (read, _) = wait(&mut client);
     assert!(read.has_room(), "the session took no answer");
 }

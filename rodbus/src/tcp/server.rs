@@ -321,9 +321,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::core_test_support::mbap;
     use crate::common::test_support::{
-        decode_every_layer, handlers, localhost_listener, watchdog, DefaultHandler, Stop,
+        decode_every_layer, handlers, localhost_listener, mbap, watchdog, DefaultHandler, Stop,
     };
     use crate::server::{create_tcp_server_task, TcpServer};
     use crate::tcp::accept::test_util::{

@@ -5,12 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
 
-use crate::common::core_test_support::{arm, WATCHDOG};
 use crate::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 use crate::retry::RetryStrategy;
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
@@ -31,6 +33,106 @@ pub(crate) fn assert_default_retry(mut retry: Box<dyn RetryStrategy>) {
     let delays = [(); 6].map(|()| retry.after_failed_connect());
     assert_eq!(delays, [1, 2, 4, 8, 10, 10].map(Duration::from_secs));
     assert_eq!(retry.after_disconnect(), Duration::from_secs(1));
+}
+
+/// The PDU of a read of the holding register at 0x10
+pub(crate) const READ_REGISTER: [u8; 5] = [0x03, 0x00, 0x10, 0x00, 0x01];
+
+/// The PDU of the response to [`READ_REGISTER`] when the register holds `value`
+pub(crate) const fn register_value(value: u16) -> [u8; 4] {
+    let [high, low] = value.to_be_bytes();
+    [0x03, 0x02, high, low]
+}
+
+/// An MBAP frame carrying `pdu` to or from `unit`, with transaction id `tx_id`
+pub(crate) fn mbap(tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
+    let [tx_high, tx_low] = tx_id.to_be_bytes();
+    // the length counts the unit id and the PDU
+    let mut unit_and_pdu = vec![unit];
+    unit_and_pdu.extend_from_slice(pdu);
+    let [len_high, len_low] = u16::try_from(unit_and_pdu.len()).unwrap().to_be_bytes();
+    let mut frame = vec![tx_high, tx_low, 0, 0, len_high, len_low];
+    frame.extend_from_slice(&unit_and_pdu);
+    frame
+}
+
+/// `frame` followed by its CRC-16/MODBUS, low byte first, as an RTU frame ends
+///
+/// This builds its CRC with the crc crate rather than the one the RTU framing uses, so tests
+/// don't check the framing against itself.
+#[cfg(feature = "serial")]
+pub(crate) fn with_crc(frame: &[u8]) -> Vec<u8> {
+    let crc = crc::Crc::<u16>::new(&crc::CRC_16_MODBUS).checksum(frame);
+    frame.iter().copied().chain(crc.to_le_bytes()).collect()
+}
+
+/// An RTU frame carrying `pdu` to or from `unit`
+#[cfg(feature = "serial")]
+pub(crate) fn rtu(unit: u8, pdu: &[u8]) -> Vec<u8> {
+    with_crc(&[&[unit], pdu].concat())
+}
+
+/// t3.5 at 9600 baud, in whole nanoseconds
+#[cfg(feature = "serial")]
+pub(crate) const T3_5_AT_9600: Duration = Duration::from_nanos(4_010_415);
+
+/// One character time at 9600 baud, in whole nanoseconds
+#[cfg(feature = "serial")]
+pub(crate) const CHAR_TIME_AT_9600: Duration = Duration::from_nanos(1_145_833);
+
+/// How long a test may run in wall-clock time before its watchdog fails it
+const WATCHDOG: Duration = Duration::from_secs(30);
+
+/// How long a test may take to fail after [`WATCHDOG`] expires before the process is aborted
+const ABORT_GRACE: Duration = Duration::from_secs(5);
+
+/// Start the thread of a watchdog for the test running on this thread: once [`WATCHDOG`]
+/// expires it calls `expired`, and it aborts the process if the test still hasn't finished
+/// [`ABORT_GRACE`] later. The test finishes when the guard returned drops
+fn arm<E: FnOnce() + Send + 'static>(expired: E) -> Finished {
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("<unnamed>")
+        .to_owned();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let settled = Arc::new(AtomicBool::new(false));
+    let finished = Finished {
+        settled: settled.clone(),
+        _wake: done_tx,
+    };
+    std::thread::spawn(move || {
+        use std::sync::mpsc::RecvTimeoutError;
+        if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(WATCHDOG) {
+            expired();
+            if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(ABORT_GRACE) {
+                // the test may finish after the timeout, so only abort if it hasn't settled first
+                if settled.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                // the test harness captures eprintln!, and the capture is lost when aborting
+                drop(writeln!(
+                    std::io::stderr(),
+                    "test {name} didn't finish within {WATCHDOG:?} of wall-clock time, \
+                     and didn't fail within {ABORT_GRACE:?} more; aborting"
+                ));
+                std::process::abort();
+            }
+        }
+    });
+    finished
+}
+
+/// Settles a watchdog when the test finishes, panics or is dropped, so the watchdog thread
+/// can't abort the process afterwards, then wakes the thread by dropping the sender
+struct Finished {
+    settled: Arc<AtomicBool>,
+    _wake: std::sync::mpsc::Sender<()>,
+}
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.settled.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Run a test body, failing it if it takes longer than [`WATCHDOG`] of wall-clock time

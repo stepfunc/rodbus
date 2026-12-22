@@ -315,8 +315,9 @@ mod tests {
     use crate::client::queue::bounded;
     use crate::client::test_support::{read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
-    use crate::common::core_test_support::{mbap, register_value, READ_REGISTER};
-    use crate::common::test_support::{decode_every_layer, localhost_listener, watchdog};
+    use crate::common::test_support::{
+        decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
+    };
     use crate::decode::AppDecodeLevel;
     use crate::error::{RequestError, RequestErrorKind};
     use crate::exception::ExceptionCode;
