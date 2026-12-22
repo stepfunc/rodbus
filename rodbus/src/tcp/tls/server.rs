@@ -13,6 +13,7 @@ use std::sync::Arc;
 use der::asn1::{AnyRef, OctetStringRef, Utf8StringRef};
 use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use sfio_rustls_config::ClientNameVerification;
+use thiserror::Error;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Sleep;
 use tokio_rustls::rustls;
@@ -365,31 +366,21 @@ impl RoleAuthorizer {
 }
 
 /// Why the server refused a TLS connection
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum Refused {
     /// The handshake didn't produce a session
+    #[error(transparent)]
     Handshake(HandshakeError),
     /// The client presented no certificate to take its role from
+    #[error("no peer certificate")]
     NoPeerCertificate,
     /// The Modbus role couldn't be read from the client's certificate: its value isn't one
     /// string, or the certificate is malformed
+    #[error("unable to read the Modbus role from the peer certificate: {0}")]
     Certificate(der::Error),
     /// The client's certificate doesn't give one usable role
+    #[error(transparent)]
     Role(RoleError),
-}
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Handshake(err) => write!(f, "{err}"),
-            Self::NoPeerCertificate => f.write_str("no peer certificate"),
-            Self::Certificate(err) => write!(
-                f,
-                "unable to read the Modbus role from the peer certificate: {err}"
-            ),
-            Self::Role(err) => write!(f, "{err}"),
-        }
-    }
 }
 
 /// The one Modbus role in the certificate `cert`, given as DER
@@ -462,24 +453,17 @@ fn extension_role<'a>(extension: &mut SliceReader<'a>) -> der::Result<Option<&'a
 }
 
 /// Why a certificate's Modbus roles don't give one usable role
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Error)]
 pub(crate) enum RoleError {
     /// The certificate has no Modbus role extension
+    #[error("certificate doesn't have a Modbus role extension")]
     Missing,
     /// The certificate has more than one Modbus role extension
+    #[error("certificate has more than one Modbus role extension")]
     Multiple,
     /// The role contains a NUL character
+    #[error("certificate's Modbus role contains a NUL character")]
     ContainsNul,
-}
-
-impl std::fmt::Display for RoleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Missing => "certificate doesn't have a Modbus role extension",
-            Self::Multiple => "certificate has more than one Modbus role extension",
-            Self::ContainsNul => "certificate's Modbus role contains a NUL character",
-        })
-    }
 }
 
 /// The one role among a certificate's Modbus role extensions

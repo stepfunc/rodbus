@@ -6,6 +6,7 @@
 
 use std::future::Future;
 
+use thiserror::Error;
 use tokio::time::Sleep;
 
 pub(crate) mod client;
@@ -45,37 +46,24 @@ pub enum CertificateMode {
 }
 
 /// TLS-related errors
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum TlsError {
     /// Invalid peer certificate
+    #[error("invalid peer certificate file: {0}")]
     InvalidPeerCertificate(std::io::Error),
     /// Invalid local certificate
+    #[error("invalid local certificate file: {0}")]
     InvalidLocalCertificate(std::io::Error),
     /// Invalid private key
+    #[error("invalid private key file: {0}")]
     InvalidPrivateKey(std::io::Error),
     /// DNS name is invalid
+    #[error("invalid DNS name")]
     InvalidDnsName,
     /// Error building TLS configuration
+    #[error("bad config: {0}")]
     BadConfig(String),
 }
-
-impl std::fmt::Display for TlsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidPeerCertificate(err) => {
-                write!(f, "invalid peer certificate file: {err}")
-            }
-            Self::InvalidLocalCertificate(err) => {
-                write!(f, "invalid local certificate file: {err}")
-            }
-            Self::InvalidPrivateKey(err) => write!(f, "invalid private key file: {err}"),
-            Self::InvalidDnsName => write!(f, "invalid DNS name"),
-            Self::BadConfig(err) => write!(f, "bad config: {err}"),
-        }
-    }
-}
-
-impl std::error::Error for TlsError {}
 
 impl From<sfio_rustls_config::Error> for TlsError {
     fn from(err: sfio_rustls_config::Error) -> Self {
@@ -117,25 +105,14 @@ impl From<MinTlsVersion> for sfio_rustls_config::ProtocolVersions {
 pub(crate) const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Why a TLS handshake didn't produce a session
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum HandshakeError {
     /// The peer didn't complete the handshake within [`TLS_HANDSHAKE_TIMEOUT`]
+    #[error("TLS handshake didn't complete within {} seconds", TLS_HANDSHAKE_TIMEOUT.as_secs())]
     Timeout,
     /// The handshake failed
+    #[error("failed to establish TLS session: {0}")]
     Failed(std::io::Error),
-}
-
-impl std::fmt::Display for HandshakeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Timeout => write!(
-                f,
-                "TLS handshake didn't complete within {} seconds",
-                TLS_HANDSHAKE_TIMEOUT.as_secs()
-            ),
-            Self::Failed(err) => write!(f, "failed to establish TLS session: {err}"),
-        }
-    }
 }
 
 /// The timeout of a handshake that starts now, made before the handshake first runs so that a

@@ -4,43 +4,55 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use thiserror::Error;
+
 /// Exception codes defined in the Modbus specification
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq, Error)]
 pub enum ExceptionCode {
     /// The function code received in the query is not an allowable action for the server
+    #[error("function code received in the query is not an allowable action for the server")]
     IllegalFunction,
     /// The data address received in the query is not an allowable address for the server
+    #[error("data address received in the query is not an allowable address for the server")]
     IllegalDataAddress,
     /// A value contained in the request is not an allowable value for server
+    #[error("value contained in the request is not an allowable value for server")]
     IllegalDataValue,
     /// An unrecoverable error occurred while the server was attempting to perform the requested
     /// action
+    #[error("unrecoverable error occurred while the server was attempting to perform the requested action")]
     ServerDeviceFailure,
     /// Specialized use in conjunction with programming commands
     ///
     /// The server has accepted the request and is processing it
+    #[error("server has accepted the request and is processing it")]
     Acknowledge,
     /// Specialized use in conjunction with programming commands
     ///
     /// The server is engaged in processing a long–duration program command, try again later
+    #[error("server is engaged in processing a long–duration program command, try again later")]
     ServerDeviceBusy,
     /// Specialized use in conjunction with function codes 20 and 21 and reference type 6, to
     /// indicate that the extended file area failed to pass a consistency check.
     ///
     /// The server attempted to read a record file, but detected a parity error in the memory
+    #[error("server attempted to read a record file, but detected a parity error in the memory")]
     MemoryParityError,
     /// Specialized use in conjunction with gateways.
     ///
     /// Indicates that the gateway was unable to allocate an internal communication path from
     /// the input port to the output port for processing the request. Usually means that the
     /// gateway is mis-configured or overloaded
+    #[error("gateway was unable to allocate an internal communication path from the input port to the output port for processing the request")]
     GatewayPathUnavailable,
     /// Specialized use in conjunction with gateways.
     ///
     /// Indicates that no response was obtained from the target device. Usually means that the
     /// device is not present on the network.
+    #[error("gateway did not receive a response from the target device")]
     GatewayTargetDeviceFailedToRespond,
     /// The exception code received is not defined in the standard
+    #[error("received unknown exception code: {0}")]
     Unknown(u8),
 }
 
@@ -86,25 +98,6 @@ impl From<ExceptionCode> for u8 {
                 crate::constants::exceptions::GATEWAY_TARGET_DEVICE_FAILED_TO_RESPOND
             }
             ExceptionCode::Unknown(value) => value,
-        }
-    }
-}
-
-impl std::error::Error for ExceptionCode {}
-
-impl std::fmt::Display for ExceptionCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> {
-        match self {
-            ExceptionCode::IllegalFunction=> f.write_str("function code received in the query is not an allowable action for the server"),
-            ExceptionCode::IllegalDataAddress=> f.write_str("data address received in the query is not an allowable address for the server"),
-            ExceptionCode::IllegalDataValue=> f.write_str("value contained in the request is not an allowable value for server"),
-            ExceptionCode::ServerDeviceFailure=> f.write_str("unrecoverable error occurred while the server was attempting to perform the requested action"),
-            ExceptionCode::Acknowledge=> f.write_str("server has accepted the request and is processing it"),
-            ExceptionCode::ServerDeviceBusy=> f.write_str("server is engaged in processing a long–duration program command, try again later"),
-            ExceptionCode::MemoryParityError=> f.write_str("server attempted to read a record file, but detected a parity error in the memory"),
-            ExceptionCode::GatewayPathUnavailable=> f.write_str("gateway was unable to allocate an internal communication path from the input port to the output port for processing the request"),
-            ExceptionCode::GatewayTargetDeviceFailedToRespond=> f.write_str("gateway did not receive a response from the target device"),
-            ExceptionCode::Unknown(code) => write!(f, "received unknown exception code: {code}")
         }
     }
 }
