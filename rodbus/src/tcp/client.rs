@@ -4,16 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use tracing::Instrument;
-
-use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
+use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
 use crate::common::cancellation::ShutdownSignal;
 use crate::common::phys::{PhysLayer, Socket};
 
-use crate::client::message::Command;
 use crate::client::task::{ClientFraming, ClientLoop, SessionEnd, StateChange};
 use crate::error::Shutdown;
-use crate::retry::RetryStrategy;
+use crate::retry::{default_retry_strategy, RetryStrategy};
 use crate::{ChannelLoggingMode, ClientOptions};
 
 use std::future::Future;
@@ -26,57 +23,43 @@ fn log_channel_event(mode: ChannelLoggingMode, args: std::fmt::Arguments<'_>) {
     }
 }
 
-pub(crate) fn spawn_tcp_channel(
-    host: HostAddr,
-    connect_retry: Box<dyn RetryStrategy>,
-    listener: Box<dyn Listener<ClientState>>,
-    client_options: ClientOptions,
-) -> Channel {
-    let span = tracing::info_span!("Modbus-Client-TCP", endpoint = ?host);
-    let (handle, task) = create_channel(
-        host,
-        TcpTaskConnectionHandler::Tcp,
-        connect_retry,
-        client_options,
-        listener,
-    );
-    tokio::spawn(task.run().instrument(span));
-    handle
+/// What a TCP or TLS client is built from, besides the host it connects to
+pub(crate) struct TcpClientConfig {
+    pub(crate) connection: TcpTaskConnectionHandler,
+    pub(crate) retry: Box<dyn RetryStrategy>,
+    pub(crate) listener: Box<dyn Listener<ClientState>>,
+    pub(crate) options: ClientOptions,
 }
 
-/// Create a channel and the unspawned task that serves it, connecting to `host` through
-/// `connection_handler`
-pub(crate) fn create_channel(
-    host: HostAddr,
-    connection_handler: TcpTaskConnectionHandler,
-    connect_retry: Box<dyn RetryStrategy>,
-    options: ClientOptions,
-    listener: Box<dyn Listener<ClientState>>,
-) -> (Channel, ClientTask) {
-    let (channel, task, signal) =
-        new_channel(host, connection_handler, connect_retry, options, listener);
-    (channel, ClientTask::tcp(task, signal))
-}
+impl TcpClientConfig {
+    /// The defaults of a [`TcpClient`](crate::client::TcpClient): plain TCP without a listener
+    pub(crate) fn new() -> Self {
+        Self {
+            connection: TcpTaskConnectionHandler::Tcp,
+            retry: default_retry_strategy(),
+            listener: NullListener::create(),
+            options: ClientOptions::default(),
+        }
+    }
 
-/// Create a channel and the task that serves it, connecting through `host`
-pub(crate) fn new_channel<C: Connect>(
-    host: C,
-    connection_handler: TcpTaskConnectionHandler,
-    connect_retry: Box<dyn RetryStrategy>,
-    options: ClientOptions,
-    listener: Box<dyn Listener<ClientState>>,
-) -> (Channel, TcpChannelTask<C>, ShutdownSignal) {
-    let (tx, rx) = crate::channel::bounded(options.max_queued_requests);
-    let (shutdown, signal) = crate::common::cancellation::pair();
-    let task = TcpChannelTask::new(
-        host,
-        rx,
-        connection_handler,
-        connect_retry,
-        options,
-        listener,
-    );
-    (Channel { tx, shutdown }, task, signal)
+    /// Create a channel, the task that serves it by connecting to `host`, and the signal by which
+    /// the channel stops the task
+    pub(crate) fn build<C: Connect>(self, host: C) -> (Channel, TcpChannelTask<C>, ShutdownSignal) {
+        let (tx, rx) = crate::channel::bounded(self.options.max_queued_requests);
+        let (shutdown, signal) = crate::common::cancellation::pair();
+        let framing = ClientFraming::Tcp {
+            max_timeouts: self.options.max_timeouts,
+        };
+        let task = TcpChannelTask {
+            host,
+            connect_retry: self.retry,
+            connection_handler: self.connection,
+            client_loop: ClientLoop::new(rx, framing, self.options.decode_level),
+            listener: self.listener,
+            channel_logging: self.options.channel_logging,
+        };
+        (Channel { tx, shutdown }, task, signal)
+    }
 }
 
 /// Where a channel connects to: a host in production, an in-memory peer in tests
@@ -101,6 +84,24 @@ pub(crate) enum TcpTaskConnectionHandler {
 }
 
 impl TcpTaskConnectionHandler {
+    /// The span a client's task runs in, which names the host it connects to
+    pub(crate) fn span(&self, host: &HostAddr) -> tracing::Span {
+        match self {
+            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = ?host),
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = ?host),
+        }
+    }
+
+    /// What the connections are: plain or TLS
+    pub(crate) fn mode(&self) -> &'static str {
+        match self {
+            Self::Tcp => "plain",
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(_) => "TLS",
+        }
+    }
+
     async fn handle<S: Socket>(
         &self,
         socket: S,
@@ -124,30 +125,6 @@ pub(crate) struct TcpChannelTask<C = HostAddr> {
 }
 
 impl<C: Connect> TcpChannelTask<C> {
-    pub(crate) fn new(
-        host: C,
-        rx: crate::channel::Receiver<Command>,
-        connection_handler: TcpTaskConnectionHandler,
-        connect_retry: Box<dyn RetryStrategy>,
-        options: ClientOptions,
-        listener: Box<dyn Listener<ClientState>>,
-    ) -> Self {
-        Self {
-            host,
-            connect_retry,
-            connection_handler,
-            client_loop: ClientLoop::new(
-                rx,
-                ClientFraming::Tcp {
-                    max_timeouts: options.max_timeouts,
-                },
-                options.decode_level,
-            ),
-            listener,
-            channel_logging: options.channel_logging,
-        }
-    }
-
     /// Run until every handle is dropped or shutdown is requested, then fail everything still
     /// queued and report the terminal state
     pub(crate) async fn run_until_shutdown(mut self, shutdown: ShutdownSignal) {
@@ -262,7 +239,9 @@ impl<C: Connect> TcpChannelTask<C> {
 #[cfg(test)]
 pub(crate) mod test_util {
     use super::*;
+    use crate::client::{ClientTask, TcpClient};
     use crate::tcp::accept::test_util::{Fault, PIPE};
+    use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
@@ -316,22 +295,19 @@ pub(crate) mod test_util {
         }
     }
 
-    /// A channel served by a task that connects through `connector`, run as `ClientTask::run`
-    /// runs a TCP channel
+    /// A client to build over an in-memory connector, which never dials its host
+    pub(crate) fn in_memory() -> TcpClient {
+        TcpClient::new(HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502))
+    }
+
+    /// The channel that `client` configures, served by a task that connects through `connector`
+    /// in place of the client's host, assembled by [`TcpClientConfig::build`] and run by
+    /// `ClientTask::run`
     pub(crate) fn memory_channel(
         connector: MemoryConnector,
-        connection_handler: TcpTaskConnectionHandler,
-        connect_retry: Box<dyn RetryStrategy>,
-        options: ClientOptions,
-        listener: Box<dyn Listener<ClientState>>,
+        client: TcpClient,
     ) -> (Channel, ClientTask) {
-        let (channel, task, signal) = new_channel(
-            connector,
-            connection_handler,
-            connect_retry,
-            options,
-            listener,
-        );
+        let (channel, task, signal) = client.config.build(connector);
         (channel, ClientTask::memory(task, signal))
     }
 }
@@ -339,13 +315,13 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::RequestParam;
+    use crate::client::{RequestParam, TcpClient};
+    use crate::common::test_support::decode_every_layer;
     use crate::maybe_async::MaybeAsync;
-    use crate::retry::default_retry_strategy;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{AddressRange, RequestError, RetryStrategy, UnitId};
+    use crate::{AddressRange, DecodeLevel, RequestError, RetryStrategy, UnitId};
     use proptest::prelude::*;
-    use std::net::Ipv4Addr;
+    use std::num::NonZeroUsize;
     use std::time::Duration;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -451,13 +427,23 @@ mod tests {
     }
 
     impl Transport {
-        fn handler(self) -> TcpTaskConnectionHandler {
+        /// `client`, connecting over this transport
+        fn select(self, client: TcpClient) -> TcpClient {
             match self {
-                Self::Tcp => TcpTaskConnectionHandler::Tcp,
+                Self::Tcp => client,
                 #[cfg(feature = "enable-tls")]
-                Self::Tls => TcpTaskConnectionHandler::Tls(
-                    crate::tcp::tls::test_util::client_config(crate::tcp::tls::MinTlsVersion::V1_2),
-                ),
+                Self::Tls => client.tls(crate::tcp::tls::test_util::client_config(
+                    crate::tcp::tls::MinTlsVersion::V1_2,
+                )),
+            }
+        }
+
+        /// What a client names this transport
+        fn mode(self) -> &'static str {
+            match self {
+                Self::Tcp => "plain",
+                #[cfg(feature = "enable-tls")]
+                Self::Tls => "TLS",
             }
         }
 
@@ -602,13 +588,12 @@ mod tests {
             let (connector, peers) = test_util::MemoryConnector::new(faults);
             let (tx, events) = tokio::sync::mpsc::unbounded_channel();
             let recorder = Recorder { tx };
-            let (channel, task) = test_util::memory_channel(
-                connector,
-                transport.handler(),
-                Box::new(recorder.clone()),
-                ClientOptions::default().max_response_timeouts(std::num::NonZeroUsize::new(1)),
-                Box::new(recorder),
-            );
+            let client = transport
+                .select(test_util::in_memory())
+                .retry(Box::new(recorder.clone()))
+                .max_response_timeouts(NonZeroUsize::MIN)
+                .listener(Box::new(recorder));
+            let (channel, task) = test_util::memory_channel(connector, client);
             tokio::spawn(task.run());
             Self {
                 channel,
@@ -782,6 +767,69 @@ mod tests {
         }
     }
 
+    /// The limit on consecutive response timeouts of the sessions `client_loop` runs
+    fn max_timeouts(client_loop: &ClientLoop) -> Option<NonZeroUsize> {
+        match client_loop.framing {
+            ClientFraming::Tcp { max_timeouts } => max_timeouts,
+            #[cfg(feature = "serial")]
+            ClientFraming::Rtu { .. } => panic!("a TCP client frames its requests as RTU"),
+        }
+    }
+
+    // catches another default of any option but the listener: a queue of another capacity, a limit
+    // on response timeouts, another decode level or logging mode, TLS, and other retry delays or a
+    // strategy already advanced
+    #[test]
+    fn a_client_built_with_no_options_has_the_documented_defaults() {
+        let host = HostAddr::dns("unused".to_string(), 502);
+        let (channel, mut task, _signal) = test_util::in_memory().config.build(host);
+
+        assert_eq!(channel.tx.max_capacity(), 16);
+        assert_eq!(max_timeouts(&task.client_loop), None);
+        assert_eq!(task.client_loop.decode, DecodeLevel::default());
+        assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
+        assert_eq!(task.connection_handler.mode(), "plain");
+        let delays = [(); 7].map(|()| task.connect_retry.after_failed_connect().as_secs());
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60]);
+        assert_eq!(
+            task.connect_retry.after_disconnect(),
+            Duration::from_secs(1)
+        );
+    }
+
+    // catches a setter or an assembly that drops an option or gives it to another, and a selection
+    // of TLS that resets the options set before it, or that a later setter undoes
+    #[tokio::test]
+    async fn the_task_has_every_option_the_client_was_built_with() {
+        const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+        const TIMEOUTS: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+        for &transport in TRANSPORTS {
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let recorder = Recorder { tx };
+            let client = test_util::in_memory()
+                .retry(Box::new(recorder.clone()))
+                .listener(Box::new(recorder))
+                .decode_level(decode_every_layer())
+                .max_queued_requests(QUEUED)
+                .max_response_timeouts(TIMEOUTS);
+            let client = transport
+                .select(client)
+                .channel_logging(ChannelLoggingMode::StateChanges);
+            let host = HostAddr::dns("unused".to_string(), 502);
+            let (channel, mut task, _signal) = client.config.build(host);
+
+            assert_eq!(channel.tx.max_capacity(), QUEUED.get());
+            assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
+            assert_eq!(task.client_loop.decode, decode_every_layer());
+            assert_eq!(task.channel_logging, ChannelLoggingMode::StateChanges);
+            assert_eq!(task.connection_handler.mode(), transport.mode());
+            assert_eq!(task.connect_retry.after_failed_connect(), FAILED);
+            assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
+            task.listener.update(ClientState::Connected).get().await;
+            assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_channel_reconnects_after_the_retry_delay_when_the_peer_closes() {
         crate::common::test_support::watchdog(check(
@@ -841,13 +889,9 @@ mod tests {
         crate::common::test_support::watchdog(async {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             // the channel is never enabled, so the host is never dialed
-            let (channel, task) = create_channel(
-                HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502),
-                TcpTaskConnectionHandler::Tcp,
-                default_retry_strategy(),
-                ClientOptions::default(),
-                Box::new(StateRecorder { tx }),
-            );
+            let (channel, task) = test_util::in_memory()
+                .listener(Box::new(StateRecorder { tx }))
+                .task();
             let task = tokio::spawn(task.run());
 
             assert_eq!(states.recv().await, Some(ClientState::Disabled));
@@ -868,10 +912,7 @@ mod tests {
         let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
         let (channel, task) = test_util::memory_channel(
             connector,
-            TcpTaskConnectionHandler::Tcp,
-            default_retry_strategy(),
-            ClientOptions::default(),
-            Box::new(StateRecorder { tx }),
+            test_util::in_memory().listener(Box::new(StateRecorder { tx })),
         );
         let task = tokio::spawn(task.run());
         channel.enable().await.unwrap();
@@ -943,10 +984,9 @@ mod tests {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             let (channel, task) = test_util::memory_channel(
                 connector,
-                TcpTaskConnectionHandler::Tcp,
-                Box::new(NeverRetry),
-                ClientOptions::default(),
-                Box::new(StateRecorder { tx }),
+                test_util::in_memory()
+                    .retry(Box::new(NeverRetry))
+                    .listener(Box::new(StateRecorder { tx })),
             );
             let task = tokio::spawn(task.run());
             channel.enable().await.unwrap();
@@ -984,10 +1024,7 @@ mod tests {
         let (tx, states) = tokio::sync::mpsc::unbounded_channel();
         let (channel, task) = test_util::memory_channel(
             connector,
-            TcpTaskConnectionHandler::Tcp,
-            default_retry_strategy(),
-            ClientOptions::default(),
-            Box::new(StateRecorder { tx }),
+            test_util::in_memory().listener(Box::new(StateRecorder { tx })),
         );
         (channel, tokio::spawn(task.run()), states, peers)
     }
@@ -1054,13 +1091,10 @@ mod tests {
 
             let (channel, task) = test_util::memory_channel(
                 connector,
-                TcpTaskConnectionHandler::Tcp,
-                default_retry_strategy(),
-                ClientOptions::default(),
-                Box::new(BlockingShutdownListener {
+                test_util::in_memory().listener(Box::new(BlockingShutdownListener {
                     tx,
                     release: Some(release_rx),
-                }),
+                })),
             );
             let task = tokio::spawn(task.run());
             channel.enable().await.unwrap();
@@ -1116,7 +1150,7 @@ mod tests {
 
     #[cfg(feature = "enable-tls")]
     mod tls {
-        use super::super::test_util::{memory_channel, MemoryConnector};
+        use super::super::test_util::{in_memory, memory_channel, MemoryConnector};
         use super::*;
         use crate::common::test_support::{handlers, localhost_listener, watchdog};
         use crate::server::TcpServer;
@@ -1140,10 +1174,10 @@ mod tests {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             let (channel, task) = memory_channel(
                 connector,
-                TcpTaskConnectionHandler::Tls(client_config(MinTlsVersion::V1_2)),
-                Box::new(NeverRetry),
-                ClientOptions::default(),
-                Box::new(StateRecorder { tx }),
+                in_memory()
+                    .tls(client_config(MinTlsVersion::V1_2))
+                    .retry(Box::new(NeverRetry))
+                    .listener(Box::new(StateRecorder { tx })),
             );
             let task = tokio::spawn(task.run());
             channel.enable().await.unwrap();
@@ -1175,13 +1209,10 @@ mod tests {
                 tokio::spawn(server_task.run());
 
                 let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-                let (channel, task) = create_channel(
-                    HostAddr::ip(addr.ip(), addr.port()),
-                    TcpTaskConnectionHandler::Tls(client_config(MinTlsVersion::V1_2)),
-                    default_retry_strategy(),
-                    ClientOptions::default(),
-                    Box::new(StateRecorder { tx }),
-                );
+                let (channel, task) = TcpClient::new(addr.into())
+                    .tls(client_config(MinTlsVersion::V1_2))
+                    .listener(Box::new(StateRecorder { tx }))
+                    .task();
                 tokio::spawn(task.run());
                 channel.enable().await.unwrap();
                 // a request sent while the channel is still connecting would fail at once

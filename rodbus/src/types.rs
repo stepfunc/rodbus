@@ -579,7 +579,8 @@ pub enum ChannelLoggingMode {
     StateChanges,
 }
 
-/// A ClientOptions builder
+/// The options of a TCP or TLS client, as the functions that `TcpClient` replaces take them
+#[doc(hidden)]
 #[derive(Copy, Clone, Debug)]
 pub struct ClientOptions {
     pub(crate) channel_logging: ChannelLoggingMode,

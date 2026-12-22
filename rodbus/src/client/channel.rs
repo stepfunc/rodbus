@@ -4,7 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::time::Duration;
+
+use tracing::{Instrument, Span};
 
 use crate::client::message::{Command, Request, RequestDetails, Setting};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
@@ -21,18 +24,21 @@ pub struct Channel {
     pub(crate) shutdown: ShutdownHandle,
 }
 
-/// A client channel task that has been created but not yet spawned.
+/// A client's task, which neither connects nor answers requests until it runs
 ///
-/// This is returned, alongside its [`Channel`] handle, by the `create_*_client_task` functions.
-/// Drive it to completion by awaiting [`ClientTask::run`], typically from within
+/// [`TcpClient::task`](crate::client::TcpClient::task) and `RtuClient::task` return it with its
+/// [`Channel`]. Drive it to completion by awaiting [`ClientTask::run`], typically from within
 /// [`tokio::spawn`]. The task completes when every associated [`Channel`] handle is dropped or
 /// [`Channel::shutdown`] is called.
 ///
-/// Unlike the `spawn_*_client_task` functions, no tracing span is attached to the task, so the
-/// caller is free to wrap [`run`](ClientTask::run) with their own instrumentation.
+/// The task runs in the client's tracing span: `Modbus-Client-TCP` or `Modbus-Client-TLS` with
+/// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. A task from one of
+/// the `create_*_client_task` functions has no span, so the caller can instrument
+/// [`run`](ClientTask::run) with their own.
 pub struct ClientTask {
     inner: ClientTaskInner,
     shutdown: ShutdownSignal,
+    span: Span,
 }
 
 impl std::fmt::Debug for ClientTask {
@@ -50,10 +56,15 @@ enum ClientTaskInner {
 }
 
 impl ClientTask {
-    pub(crate) fn tcp(task: crate::tcp::client::TcpChannelTask, shutdown: ShutdownSignal) -> Self {
+    pub(crate) fn tcp(
+        task: crate::tcp::client::TcpChannelTask,
+        shutdown: ShutdownSignal,
+        span: Span,
+    ) -> Self {
         Self {
             inner: ClientTaskInner::Tcp(task),
             shutdown,
+            span,
         }
     }
 
@@ -65,6 +76,7 @@ impl ClientTask {
         Self {
             inner: ClientTaskInner::Memory(task),
             shutdown,
+            span: Span::none(),
         }
     }
 
@@ -72,23 +84,30 @@ impl ClientTask {
     pub(crate) fn serial(
         task: crate::serial::client::SerialChannelTask,
         shutdown: ShutdownSignal,
+        span: Span,
     ) -> Self {
         Self {
             inner: ClientTaskInner::Serial(task),
             shutdown,
+            span,
         }
     }
 
     /// Run the channel task until every [`Channel`] handle is dropped or [`Channel::shutdown`] is
     /// called.
-    pub async fn run(self) {
-        let ClientTask { inner, shutdown } = self;
-        match inner {
-            ClientTaskInner::Tcp(task) => task.run_until_shutdown(shutdown).await,
+    pub fn run(self) -> impl Future<Output = ()> + Send {
+        self.inner.run(self.shutdown).instrument(self.span)
+    }
+}
+
+impl ClientTaskInner {
+    async fn run(self, shutdown: ShutdownSignal) {
+        match self {
+            Self::Tcp(task) => task.run_until_shutdown(shutdown).await,
             #[cfg(test)]
-            ClientTaskInner::Memory(task) => task.run_until_shutdown(shutdown).await,
+            Self::Memory(task) => task.run_until_shutdown(shutdown).await,
             #[cfg(feature = "serial")]
-            ClientTaskInner::Serial(task) => task.run_until_shutdown(shutdown).await,
+            Self::Serial(task) => task.run_until_shutdown(shutdown).await,
         }
     }
 }
