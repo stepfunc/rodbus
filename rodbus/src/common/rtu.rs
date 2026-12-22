@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::common::buffer::ReadBuffer;
+use crate::common::crc::crc;
 use crate::common::frame::{
     Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType, FramedReader,
     FunctionField, Pdu, PduLength,
@@ -14,7 +15,6 @@ use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Serialize};
 use crate::decode::FrameDecodeLevel;
 use crate::error::{FrameParseError, InternalError};
-use crate::serial::crc::crc;
 use crate::types::UnitId;
 
 use std::num::NonZeroUsize;
@@ -136,7 +136,7 @@ impl RtuParser {
     fn new(direction: Direction, baud_rate: u32) -> Self {
         Self {
             direction,
-            silence: crate::serial::timing::rtu_silence(baud_rate),
+            silence: crate::common::timing::rtu_silence(baud_rate),
             discarded: None,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
@@ -514,7 +514,7 @@ mod tests {
     const BAUD_RATE: u32 = 9600;
 
     /// How long the line is silent before a reader at [`BAUD_RATE`] drops a partial frame
-    const SILENCE: Duration = crate::serial::timing::MIN_RTU_SILENCE;
+    const SILENCE: Duration = crate::common::timing::MIN_RTU_SILENCE;
 
     /// Makes a reader for a test
     type NewReader = fn() -> FramedReader;

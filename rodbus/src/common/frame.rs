@@ -8,12 +8,12 @@ use std::ops::Range;
 
 use crate::common::buffer::ReadBuffer;
 use crate::common::function::{as_exception, FunctionCode};
+use crate::common::mbap::{MbapDisplay, MbapHeader, MbapParser};
+#[cfg(feature = "serial")]
+use crate::common::rtu::DiscardReason;
 use crate::common::time::MonotonicTime;
 use crate::common::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
 use crate::error::FrameParseError;
-#[cfg(feature = "serial")]
-use crate::serial::frame::DiscardReason;
-use crate::tcp::frame::{MbapDisplay, MbapHeader, MbapParser};
 use crate::types::UnitId;
 use crate::{DecodeLevel, ExceptionCode, FrameDecodeLevel};
 
@@ -24,12 +24,12 @@ pub(crate) mod constants {
     pub(crate) const MAX_PDU_LENGTH: usize = 253;
 
     /// the maximum size of a TCP or serial frame
-    pub(crate) const MAX_FRAME_LENGTH: usize = crate::tcp::frame::constants::MAX_FRAME_LENGTH;
+    pub(crate) const MAX_FRAME_LENGTH: usize = crate::common::mbap::constants::MAX_FRAME_LENGTH;
 
     // an RTU frame fits in the buffer sized for the larger TCP frame
     #[cfg(feature = "serial")]
     #[expect(clippy::disallowed_macros, reason = "the assert runs at compile time")]
-    const _: () = assert!(crate::serial::frame::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
+    const _: () = assert!(crate::common::rtu::constants::MAX_FRAME_LENGTH <= MAX_FRAME_LENGTH);
 }
 
 /// The length of a PDU, which is never more than [`constants::MAX_PDU_LENGTH`]
@@ -181,7 +181,7 @@ impl Frame {
 ///  Defines an interface for parsing frames (TCP or RTU)
 pub(crate) enum FrameParser {
     #[cfg(feature = "serial")]
-    Rtu(crate::serial::frame::RtuParser),
+    Rtu(crate::common::rtu::RtuParser),
     Tcp(MbapParser),
 }
 
@@ -286,7 +286,7 @@ impl FrameType {
             FrameType::Rtu(dest, crc) => {
                 tracing::info!(
                     "RTU {direction} - {}",
-                    crate::serial::frame::RtuDisplay::new(level, *dest, bytes, *crc)
+                    crate::common::rtu::RtuDisplay::new(level, *dest, bytes, *crc)
                 );
             }
         }
@@ -317,11 +317,11 @@ pub(crate) fn format<T: Serialize>(
 ) -> Result<FrameInfo, FormatError> {
     match header {
         FrameHeader::Tcp { unit_id, tx_id } => {
-            crate::tcp::frame::format_mbap(cursor, unit_id, tx_id, function, body)
+            crate::common::mbap::format_mbap(cursor, unit_id, tx_id, function, body)
         }
         #[cfg(feature = "serial")]
         FrameHeader::Rtu(destination) => {
-            crate::serial::frame::format_rtu_pdu(cursor, destination, function, body)
+            crate::common::rtu::format_rtu_pdu(cursor, destination, function, body)
         }
     }
 }

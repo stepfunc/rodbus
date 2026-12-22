@@ -8,10 +8,7 @@ use tokio_serial::SerialStream;
 pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
 pub(crate) mod client;
-pub(crate) mod crc;
-pub(crate) mod frame;
 pub(crate) mod server;
-pub(crate) mod timing;
 
 /// Serial port settings
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

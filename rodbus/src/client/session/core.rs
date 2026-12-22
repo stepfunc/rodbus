@@ -12,11 +12,11 @@ use crate::common::end::{EndReason, Fault};
 use crate::common::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
 use crate::common::line::Line;
 use crate::common::time::MonotonicTime;
+#[cfg(feature = "serial")]
+use crate::common::timing::InterFrameGap;
 use crate::common::token::{Core, Read, Transmit, Wait};
 use crate::decode::DecodeLevel;
 use crate::error::RequestErrorDetail;
-#[cfg(feature = "serial")]
-use crate::serial::timing::InterFrameGap;
 
 /// One client session: a TCP connection, or a serial port from open to close
 ///

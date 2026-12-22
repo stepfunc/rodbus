@@ -403,8 +403,8 @@ mod rtu {
     use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
     use crate::client::test_support::Completions as Results;
     use crate::common::core_harness::plus;
+    use crate::common::timing::MIN_RTU_SILENCE;
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
-    use crate::serial::timing::MIN_RTU_SILENCE;
     use crate::types::{AddressRange, Indexed};
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time

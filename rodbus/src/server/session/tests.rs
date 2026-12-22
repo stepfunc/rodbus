@@ -189,8 +189,8 @@ mod rtu {
     use super::*;
     use crate::common::core_harness::plus;
     use crate::common::test_support::READ_REGISTER;
+    use crate::common::timing::MIN_RTU_SILENCE;
     use crate::serial::test_util::{rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
-    use crate::serial::timing::MIN_RTU_SILENCE;
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time
     /// are [`T3_5`] and [`CHAR_TIME`]

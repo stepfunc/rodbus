@@ -42,12 +42,12 @@ use crate::common::frame::{
     TxId, TxLog,
 };
 use crate::common::function::FunctionCode;
+use crate::common::mbap::MbapParser;
 use crate::common::traits::{Loggable, Parse, Serialize};
 use crate::exception::ExceptionCode;
 use crate::server::request::Request;
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{RequestHandler, WriteCoils, WriteRegisters};
-use crate::tcp::frame::MbapParser;
 use crate::types::{AddressRange, BitIterator, Indexed, RegisterIterator, UnitId};
 
 fn input() -> Vec<u8> {
@@ -147,7 +147,7 @@ fn parsers_with_unknown_input() {
     frames(FrameParser::Tcp(MbapParser::new()), &data);
     #[cfg(feature = "serial")]
     {
-        use crate::serial::frame::RtuParser;
+        use crate::common::rtu::RtuParser;
         frames(FrameParser::Rtu(RtuParser::new_request_parser(9600)), &data);
         frames(
             FrameParser::Rtu(RtuParser::new_response_parser(9600)),
@@ -465,7 +465,7 @@ fn writers_with_unknown_input() {
 #[cfg(feature = "serial")]
 #[no_panic::no_panic]
 fn silence(baud_rate: u32) -> std::time::Duration {
-    crate::serial::timing::rtu_silence(baud_rate)
+    crate::common::timing::rtu_silence(baud_rate)
 }
 
 #[cfg(feature = "serial")]

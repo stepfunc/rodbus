@@ -11,14 +11,21 @@ pub(crate) mod bits;
 pub(crate) mod buffer;
 #[cfg(test)]
 pub(crate) mod core_harness;
+#[cfg(feature = "serial")]
+pub(crate) mod crc;
 pub(crate) mod end;
 pub(crate) mod frame;
 pub(crate) mod io;
 pub(crate) mod line;
+pub(crate) mod mbap;
 mod parse;
 pub(crate) mod phys;
+#[cfg(feature = "serial")]
+pub(crate) mod rtu;
 mod serialize;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod time;
+#[cfg(feature = "serial")]
+pub(crate) mod timing;
 pub(crate) mod token;
