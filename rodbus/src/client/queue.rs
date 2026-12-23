@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 
 use tokio::sync::{mpsc, oneshot};
@@ -105,12 +106,24 @@ impl<T> Sender<T> {
         &self,
         reply: oneshot::Receiver<Result<R, RequestError>>,
     ) -> Result<R, RequestError> {
-        tokio::select! {
-            biased;
-            result = reply => result.unwrap_or(Err(Shutdown.into())),
-            () = self.inner.closed() => Err(Shutdown.into()),
-        }
+        reply_or_closed(reply, self.inner.closed()).await
     }
+}
+
+/// The result `reply` receives, or `Shutdown` if it can't receive one: its sender was dropped, or
+/// `closed` completed with no reply sent
+async fn reply_or_closed<R, F: Future<Output = ()>>(
+    mut reply: oneshot::Receiver<Result<R, RequestError>>,
+    closed: F,
+) -> Result<R, RequestError> {
+    tokio::select! {
+        biased;
+        result = &mut reply => result.ok(),
+        // the task can reply and then close its queue after `reply` was polled and before `closed`
+        // is, so look again
+        () = closed => reply.try_recv().ok(),
+    }
+    .unwrap_or(Err(Shutdown.into()))
 }
 
 impl<T> Receiver<T> {
@@ -132,6 +145,8 @@ impl<T> Receiver<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
+
     use super::*;
     use crate::client::test_support::queue;
     use crate::common::test_support::watchdog;
@@ -193,6 +208,28 @@ mod tests {
             rx.queue.recv().await.unwrap().send(Ok(7)).unwrap();
             drop(rx);
             assert_eq!(tx.reply(caller).await, Ok(7));
+        })
+        .await;
+    }
+
+    // The task replies and closes its queue after the caller looked for the reply and before it
+    // looks for the close. Catches a `reply_or_closed` that doesn't look for the reply again.
+    #[tokio::test]
+    async fn a_reply_sent_between_the_two_polls_is_returned() {
+        let (reply, caller) = oneshot::channel::<Result<u8, RequestError>>();
+        let closed = async { reply.send(Ok(7)).unwrap() };
+        assert_eq!(reply_or_closed(caller, closed).await, Ok(7));
+    }
+
+    // The task drops a request unanswered and keeps running. Catches a `reply_or_closed` that then
+    // waits for the close.
+    #[tokio::test]
+    async fn a_reply_fails_when_its_sender_is_dropped_and_the_queue_is_open() {
+        watchdog(async {
+            let (reply, caller) = oneshot::channel::<Result<u8, RequestError>>();
+            drop(reply);
+            let result = reply_or_closed(caller, pending()).await;
+            assert_eq!(result, Err(Shutdown.into()));
         })
         .await;
     }
