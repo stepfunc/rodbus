@@ -32,6 +32,4 @@ sfio-tracing-ffi = { workspace = true }
 [features]
 default = ["serial", "tls"]
 serial = ["rodbus/serial"]
-enable-tls = []
-tls = ["enable-tls", "rodbus/tls"]
-tls-aws-lc = ["enable-tls", "rodbus/tls-aws-lc"]
+tls = ["rodbus/tls"]

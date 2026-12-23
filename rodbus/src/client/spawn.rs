@@ -18,7 +18,7 @@ use crate::client::{
 };
 #[cfg(feature = "serial")]
 use crate::client::{PortState, RtuClient};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::tcp::tls::client::TlsClientConfig;
 use crate::ClientOptions;
 
@@ -121,7 +121,7 @@ pub fn create_rtu_client_task(
 /// does once its task is spawned. A `max_queued_requests` of zero is treated as one.
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub fn spawn_tls_client_task(
     host: HostAddr,
@@ -144,7 +144,7 @@ pub fn spawn_tls_client_task(
 
 /// Creates a TLS client task, as `TcpClient::new(host)` with these settings, `tls(tls_config)`
 /// and `task` do, but with no tracing span.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub fn create_tls_client_task_with_options(
     host: HostAddr,
@@ -185,7 +185,7 @@ fn tcp_with_options(
 }
 
 /// The client `spawn_tls_client_task` creates
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 fn tls(
     host: HostAddr,
     max_queued_requests: usize,
@@ -198,7 +198,7 @@ fn tls(
 }
 
 /// The client `create_tls_client_task_with_options` creates
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 fn tls_with_options(
     host: HostAddr,
     retry: Box<dyn RetryStrategy>,
@@ -263,7 +263,7 @@ mod tests {
     }
 
     // catches a TLS function that connects without TLS, and what the test above does
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     #[tokio::test]
     async fn the_tls_functions_configure_the_client_they_are_given_and_select_tls() {
         use crate::tcp::tls::{test_util::client_config, MinTlsVersion};

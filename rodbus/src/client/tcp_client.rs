@@ -18,7 +18,7 @@ use crate::{ChannelLoggingMode, Period};
 
 /// A Modbus TCP client, or a TLS one once `tls` selects it
 ///
-/// The `tls` method needs the `tls` or `tls-aws-lc` feature. Set the options, then create the
+/// The `tls` method needs the `tls` feature. Set the options, then create the
 /// client's [`task`](Self::task) and run it:
 ///
 /// ```no_run

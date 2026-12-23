@@ -39,10 +39,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy the workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Clippy rodbus with all features (ring)
+      - name: Clippy rodbus with all features
         run: cargo clippy -p rodbus --all-targets --features ffi -- -D warnings
-      - name: Clippy rodbus with all features (AWS-LC)
-        run: cargo clippy -p rodbus --all-targets --no-default-features --features ffi,serial,tls-aws-lc -- -D warnings
       # every workspace build enables std and tracing; without tracing or log its logging compiles to nothing
       - name: Clippy the no_std crate and its tests without features
         run: cargo clippy -p rodbus-core --all-targets -- -D warnings
@@ -64,7 +62,6 @@ jobs:
           - "--no-default-features"
           - "--no-default-features --features serial"
           - "--no-default-features --features tls"
-          - "--no-default-features --features tls-aws-lc"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -116,10 +113,6 @@ jobs:
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
         run: cargo "+$MSRV" check --locked --workspace --all-targets
-      - name: Check the AWS-LC TLS backend
-        env:
-          MSRV: ${{ steps.msrv.outputs.version }}
-        run: cargo "+$MSRV" check --locked -p rodbus --no-default-features --features ffi,serial,tls-aws-lc
       - name: Check the no_std crate without features
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
@@ -147,9 +140,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Rust unit tests
         run: cargo test --workspace --features rodbus/ffi
-      - name: Run rodbus's tests with the AWS-LC TLS backend
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p rodbus --no-default-features --features ffi,serial,tls-aws-lc
       # the workspace run enables std and tracing, so it never tests the no_std crate without them
       - name: Run the no_std crate's tests without features
         if: matrix.os == 'ubuntu-latest'
@@ -196,7 +186,7 @@ jobs:
         with:
           rust-toolchain: manual
           package: rodbus
-          # every feature with public API; tls and tls-aws-lc can't be enabled together
+          # every feature with public API
           feature-group: only-explicit-features
           features: default,ffi
           # every change must be at most a minor release; derived from a pre-release version
@@ -372,10 +362,10 @@ jobs:
         run: mkdir ffi-modules\${{ matrix.target }}
       - name: Build FFI
         shell: bash
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Build JNI
         shell: bash
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Copy the FFI and JNI libs
         shell: pwsh
         run: |
@@ -423,9 +413,9 @@ jobs:
       - name: Create FFI modules dir
         run: mkdir -p ffi-modules/${{ matrix.target }}
       - name: Build FFI
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cargo -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Build JNI
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cargo -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Copy the FFI and JNI libs
         run: |
           cp ./target/${{ matrix.target }}/release/librodbus_ffi.dylib ./ffi-modules/${{ matrix.target }}
@@ -483,9 +473,9 @@ jobs:
       - name: Create FFI modules dir
         run: mkdir -p ffi-modules/${{ matrix.target }}
       - name: Build FFI
-        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cross -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/ffi/${{ matrix.target }} cross -p rodbus-ffi-c --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Build JNI
-        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cross -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls-aws-lc,serial
+        run: bash .github/scripts/build-evidence.sh evidence/java/${{ matrix.target }} cross -p rodbus-ffi-java --target ${{ matrix.target }} --no-default-features --features tls,serial
       - name: Copy the FFI and JNI libs
         run: |
           cp ./target/${{ matrix.target }}/release/librodbus_ffi.so ./ffi-modules/${{ matrix.target }}

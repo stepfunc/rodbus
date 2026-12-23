@@ -17,8 +17,7 @@ Clients and servers can use TLS for encryption and authentication. The library u
   to leave enabled by mistake.
 * **The future:** security agencies such as CISA and the NSA urge moving critical software to memory-safe languages, and
   rustls is backed by the Internet Security Research Group, the organization behind Let's Encrypt, as part of its effort
-  to do that for the internet's infrastructure. With the AWS-LC cryptography provider, it already supports post-quantum
-  key exchange.
+  to do that for the internet's infrastructure. It already supports post-quantum key exchange.
 
 ## Modbus security
 
@@ -57,7 +56,7 @@ connection after the handshake.
 ## Supported features
 
 - TLS v1.2 and v1.3
-- The cipher suites, key exchange groups, and signature schemes are the rustls defaults for the cryptography provider: [ring](https://crates.io/crates/ring) or [aws-lc-rs](https://crates.io/crates/aws-lc-rs) in Rust, selected by the `tls` (the default) or `tls-aws-lc` feature, and aws-lc-rs in the prebuilt bindings on every platform.
+- The cipher suites, key exchange groups, and signature schemes are the rustls defaults for its [aws-lc-rs](https://crates.io/crates/aws-lc-rs) cryptography provider.
 - Server name validation through the Subject Alternative Name (SAN) extension or the Common Name.
 - Self-signed certificates (with a special configuration).
 

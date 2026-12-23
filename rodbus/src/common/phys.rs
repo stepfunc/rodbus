@@ -33,7 +33,7 @@ pub(crate) trait Socket:
 
     fn into_phys(self) -> PhysLayer;
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer
     where
         Self: Sized;
@@ -54,7 +54,7 @@ impl Socket for tokio::net::TcpStream {
         PhysLayer::new_tcp(self)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
         PhysLayer::new_tls(stream)
     }
@@ -72,7 +72,7 @@ impl Socket for tokio::io::DuplexStream {
         PhysLayer::new_duplex(self)
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
         PhysLayer {
             layer: PhysLayerImpl::TlsDuplex(Box::new(stream)),
@@ -86,12 +86,12 @@ pub(crate) enum PhysLayerImpl {
     #[cfg(feature = "serial")]
     Serial(tokio_serial::SerialStream),
     // TLS type is boxed because its size is huge
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(Box<tokio_rustls::TlsStream<tokio::net::TcpStream>>),
     /// an in-memory pipe, whose writes stay pending while it's full
     #[cfg(test)]
     Duplex(tokio::io::DuplexStream),
-    #[cfg(all(test, feature = "enable-tls"))]
+    #[cfg(all(test, feature = "tls"))]
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
 }
 
@@ -101,11 +101,11 @@ impl std::fmt::Debug for PhysLayer {
             PhysLayerImpl::Tcp(_) => f.write_str("Tcp"),
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(_) => f.write_str("Serial"),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             PhysLayerImpl::Tls(_) => f.write_str("Tls"),
             #[cfg(test)]
             PhysLayerImpl::Duplex(_) => f.write_str("Duplex"),
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             PhysLayerImpl::TlsDuplex(_) => f.write_str("TlsDuplex"),
         }
     }
@@ -126,7 +126,7 @@ impl PhysLayer {
         }
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     pub(crate) fn new_tls(socket: tokio_rustls::TlsStream<tokio::net::TcpStream>) -> Self {
         Self {
             layer: PhysLayerImpl::Tls(Box::new(socket)),
@@ -149,11 +149,11 @@ impl PhysLayer {
             PhysLayerImpl::Tcp(x) => x.read(buffer).await?,
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(x) => x.read(buffer).await?,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             PhysLayerImpl::Tls(x) => x.read(buffer).await?,
             #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.read(buffer).await?,
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
         };
 
@@ -195,11 +195,11 @@ impl PhysLayer {
             PhysLayerImpl::Tcp(x) => x.write_all(data).await,
             #[cfg(feature = "serial")]
             PhysLayerImpl::Serial(x) => x.write_all(data).await,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             PhysLayerImpl::Tls(x) => write_flushed(x.as_mut(), data).await,
             #[cfg(test)]
             PhysLayerImpl::Duplex(x) => x.write_all(data).await,
-            #[cfg(all(test, feature = "enable-tls"))]
+            #[cfg(all(test, feature = "tls"))]
             PhysLayerImpl::TlsDuplex(x) => write_flushed(x.as_mut(), data).await,
         }
     }
@@ -207,7 +207,7 @@ impl PhysLayer {
 
 /// Write all of `data` to a TLS stream, then flush it: tokio-rustls returns from a write once rustls
 /// took the data, which can leave part of it unsent, and a later read doesn't send it
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 async fn write_flushed<S: tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     data: &[u8],
@@ -311,7 +311,7 @@ mod tests {
     }
 
     /// The server's end of a TLS connection over a pipe that holds less than a frame, and the client
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     async fn tls_over_a_small_pipe() -> (
         PhysLayer,
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
@@ -335,7 +335,7 @@ mod tests {
 
     // catches a write that returns once rustls took the frame: what didn't fit the socket then
     // stays in its buffer, since reading never sends it
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     #[tokio::test(start_paused = true)]
     async fn a_tls_write_returns_once_the_whole_frame_is_on_the_socket() {
         const FRAME: [u8; 260] = [0xAB; 260];
@@ -398,7 +398,7 @@ mod tests {
 
     // catches a timeout that covers a TLS write and not its flush, which is what a peer that
     // stops reading stalls once rustls took the data
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     #[tokio::test(start_paused = true)]
     async fn a_tls_flush_that_outlasts_the_write_timeout_fails_as_timed_out() {
         crate::common::test_support::watchdog(async {

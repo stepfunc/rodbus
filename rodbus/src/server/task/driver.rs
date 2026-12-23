@@ -286,7 +286,7 @@ pub(crate) enum AuthorizationType {
     /// Requests do not require authorization checks (TCP / RTU)
     None,
     /// Requests are authorized for the client's role (TLS)
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Handler(crate::tcp::tls::RoleAuthorizer),
 }
 
@@ -294,7 +294,7 @@ impl AuthorizationType {
     pub(crate) fn is_authorized(&self, unit_id: UnitId, request: RequestKind) -> Authorization {
         match (self, unit_id, request) {
             (AuthorizationType::None, _, _) => Authorization::Allow,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             (AuthorizationType::Handler(authorizer), unit_id, request) => {
                 authorizer.is_authorized(unit_id, request)
             }

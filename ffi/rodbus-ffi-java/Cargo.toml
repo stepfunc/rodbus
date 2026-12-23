@@ -15,9 +15,7 @@ rodbus-ffi = { path = "../rodbus-ffi", default-features = false }
 [features]
 default = ["serial", "tls"]
 serial = ["rodbus-ffi/serial"]
-enable-tls = []
-tls = ["enable-tls", "rodbus-ffi/tls"]
-tls-aws-lc = ["enable-tls", "rodbus-ffi/tls-aws-lc"]
+tls = ["rodbus-ffi/tls"]
 
 [build-dependencies]
 rodbus-schema = { path = "../rodbus-schema" }

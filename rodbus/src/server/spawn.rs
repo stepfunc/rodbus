@@ -18,9 +18,9 @@ use rodbus_core::decode::DecodeLevel;
 #[cfg(feature = "serial")]
 use crate::server::RtuServer;
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::server::{AuthorizationHandler, TlsServerConfig};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::tcp::server::TcpServerConnectionHandler;
 use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions};
 
@@ -215,7 +215,7 @@ pub fn create_rtu_server_task<T: RequestHandler>(
 /// `tls(tls_config)` does once bound and spawned. A `max_sessions` of zero is treated as one.
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub async fn spawn_tls_server_task<T: RequestHandler + Send + 'static>(
     max_sessions: usize,
@@ -238,7 +238,7 @@ pub async fn spawn_tls_server_task<T: RequestHandler + Send + 'static>(
 /// Creates a "raw" TLS server task for a pre-bound listener, as `TcpServer::from_listener` with
 /// these settings, `tls(tls_config)` and `bind` do, but with no tracing span. A `max_sessions`
 /// of zero is treated as one.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub fn create_tls_server_task<T: RequestHandler>(
     max_sessions: usize,
@@ -263,7 +263,7 @@ pub fn create_tls_server_task<T: RequestHandler>(
 /// A `max_sessions` of zero is treated as one.
 ///
 /// `WARNING`: This function must be called from within the context of the Tokio runtime or it will panic.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub async fn spawn_tls_server_task_with_authz<T: RequestHandler + Send + 'static>(
     max_sessions: usize,
@@ -295,7 +295,7 @@ pub async fn spawn_tls_server_task_with_authz<T: RequestHandler + Send + 'static
 /// `TcpServer::from_listener` with these settings,
 /// `tls_with_authorization(tls_config, auth_handler)` and `bind` do, but with no tracing span. A
 /// `max_sessions` of zero is treated as one.
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[doc(hidden)]
 pub fn create_tls_server_task_with_authz<T: RequestHandler>(
     max_sessions: usize,
