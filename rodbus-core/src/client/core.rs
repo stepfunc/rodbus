@@ -195,7 +195,8 @@ impl<S: Completions> Client<S> {
             );
             return;
         };
-        let result = span.in_scope(|| request.handle_response(frame.payload(), self.decode.app));
+        let result =
+            span.in_scope(|| request.handle_response(frame.payload(), self.decode.application));
         if let Err(err) = result {
             warn!("request error: {err}");
         }

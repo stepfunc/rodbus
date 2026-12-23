@@ -15,7 +15,7 @@ use crate::ffi;
 impl From<ffi::DecodeLevel> for rodbus::DecodeLevel {
     fn from(level: ffi::DecodeLevel) -> Self {
         rodbus::DecodeLevel {
-            app: match level.app() {
+            application: match level.application() {
                 ffi::AppDecodeLevel::Nothing => rodbus::AppDecodeLevel::Nothing,
                 ffi::AppDecodeLevel::FunctionCode => rodbus::AppDecodeLevel::FunctionCode,
                 ffi::AppDecodeLevel::DataHeaders => rodbus::AppDecodeLevel::DataHeaders,

@@ -344,7 +344,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
     let (channel, task) = RtuClient::new(path, settings)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel {
-            app: AppDecodeLevel::DataHeaders,
+            application: AppDecodeLevel::DataHeaders,
             frame: FrameDecodeLevel::Nothing,
             physical: PhysDecodeLevel::Nothing,
         })

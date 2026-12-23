@@ -539,10 +539,8 @@ pub(crate) unsafe fn server_set_decode_level(
     server: *mut crate::Server,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
-    let server = server.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    server
-        .runtime
-        .block_on(server.inner.set_decode_level(level.into()))??;
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    server.inner.set_decode_level(level.into());
     Ok(())
 }
 

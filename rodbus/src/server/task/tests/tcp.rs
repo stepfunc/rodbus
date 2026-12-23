@@ -9,7 +9,7 @@
 use std::future::Future;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_test::{assert_pending, assert_ready, assert_ready_eq};
+use tokio_test::{assert_pending, assert_ready_eq};
 
 use rodbus_core::decode::DecodeLevel;
 use rodbus_core::server::Server;
@@ -65,15 +65,14 @@ impl QuietSession {
 // step would end at once (what the step hands the core isn't observable here)
 #[test]
 fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it() {
-    let (mut handle, control) = pair(DecodeLevel::nothing());
+    let (handle, control) = pair(DecodeLevel::nothing());
     let clock = TokioClock::new();
     let (_running_stop, running_control) = control.session();
     let mut running = QuietSession::new(running_control);
     let mut step = running.step(clock);
     assert_pending!(step.poll());
 
-    assert_ready!(tokio_test::task::spawn(handle.set_decode_level(decode_every_layer())).poll())
-        .unwrap();
+    handle.set_decode_level(decode_every_layer());
     assert!(step.is_woken());
     assert_ready_eq!(step.poll(), Ok(()));
     drop(step);
@@ -85,8 +84,7 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
     let mut started_step = started.step(clock);
     assert_pending!(started_step.poll());
 
-    assert_ready!(tokio_test::task::spawn(handle.set_decode_level(DecodeLevel::nothing())).poll())
-        .unwrap();
+    handle.set_decode_level(DecodeLevel::nothing());
     assert_ready_eq!(running_step.poll(), Ok(()));
     assert_ready_eq!(started_step.poll(), Ok(()));
 }
@@ -212,10 +210,10 @@ async fn a_stop_wins_over_room_to_write_the_rest_of_a_reply() {
 #[tokio::test(start_paused = true)]
 async fn a_new_level_leaves_a_reply_being_written_whole() {
     watchdog(async {
-        let (mut handle, control) = pair(DecodeLevel::nothing());
+        let (handle, control) = pair(DecodeLevel::nothing());
         let (mut peer, task) = session_writing_a_reply(control).await;
 
-        handle.set_decode_level(decode_every_layer()).await.unwrap();
+        handle.set_decode_level(decode_every_layer());
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         assert!(!task.is_finished());
 

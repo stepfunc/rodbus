@@ -44,12 +44,9 @@ impl ServerHandle {
     /// Change the decoding level for future sessions and the active ones
     ///
     /// Each active session takes the latest level at its next step: at once while it waits for
-    /// a request, or after the response it is writing. Fails once the server task and its
-    /// sessions have ended.
-    pub async fn set_decode_level(&mut self, level: DecodeLevel) -> Result<(), Shutdown> {
-        if self.level.is_closed() {
-            return Err(Shutdown);
-        }
+    /// a request, or after the response it is writing. The call doesn't wait for that, and has no
+    /// effect once the server has stopped.
+    pub fn set_decode_level(&self, level: DecodeLevel) {
         let changed = self.level.send_if_modified(|current| {
             let changed = *current != level;
             *current = level;
@@ -58,7 +55,6 @@ impl ServerHandle {
         if changed {
             tracing::info!("changed decoding level to {:?}", level);
         }
-        Ok(())
     }
 
     /// Begin shutting down the server task, even while the [`ServerHandle`] is still alive
@@ -152,31 +148,16 @@ mod tests {
     use super::*;
     use crate::common::test_support::decode_every_layer;
 
-    // catches a setter that fails for a level that doesn't change or after a shutdown that left
-    // something observing it, or that succeeds once nothing observes it, an observer that loses
-    // a layer of the level, and a session observer of another watch, which sees only the level
-    // set before the session started
-    #[tokio::test]
-    async fn set_decode_level_publishes_the_level_until_nothing_observes_it() {
-        let (mut handle, mut observer) = pair(DecodeLevel::nothing());
+    // catches an observer that loses a layer of the level, and a session observer of another watch,
+    // which sees only the level set before the session started
+    #[test]
+    fn set_decode_level_reaches_the_task_and_its_sessions() {
+        let (handle, mut observer) = pair(DecodeLevel::nothing());
         let (_stop, mut session) = observer.session();
         let level = decode_every_layer();
 
-        assert_eq!(handle.set_decode_level(level).await, Ok(()));
+        handle.set_decode_level(level);
         assert_eq!(observer.decode(), level);
         assert_eq!(session.decode(), level);
-        assert_eq!(handle.set_decode_level(level).await, Ok(()));
-        handle.shutdown();
-        assert_eq!(handle.set_decode_level(level).await, Ok(()));
-
-        // a session outlives the task
-        drop(observer);
-        assert_eq!(handle.set_decode_level(level).await, Ok(()));
-        drop(session);
-        assert_eq!(handle.set_decode_level(level).await, Err(Shutdown));
-        assert_eq!(
-            handle.set_decode_level(DecodeLevel::nothing()).await,
-            Err(Shutdown)
-        );
     }
 }
