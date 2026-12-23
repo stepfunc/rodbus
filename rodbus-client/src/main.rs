@@ -8,6 +8,7 @@
 
 use std::net::{AddrParseError, SocketAddr};
 use std::num::{NonZeroUsize, ParseIntError};
+use std::process::ExitCode;
 use std::str::{FromStr, ParseBoolError};
 use std::time::Duration;
 
@@ -38,8 +39,10 @@ enum Error {
     Request(rodbus::RequestError),
     #[error("Channel was shutdown")]
     Shutdown,
-    #[error("Unable to connect: {0}")]
-    UnableToConnect(String),
+    #[error("Unable to connect")]
+    Connect,
+    #[error("Unable to open the serial port")]
+    OpenPort,
 }
 
 #[derive(Parser)]
@@ -263,18 +266,20 @@ where
 }
 
 #[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<(), Error> {
+async fn main() -> ExitCode {
     // Initialize logging
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
         .init();
 
-    if let Err(ref e) = run().await {
-        println!("error: {e}");
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
-
-    Ok(())
 }
 
 async fn run() -> Result<(), Error> {
@@ -332,7 +337,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
         match state {
             ClientState::Disabled | ClientState::Connecting => {}
             ClientState::Connected => break 'connect,
-            _ => return Err("unable to connect".into()),
+            _ => return Err(Error::Connect),
         }
     }
     Ok(channel)
@@ -358,9 +363,9 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
         let state = rx.recv().await.expect("should never be empty");
         tracing::info!("state: {state:?}");
         match state {
-            PortState::Disabled | PortState::Wait(_) => {}
+            PortState::Disabled => {}
             PortState::Open => break 'connect,
-            PortState::Shutdown => return Err("unable to connect".into()),
+            _ => return Err(Error::OpenPort),
         }
     }
 
@@ -468,11 +473,5 @@ impl From<ParseBoolError> for Error {
 impl From<Shutdown> for Error {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
-    }
-}
-
-impl From<&str> for Error {
-    fn from(msg: &str) -> Self {
-        Self::UnableToConnect(msg.to_string())
     }
 }

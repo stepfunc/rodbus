@@ -9,57 +9,74 @@ use std::net::{IpAddr, SocketAddr};
 /// Represents the address of a remote host
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostAddr {
-    addr: HostType,
-    port: u16,
+    host: Host,
 }
 
 impl From<SocketAddr> for HostAddr {
     fn from(x: SocketAddr) -> Self {
-        HostAddr::ip(x.ip(), x.port())
+        Self {
+            host: Host::Addr(x),
+        }
     }
 }
 
 impl std::fmt::Display for HostAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match &self.addr {
-            HostType::Dns(x) => write!(f, "{}:{}", x, self.port),
+        match &self.host {
+            Host::Dns(name, port) => write!(f, "{name}:{port}"),
             // puts an IPv6 address in brackets
-            HostType::IpAddr(x) => write!(f, "{}", SocketAddr::new(*x, self.port)),
+            Host::Addr(x) => write!(f, "{x}"),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum HostType {
-    Dns(String),
-    IpAddr(IpAddr),
+enum Host {
+    /// a DNS name and the port
+    Dns(String, u16),
+    /// an address with its port, and an IPv6 address's scope, without which a link-local one can't be
+    /// reached
+    Addr(SocketAddr),
 }
 
 impl HostAddr {
     /// Construct a `HostAddr` from an IP address and port
     pub fn ip(ip: IpAddr, port: u16) -> Self {
-        Self {
-            addr: HostType::IpAddr(ip),
-            port,
-        }
+        SocketAddr::new(ip, port).into()
     }
 
     /// Construct a `HostAddr` from a DNS name and port
     pub fn dns(name: String, port: u16) -> Self {
         Self {
-            addr: HostType::Dns(name),
-            port,
+            host: Host::Dns(name, port),
         }
     }
 
     /// The addresses of the host, in the order to try them, which are looked up for a DNS name
     pub(crate) async fn resolve(&self) -> std::io::Result<Vec<SocketAddr>> {
-        match &self.addr {
-            HostType::Dns(x) => {
-                let addrs = tokio::net::lookup_host((x.as_str(), self.port)).await?;
+        match &self.host {
+            Host::Dns(name, port) => {
+                let addrs = tokio::net::lookup_host((name.as_str(), *port)).await?;
                 Ok(addrs.collect())
             }
-            HostType::IpAddr(x) => Ok(vec![SocketAddr::new(*x, self.port)]),
+            Host::Addr(x) => Ok(vec![*x]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddrV6;
+
+    use super::*;
+
+    // catches a conversion that drops the scope, which names the interface of a link-local address
+    #[tokio::test]
+    async fn an_ipv6_address_keeps_its_scope() {
+        let link_local = "fe80::1".parse().unwrap();
+        let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 502, 0, 3));
+        let host = HostAddr::from(addr);
+        assert_eq!(host.resolve().await.unwrap(), [addr]);
+        assert_eq!(host.to_string(), "[fe80::1%3]:502");
     }
 }
