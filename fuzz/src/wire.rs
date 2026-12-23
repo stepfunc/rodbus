@@ -13,23 +13,29 @@ use std::time::Duration;
 use arbitrary::{Arbitrary, Result, Unstructured};
 use rodbus_core::driver::{Core, MonotonicTime, Read};
 
-/// How many polls a session may take between two things that happen to it, which only one that is
+/// How many polls a session may take without reading, writing or time passing, which only one that is
 /// stuck exceeds
 const MAX_POLLS: usize = 5_000;
 
-/// The CRC of an RTU frame, a bit at a time
-fn crc(bytes: &[u8]) -> [u8; 2] {
-    let mut crc = 0xFFFFu16;
-    for byte in bytes {
-        crc ^= u16::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xA001
-            } else {
-                crc >> 1
-            };
-        }
+/// The silence that ends a partial RTU frame, at every rate a case uses
+const SILENCE: Duration = Duration::from_millis(50);
+
+/// `crc` with one more byte, a bit at a time
+fn crc_with(mut crc: u16, byte: u8) -> u16 {
+    crc ^= u16::from(byte);
+    for _ in 0..8 {
+        crc = if crc & 1 == 1 {
+            (crc >> 1) ^ 0xA001
+        } else {
+            crc >> 1
+        };
     }
+    crc
+}
+
+/// The CRC of an RTU frame
+pub(crate) fn crc(bytes: &[u8]) -> [u8; 2] {
+    let crc = bytes.iter().fold(0xFFFF, |crc, byte| crc_with(crc, *byte));
     crc.to_le_bytes()
 }
 
@@ -112,6 +118,21 @@ pub(crate) struct Pace {
     chunks: Vec<u8>,
     /// whether what a poll asks for isn't done, a bit for each poll: the next must ask for it again
     skips: u8,
+    /// how many milliseconds pass between two reads of what was sent at once, fewer than [`SILENCE`]
+    read_delay: u8,
+    /// how many milliseconds pass before the poll after the last of them
+    poll_delay: u8,
+    /// how many milliseconds a write takes
+    write_delay: u8,
+}
+
+/// When a serial line is quiet
+struct Line {
+    /// how long a character takes, 11 bits
+    char_time: Duration,
+    /// t3.5, the quiet time before a frame
+    gap: Duration,
+    quiet_from: MonotonicTime,
 }
 
 /// The bytes on their way to a session, and its clock
@@ -119,18 +140,44 @@ pub(crate) struct Pipe {
     pending: VecDeque<u8>,
     chunks: Vec<u8>,
     skips: u8,
+    read_delay: Duration,
+    poll_delay: Duration,
+    write_delay: Duration,
+    line: Option<Line>,
     reads: usize,
     polls: usize,
     pub(crate) now: MonotonicTime,
 }
 
+/// The time `duration` after `time`
+pub(crate) fn later(time: MonotonicTime, duration: Duration) -> MonotonicTime {
+    MonotonicTime::from_elapsed(time.elapsed() + duration)
+}
+
 impl Pipe {
-    pub(crate) fn new(pace: &Pace) -> Self {
+    /// A pipe over TCP, or on a serial line at `baud_rate`
+    pub(crate) fn new(pace: &Pace, baud_rate: Option<u32>) -> Self {
+        let line = baud_rate.map(|rate| {
+            let char_time = Duration::from_secs(11) / rate;
+            Line {
+                char_time,
+                gap: match rate {
+                    0..=19_200 => char_time * 35 / 10,
+                    _ => Duration::from_micros(1750),
+                },
+                quiet_from: MonotonicTime::default(),
+            }
+        });
+        let ms = |ms: u8| Duration::from_millis(ms.into());
         Self {
             pending: VecDeque::new(),
             chunks: pace.chunks.clone(),
             // some polls are answered, or the session would never go on
             skips: pace.skips & 0x7F,
+            read_delay: ms(pace.read_delay % 50),
+            poll_delay: ms(pace.poll_delay),
+            write_delay: ms(pace.write_delay),
+            line,
             reads: 0,
             polls: 0,
             now: MonotonicTime::default(),
@@ -139,7 +186,6 @@ impl Pipe {
 
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.pending.extend(bytes);
-        self.polls = 0;
     }
 
     /// Count a poll, which a session that is stuck makes too many of, and return whether to skip what
@@ -152,7 +198,7 @@ impl Pipe {
 
     /// The time `duration` from now
     pub(crate) fn after(&self, duration: Duration) -> MonotonicTime {
-        MonotonicTime::from_elapsed(self.now.elapsed() + duration)
+        later(self.now, duration)
     }
 
     /// Let the time pass until `time`, unless it's past
@@ -163,30 +209,147 @@ impl Pipe {
         }
     }
 
-    /// Read what is pending into the space `read` lends, or nothing if this poll is to `skip`, and
-    /// return whether anything was pending
-    pub(crate) fn read<C: Core>(&mut self, mut read: Read<'_, C>, skip: bool) -> bool {
+    /// Wait until `ready_at`, when the session says that the line is ready for its next frame
+    pub(crate) fn wait_for_line(&mut self, ready_at: MonotonicTime) {
+        assert!(ready_at > self.now, "a pause that's over");
+        assert_eq!(Some(ready_at), self.line_ready_at(), "the wrong pause");
+        self.wait_until(ready_at);
+    }
+
+    /// On a serial line, when the next frame may start
+    fn line_ready_at(&self) -> Option<MonotonicTime> {
+        let line = self.line.as_ref()?;
+        Some(later(line.quiet_from, line.gap))
+    }
+
+    /// Write `length` bytes, which takes a while, and return when the last is sent. A serial line sends
+    /// them once they're written
+    pub(crate) fn write(&mut self, length: usize) -> MonotonicTime {
+        assert!(
+            self.line_ready_at()
+                .is_none_or(|ready_at| ready_at <= self.now),
+            "a frame too soon after the last"
+        );
+        self.now = self.after(self.write_delay);
+        self.polls = 0;
+        let Some(line) = &mut self.line else {
+            return self.now;
+        };
+        line.quiet_from = later(self.now, line.char_time * length as u32);
+        line.quiet_from
+    }
+
+    /// Read what is pending into the space `read` lends, or nothing if this poll is to `skip`. Returns
+    /// what was read, or `None` if nothing is pending
+    pub(crate) fn read<C: Core>(&mut self, mut read: Read<'_, C>, skip: bool) -> Option<Vec<u8>> {
         if self.pending.is_empty() {
-            return false;
+            return None;
         }
         if skip {
             read.received(0, self.now);
-            return true;
+            return Some(Vec::new());
         }
         let chunk = match self.chunks.len() {
             0 => usize::MAX,
             len => usize::from(self.chunks[self.reads % len]) + 1,
         };
         self.reads += 1;
+        self.polls = 0;
         let space = read.space();
         assert!(!space.is_empty(), "a read without space");
         let count = chunk.min(space.len()).min(self.pending.len());
-        for (to, from) in space.iter_mut().zip(self.pending.drain(..count)) {
-            *to = from;
-        }
+        let bytes: Vec<u8> = self.pending.drain(..count).collect();
+        space[..count].copy_from_slice(&bytes);
         read.received(count, self.now);
-        true
+        if let Some(line) = &mut self.line {
+            line.quiet_from = line.quiet_from.max(self.now);
+        }
+        self.now = self.after(match self.pending.is_empty() {
+            true => self.poll_delay,
+            false => self.read_delay,
+        });
+        Some(bytes)
     }
+}
+
+/// What arrived on a serial line since some event, and what of it a reader can't misread
+pub(crate) struct Arrived {
+    bytes: Vec<u8>,
+    /// how much arrived before a silence that may have cut a frame
+    whole: Option<usize>,
+    last: MonotonicTime,
+}
+
+impl Arrived {
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            whole: None,
+            last: MonotonicTime::default(),
+        }
+    }
+
+    /// `bytes` were read at `now`
+    pub(crate) fn extend(&mut self, bytes: &[u8], now: MonotonicTime) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.whole.is_none() && now >= later(self.last, SILENCE) {
+            let read: usize = self.answers().iter().map(|(_, pdu)| pdu.len() + 3).sum();
+            self.whole = (read < self.bytes.len()).then_some(read);
+        }
+        self.bytes.extend(bytes);
+        self.last = now;
+    }
+
+    /// The units and the PDUs of the answers in front, up to anything else
+    pub(crate) fn answers(&self) -> Vec<(u8, &[u8])> {
+        let mut bytes = &self.bytes[..self.whole.unwrap_or(self.bytes.len())];
+        let mut answers = Vec::new();
+        while let Some((frame, rest)) = answer_length(bytes).and_then(|x| bytes.split_at_checked(x))
+        {
+            if crc(frame) != [0, 0] {
+                break;
+            }
+            answers.push((frame[0], &frame[1..frame.len() - 2]));
+            bytes = rest;
+        }
+        answers
+    }
+
+    /// The units and the PDUs of all that may be a frame, wherever it starts
+    pub(crate) fn frames(&self) -> Vec<(u8, &[u8])> {
+        frames(&self.bytes)
+    }
+}
+
+/// How long the RTU frame of the answer that starts `bytes` is, by its function and byte count, if
+/// that's known
+fn answer_length(bytes: &[u8]) -> Option<usize> {
+    let length = match (bytes.get(1)?, bytes.get(2)?) {
+        (1..=4, count) => 5 + usize::from(*count),
+        (5 | 6 | 15 | 16, _) => 8,
+        (0x81..=0x86 | 0x8F | 0x90, _) => 5,
+        _ => return None,
+    };
+    (length <= 256).then_some(length)
+}
+
+/// The units and the PDUs of all in `bytes` that may be an RTU frame, wherever it starts
+pub(crate) fn frames(bytes: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut frames = Vec::new();
+    for start in 0..bytes.len() {
+        let rest = &bytes[start..bytes.len().min(start + 256)];
+        let mut check = 0xFFFF;
+        for (index, byte) in rest.iter().enumerate() {
+            check = crc_with(check, *byte);
+            // the CRC of a frame and its own CRC is zero
+            if check == 0 && index >= 3 {
+                frames.push((rest[0], &rest[1..index - 1]));
+            }
+        }
+    }
+    frames
 }
 
 /// The start and the quantity at the front of a request or of the answer to a write

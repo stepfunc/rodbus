@@ -11,17 +11,22 @@
 //! end at the first header that isn't Modbus.
 //!
 //! On a serial line only the silence says where a frame starts again after bytes that aren't one. So
-//! the harness expects an exact reply to a whole request sent on a line it knows is clear, and after
-//! anything else only that what the session sends is one valid frame from a unit it serves. The last
-//! thing in every case is a silence and a read, which must be answered.
+//! the harness expects an exact reply to a whole request sent on a line it knows is clear, behind noise
+//! or after another unit's answer too. After anything else it expects that what the session sends is one
+//! valid frame from a unit it serves, and that it does nothing unless a whole valid frame arrived. The
+//! pause before each reply is exact. The last thing in every case is a silence and a read, which must be
+//! answered.
 //!
-//! In every case the session never gets stuck, and everything it logs is formatted.
+//! The application's calls are checked too: how often a value is written, and what the authorizer is
+//! asked. Time passes while the session reads and writes, and before it's polled. In every case the
+//! session never gets stuck, and everything it logs is formatted.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use arbitrary::Arbitrary;
-use rodbus_core::app::{ExceptionCode, Indexed, UnitId};
+use rodbus_core::app::{AddressRange, ExceptionCode, Indexed, UnitId};
 use rodbus_core::driver::Wait;
 use rodbus_core::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
@@ -30,8 +35,8 @@ use rodbus_core::server::{
 
 use crate::log::{self, Level};
 use crate::wire::{
-    coils, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count, Pace, Pipe,
-    Stream,
+    coils, crc, frames, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count,
+    Pace, Pipe, Stream,
 };
 
 /// What the harness does in one run
@@ -71,6 +76,14 @@ enum Step {
         request: Request,
         index: u8,
         mask: u8,
+    },
+    /// on a clear serial line, a read of unit 7's registers and its answer, which holds a request
+    Exchange { unit: u8, request: Request },
+    /// on a clear serial line, a request right behind bytes that can't start a frame
+    Noise {
+        length: u8,
+        unit: u8,
+        request: Request,
     },
     /// any bytes
     Raw(Vec<u8>),
@@ -155,6 +168,10 @@ struct Memory {
     exception: u8,
     coils: BTreeMap<u16, bool>,
     registers: BTreeMap<u16, u16>,
+    /// how many values were written
+    written: usize,
+    /// what the authorizer was asked about: a function, a start and a count
+    asked: RefCell<Vec<(u8, u16, u16)>>,
 }
 
 impl Memory {
@@ -164,6 +181,8 @@ impl Memory {
             exception,
             coils: BTreeMap::new(),
             registers: BTreeMap::new(),
+            written: 0,
+            asked: RefCell::default(),
         }
     }
 
@@ -210,12 +229,14 @@ impl RequestHandler for Memory {
     fn write_single_coil(&mut self, coil: Indexed<bool>) -> Result<(), ExceptionCode> {
         self.check(coil.index)?;
         self.coils.insert(coil.index, coil.value);
+        self.written += 1;
         Ok(())
     }
 
     fn write_single_register(&mut self, register: Indexed<u16>) -> Result<(), ExceptionCode> {
         self.check(register.index)?;
         self.registers.insert(register.index, register.value);
+        self.written += 1;
         Ok(())
     }
 
@@ -266,17 +287,20 @@ impl Unit for One<'_> {
     type Handler = Memory;
 
     fn authorize(&self, request: RequestKind) -> Authorization {
-        let function = match request {
-            RequestKind::ReadCoils(_) => 1,
-            RequestKind::ReadDiscreteInputs(_) => 2,
-            RequestKind::ReadHoldingRegisters(_) => 3,
-            RequestKind::ReadInputRegisters(_) => 4,
-            RequestKind::WriteSingleCoil(_) => 5,
-            RequestKind::WriteSingleRegister(_) => 6,
-            RequestKind::WriteMultipleCoils(_) => 15,
-            RequestKind::WriteMultipleRegisters(_) => 16,
+        let range = |x: AddressRange| (x.start(), x.count());
+        let (function, (start, count)) = match request {
+            RequestKind::ReadCoils(x) => (1, range(x)),
+            RequestKind::ReadDiscreteInputs(x) => (2, range(x)),
+            RequestKind::ReadHoldingRegisters(x) => (3, range(x)),
+            RequestKind::ReadInputRegisters(x) => (4, range(x)),
+            RequestKind::WriteSingleCoil(address) => (5, (address, 1)),
+            RequestKind::WriteSingleRegister(address) => (6, (address, 1)),
+            RequestKind::WriteMultipleCoils(x) => (15, range(x)),
+            RequestKind::WriteMultipleRegisters(x) => (16, range(x)),
             _ => panic!("a request of an unknown kind: {request:?}"),
         };
+        let asked = &self.memory.asked;
+        asked.borrow_mut().push((function, start, count));
         if function == self.denied {
             Authorization::Deny
         } else {
@@ -294,8 +318,14 @@ const ILLEGAL_DATA_ADDRESS: u8 = 2;
 const ILLEGAL_DATA_VALUE: u8 = 3;
 
 /// What follows the function code of the reply to `pdu`, or its exception code, once the request was
-/// applied to `memory` (MODBUS Application Protocol Specification V1.1b3 6 and 7)
-fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<Vec<u8>, u8> {
+/// applied to `memory` (MODBUS Application Protocol Specification V1.1b3 6 and 7). The authorizer
+/// denies the function `denied`, or isn't asked if it's `None`
+fn answer(
+    function: u8,
+    body: &[u8],
+    memory: &mut Memory,
+    denied: Option<u8>,
+) -> Result<Vec<u8>, u8> {
     let (max, value_bits) = match function {
         1 | 2 => (2000, 1),
         3 | 4 => (125, 16),
@@ -323,7 +353,10 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
     if end > 0x10000 {
         return Err(ILLEGAL_DATA_ADDRESS);
     }
-    if function == denied {
+    if denied.is_some() {
+        memory.asked.get_mut().push((function, start, count));
+    }
+    if Some(function) == denied {
         return Err(ILLEGAL_FUNCTION);
     }
     let addresses = || (usize::from(start)..end).map(|x| x as u16);
@@ -360,6 +393,7 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
                 _ => unpack(&data[1..], usize::from(count)),
             };
             let written: Vec<_> = working().zip(values).collect();
+            memory.written += written.len();
             memory.coils.extend(written);
             reply.extend(head);
         }
@@ -372,6 +406,7 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
                     .collect(),
             };
             let written: Vec<_> = working().zip(values).collect();
+            memory.written += written.len();
             memory.registers.extend(written);
             reply.extend(head);
         }
@@ -386,10 +421,19 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
 fn reply(unit: u8, pdu: &[u8], units: &mut BTreeMap<u8, Memory>, denied: u8) -> Option<Vec<u8>> {
     let memory = units.get_mut(&unit)?;
     let (function, body) = pdu.split_first()?;
-    Some(match answer(*function, body, memory, denied) {
+    Some(match answer(*function, body, memory, Some(denied)) {
         Ok(body) => [&[*function], body.as_slice()].concat(),
         Err(exception) => vec![function | 0x80, exception],
     })
+}
+
+/// Whether a session finds the end of the request `pdu` by its function and byte count
+fn is_whole(pdu: &[u8]) -> bool {
+    match pdu {
+        [1..=6, _, _, _, _] => true,
+        [15 | 16, _, _, _, _, count, data @ ..] => usize::from(*count) == data.len(),
+        _ => false,
+    }
 }
 
 /// A session, and what the harness expects of it
@@ -407,6 +451,8 @@ struct Harness {
     stream: Stream,
     /// whether the harness knows that the session holds nothing of an earlier frame, on a serial line
     clear: bool,
+    /// what was sent on a serial line since it was clear
+    arrived: Vec<u8>,
 }
 
 /// Longer than the silence that ends a partial frame at any rate a case uses, and than any reply takes
@@ -414,11 +460,10 @@ const LONG_SILENCE: Duration = Duration::from_secs(5);
 
 impl Harness {
     fn new(case: &Case) -> Self {
-        let mut server = match (case.serial, case.fast_line) {
-            (false, _) => Server::tcp(),
-            (true, false) => Server::rtu(1200),
-            (true, true) => Server::rtu(115_200),
-        };
+        let baud_rate = case
+            .serial
+            .then_some(if case.fast_line { 115_200 } else { 1200 });
+        let mut server = baud_rate.map_or_else(Server::tcp, Server::rtu);
         server.set_decode_level(log::install(&case.log));
         let units: BTreeMap<_, _> = [1, 2, 255]
             .map(|id| (id, Memory::new(case.broken.0, case.exception)))
@@ -426,7 +471,7 @@ impl Harness {
         Self {
             serial: case.serial,
             server,
-            pipe: Pipe::new(&case.pace),
+            pipe: Pipe::new(&case.pace, baud_rate),
             sent: Vec::new(),
             closed: false,
             expected: units.clone(),
@@ -436,6 +481,7 @@ impl Harness {
             },
             stream: Stream::default(),
             clear: true,
+            arrived: Vec::new(),
         }
     }
 
@@ -449,14 +495,15 @@ impl Harness {
                 Action::Transmit { .. } | Action::Input { .. } if skip => {}
                 Action::Transmit { tx, .. } => {
                     self.sent.push(tx.chunk().to_vec());
-                    tx.written(now);
+                    self.pipe.write(tx.chunk().len());
+                    tx.written(self.pipe.now);
                 }
                 Action::Input { input, .. } => input.handle(&mut self.served).unwrap(),
                 Action::Wait {
                     wait: Wait::Read { read, deadline, .. },
                     ..
                 } => {
-                    if self.pipe.read(read, skip) {
+                    if self.pipe.read(read, skip).is_some() {
                         continue;
                     }
                     match deadline {
@@ -470,8 +517,7 @@ impl Harness {
                     ..
                 } => {
                     assert!(self.serial, "a pause over TCP");
-                    assert!(deadline > now, "a pause that's over");
-                    self.pipe.wait_until(deadline);
+                    self.pipe.wait_for_line(deadline);
                 }
                 Action::Close { .. } => self.closed = true,
             }
@@ -508,12 +554,22 @@ impl Harness {
                 frame[index] ^= mask;
                 self.bytes(&frame);
             }
+            Step::Exchange { unit: id, request } => self.exchange(unit(*id), &request.pdu()),
+            Step::Noise {
+                length,
+                unit: id,
+                request,
+            } => {
+                self.noise(length % 8 + 1, unit(*id), &request.pdu());
+            }
             Step::Raw(bytes) => self.bytes(bytes),
             Step::Silence(ms) => {
                 let silence = Duration::from_millis((*ms).into());
                 self.run_until(silence);
                 self.check_sent(None);
-                self.clear |= silence >= LONG_SILENCE;
+                if silence >= LONG_SILENCE {
+                    self.cleared();
+                }
             }
         }
     }
@@ -523,27 +579,63 @@ impl Harness {
         if !self.serial {
             return self.bytes(&mbap(tx_id, unit, pdu));
         }
-        // the session finds the end of a request by its function and byte count
-        let whole = match pdu {
-            [1..=6, _, _, _, _] => true,
-            [15 | 16, _, _, _, _, count, data @ ..] => usize::from(*count) == data.len(),
-            _ => false,
-        };
-        let served = self.expected.contains_key(&unit);
-        if !(self.clear && whole && (served || unit == 0)) {
+        if !(self.clear && is_whole(pdu)) {
             return self.bytes(&rtu(unit, pdu));
         }
+        self.request(&[], unit, pdu);
+    }
+
+    /// Send a request on a clear serial line, right behind `noise`, which can't start a frame
+    fn request(&mut self, noise: &[u8], unit: u8, pdu: &[u8]) {
         let mut reply = reply(unit, pdu, &mut self.expected, self.served.denied);
-        if unit == 0 {
-            // every unit applies a broadcast write, authorized or not, and none answers
+        // every unit applies a broadcast write, authorized or not, and none answers
+        if unit == 0 && matches!(pdu[0], 5 | 6 | 15 | 16) {
             for memory in self.expected.values_mut() {
-                let _ = answer(pdu[0], &pdu[1..], memory, 0);
+                let _ = answer(pdu[0], &pdu[1..], memory, None);
             }
             reply = None;
         }
-        self.pipe.push(&rtu(unit, pdu));
+        self.pipe.push(&[noise, &rtu(unit, pdu)].concat());
         self.run_until(Duration::ZERO);
         self.check_sent(Some(reply.into_iter().map(|pdu| rtu(unit, &pdu)).collect()));
+    }
+
+    /// Have unit 7 answer a read of its registers with a request to `unit`, which nobody may run
+    fn exchange(&mut self, unit: u8, pdu: &[u8]) {
+        let mut registers = rtu(unit, pdu);
+        registers.resize(registers.len().next_multiple_of(2), 0);
+        if !(self.serial && self.clear) || registers.len() > 250 {
+            return;
+        }
+        let mut answer = vec![3, registers.len() as u8];
+        answer.extend(&registers);
+        let answer = rtu(7, &answer);
+        // its first bytes may happen to be a request to unit 7, which would be read as one
+        if crc(&answer[..8]) == [0, 0] {
+            return;
+        }
+        let count = (registers.len() / 2) as u16;
+        self.request(&[], 7, &[&[3], words(0, count).as_slice()].concat());
+        self.pipe.push(&answer);
+        self.run_until(Duration::ZERO);
+        self.check_sent(Some(Vec::new()));
+    }
+
+    /// Send a request right behind bytes that can't start a frame
+    fn noise(&mut self, length: u8, unit: u8, pdu: &[u8]) {
+        // no function has this code, and with it the last byte starts at most a read
+        let noise = vec![0xAA; length.into()];
+        // the noise may happen to make another frame
+        let alone = frames(&[noise.as_slice(), &rtu(unit, pdu)].concat()).len() == 1;
+        if self.serial && self.clear && is_whole(pdu) && alone {
+            self.request(&noise, unit, pdu);
+        }
+    }
+
+    /// The serial line was silent for so long that the session holds nothing of an earlier frame
+    fn cleared(&mut self) {
+        self.clear = true;
+        self.arrived.clear();
     }
 
     /// Send bytes that may be anything
@@ -552,6 +644,7 @@ impl Harness {
         self.run_until(Duration::ZERO);
         if self.serial {
             self.clear = false;
+            self.arrived.extend(bytes);
             return self.check_sent(None);
         }
         self.stream.extend(bytes);
@@ -576,6 +669,7 @@ impl Harness {
     /// Check what the session sent since the last check, exactly if it's known what it should be
     fn check_sent(&mut self, expected: Option<Vec<Vec<u8>>>) {
         let sent = std::mem::take(&mut self.sent);
+        let replied = !sent.is_empty();
         match expected {
             Some(expected) => assert_eq!(sent, expected, "the wrong replies"),
             None if !self.serial => assert!(sent.is_empty(), "a reply to nothing: {sent:02X?}"),
@@ -590,8 +684,12 @@ impl Harness {
                 }
             }
         }
-        if self.serial && !self.clear {
-            // what ran is unknown, so go on from what it did
+        if (replied || self.served.units != self.expected) && self.serial && !self.clear {
+            // only a whole valid frame to a unit served, or to all, may have run
+            let frames = frames(&self.arrived);
+            let ran = |(unit, _): &(u8, _)| *unit == 0 || self.expected.contains_key(unit);
+            assert!(frames.iter().any(ran), "no request ran");
+            // which one did is unknown, so go on from what it did
             self.expected.clone_from(&self.served.units);
         }
         assert_eq!(self.served.units, self.expected, "the wrong writes");
@@ -610,7 +708,7 @@ pub fn run(case: &Case) {
     }
     harness.run_until(LONG_SILENCE);
     harness.check_sent(None);
-    harness.clear = true;
+    harness.cleared();
     harness.stream = Stream::default();
     if harness.serial {
         harness.pdu(0, 2, &[4, 0, 9, 0, 2]);
@@ -625,28 +723,31 @@ mod tests {
     fn the_model_answers_as_the_standard_says() {
         let memory = &mut Memory::new(100, 4);
         assert_eq!(
-            answer(1, &[0, 0, 0, 10], memory, 0),
+            answer(1, &[0, 0, 0, 10], memory, None),
             Ok(vec![2, 0b0100_1001, 0b10])
         );
         assert_eq!(
-            answer(3, &[0, 1, 0, 2], memory, 0),
+            answer(3, &[0, 1, 0, 2], memory, None),
             Ok(vec![4, 0, 31, 0, 62])
         );
         assert_eq!(
-            answer(3, &[0, 1, 0, 126], memory, 0),
+            answer(3, &[0, 1, 0, 126], memory, None),
             Err(ILLEGAL_DATA_VALUE)
         );
         assert_eq!(
-            answer(3, &[0xFF, 0xFF, 0, 2], memory, 0),
+            answer(3, &[0xFF, 0xFF, 0, 2], memory, None),
             Err(ILLEGAL_DATA_ADDRESS)
         );
-        assert_eq!(answer(3, &[0, 100, 0, 1], memory, 0), Err(4));
-        assert_eq!(answer(3, &[0, 1, 0, 2], memory, 3), Err(ILLEGAL_FUNCTION));
+        assert_eq!(answer(3, &[0, 100, 0, 1], memory, None), Err(4));
         assert_eq!(
-            answer(15, &[0, 1, 0, 2, 1, 0b01], memory, 0),
+            answer(3, &[0, 1, 0, 2], memory, Some(3)),
+            Err(ILLEGAL_FUNCTION)
+        );
+        assert_eq!(
+            answer(15, &[0, 1, 0, 2, 1, 0b01], memory, None),
             Ok(vec![0, 1, 0, 2])
         );
-        assert_eq!(answer(1, &[0, 1, 0, 2], memory, 0), Ok(vec![1, 0b01]));
-        assert_eq!(answer(7, &[], memory, 0), Err(ILLEGAL_FUNCTION));
+        assert_eq!(answer(1, &[0, 1, 0, 2], memory, None), Ok(vec![1, 0b01]));
+        assert_eq!(answer(7, &[], memory, None), Err(ILLEGAL_FUNCTION));
     }
 }

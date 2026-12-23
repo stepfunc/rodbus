@@ -20,12 +20,18 @@ pub struct Case {
     extensions: Vec<Extension>,
     /// bytes to change, each at an index
     damage: Vec<(u16, u8)>,
+    /// where to cut the certificate short
+    cut: Option<u16>,
+    /// any bytes to parse as well
+    raw: Vec<u8>,
 }
 
 #[derive(Arbitrary, Debug)]
 struct Extension {
     /// the object identifier of a role, or any other
     other_id: Option<Vec<u8>>,
+    /// a change to one byte of it
+    id_change: Option<(u8, u8)>,
     critical: Option<bool>,
     value: Value,
 }
@@ -69,7 +75,16 @@ fn der(tag: u8, content: &[u8]) -> Vec<u8> {
 
 impl Extension {
     fn is_role(&self) -> bool {
-        self.other_id.as_ref().is_none_or(|id| *id == ROLE_ID)
+        self.id() == ROLE_ID
+    }
+
+    fn id(&self) -> Vec<u8> {
+        let mut id = self.other_id.clone().unwrap_or(ROLE_ID.to_vec());
+        if let (Some((index, mask)), false) = (self.id_change, id.is_empty()) {
+            let index = usize::from(index) % id.len();
+            id[index] ^= mask;
+        }
+        id
     }
 
     /// The role it holds, or `None` if its value isn't one
@@ -82,8 +97,7 @@ impl Extension {
     }
 
     fn der(&self) -> Vec<u8> {
-        let id = self.other_id.as_deref().unwrap_or(&ROLE_ID);
-        let mut fields = der(OBJECT_ID, id);
+        let mut fields = der(OBJECT_ID, &self.id());
         if let Some(critical) = self.critical {
             fields.extend(der(BOOLEAN, &[if critical { 0xFF } else { 0 }]));
         }
@@ -116,21 +130,31 @@ impl Case {
     }
 }
 
+/// Whether `raw` may be a whole string, which the harness doesn't read
+fn may_be_text(raw: &[u8]) -> bool {
+    match raw {
+        [UTF8_STRING, length @ 0..0x80, text @ ..] => usize::from(*length) == text.len(),
+        [UTF8_STRING, ..] => true,
+        _ => false,
+    }
+}
+
 /// Run `case`, and panic if the parser does or finds the wrong role
 pub fn run(case: &Case) {
+    let _ = fuzz_modbus_role(&case.raw);
     let mut certificate = case.certificate();
     let whole = certificate.clone();
     for (index, value) in &case.damage {
         let index = usize::from(*index) % certificate.len();
         certificate[index] = *value;
     }
+    if let Some(cut) = case.cut {
+        certificate.truncate(cut.into());
+    }
     let found = fuzz_modbus_role(&certificate);
-    // a raw value may happen to be a string
-    let known = !case
-        .extensions
-        .iter()
-        .any(|x| x.is_role() && matches!(x.value, Value::Raw(_)));
-    if known && certificate == whole {
+    let unknown =
+        |x: &Extension| x.is_role() && matches!(&x.value, Value::Raw(raw) if may_be_text(raw));
+    if !case.extensions.iter().any(unknown) && certificate == whole {
         assert_eq!(found.as_deref(), case.role(), "the wrong role");
     }
 }

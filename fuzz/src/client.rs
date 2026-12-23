@@ -8,16 +8,18 @@
 //!
 //! The harness makes each request's frame itself, and the session must write exactly that.
 //!
-//! Over TCP the harness reads the answers' stream of bytes itself, and keeps each request's deadline, so
-//! it knows how every request ends and when, and when the session does.
+//! The harness predicts what each poll does. Over TCP it reads the answers' stream of bytes itself, and
+//! keeps each request's deadline, so it knows how every request ends, at which poll, and when the session
+//! does.
 //!
-//! On a serial line an answer doesn't say which request it's for, and only the silence says where a
-//! frame starts again. So there the harness checks that the right answer, if it's all that arrived since
-//! the request was written, completes the request, and that no request succeeds or gets an exception
-//! unless the bytes that arrived since hold a whole valid frame that says so.
+//! On a serial line only the silence says where a frame starts again after bytes that aren't one. So the
+//! harness knows the frames that arrived since the request was written up to the first bytes that aren't
+//! one, and the first of them from the request's unit must end it. After that, the request succeeds or
+//! gets an exception only if a whole valid frame that says so arrived. It times out exactly at its
+//! deadline, which counts from the end of its transmission, and the pause before each request is exact.
 //!
-//! In every case each request ends exactly once, the session never gets stuck, and everything it logs
-//! is formatted.
+//! Time passes while the session reads and writes, and before it's polled. In every case each request
+//! ends exactly once, the session never gets stuck, and everything it logs is formatted.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -39,7 +41,8 @@ use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
 use crate::log::{self, Level};
 use crate::wire::{
-    coils, mbap, pack, padded, rtu, unpack, values, words, Address, Count, Pace, Pipe, Stream,
+    coils, later, mbap, pack, padded, rtu, unpack, values, words, Address, Arrived, Count, Pace,
+    Pipe, Stream,
 };
 
 /// What the harness does in one run
@@ -52,6 +55,8 @@ pub struct Case {
     log: Level,
     pace: Pace,
     steps: Vec<Step>,
+    /// a request the session takes and has no time to write
+    last: Option<Call>,
     end: End,
 }
 
@@ -106,6 +111,11 @@ enum Answer {
     Cut {
         seed: u8,
         length: u8,
+    },
+    /// the right answer right behind another unit's
+    Behind {
+        seed: u8,
+        unit: u8,
     },
     /// the right answer or an exception, up to 3 bytes shorter or longer, in a valid frame
     Resized {
@@ -297,14 +307,6 @@ impl Kind {
         pdu
     }
 
-    /// Whether `frame` is one valid RTU frame from `unit` that answers the request
-    fn is_answer(&self, unit: u8, frame: &[u8]) -> bool {
-        let Some(pdu) = frame.get(1..frame.len().saturating_sub(2)) else {
-            return false;
-        };
-        self.outcome(pdu) != BAD && rtu(unit, pdu) == frame
-    }
-
     /// How the request ends if it's answered with `pdu`
     fn outcome(&self, pdu: &[u8]) -> Outcome {
         let (first, second) = self.head();
@@ -402,18 +404,66 @@ impl Call {
 struct Sent {
     call: Call,
     tx_id: u16,
-    /// over TCP, when it times out
     deadline: MonotonicTime,
-    /// everything that arrived since it was written
-    arrived: Vec<u8>,
-    /// in how many pieces, with time between them or not
-    pieces: usize,
+    /// what arrived on a serial line since it was written
+    arrived: Arrived,
+}
+
+const TIMEOUT: Outcome = Outcome::Failed(RequestErrorKind::ResponseTimeout);
+
+impl Sent {
+    /// On a serial line, the first answer from its unit, if nothing before it can be misread. Unit 0 is
+    /// every unit, and none answers
+    fn answer(&self) -> Option<Outcome> {
+        let answers = self.arrived.answers();
+        let mut mine = answers
+            .iter()
+            .filter(|(unit, _)| *unit == self.call.unit && *unit != 0);
+        mine.next().map(|(_, pdu)| self.call.kind.outcome(pdu))
+    }
+
+    /// Check what a poll of a session on a serial line did at `now`, and return whether it ended the
+    /// request
+    fn check_poll(&self, outcomes: &[Outcome], now: MonotonicTime) -> bool {
+        if let Some(answer) = self.answer() {
+            assert_eq!(outcomes, [answer], "an answer didn't count");
+            return true;
+        }
+        let due = self.deadline <= now;
+        // a write to every unit succeeds once its time has passed
+        let expired = match (self.call.unit, self.call.kind.function()) {
+            (0, 5..) => self.call.kind.outcome(&self.call.kind.answer(0)),
+            _ => TIMEOUT,
+        };
+        match outcomes {
+            [] => assert!(!due, "a request past its deadline is in progress"),
+            [outcome] if *outcome == expired => assert!(due, "a request timed out early"),
+            [outcome] => {
+                let frames = self.arrived.frames();
+                let mut mine = frames
+                    .iter()
+                    .filter(|(unit, _)| *unit == self.call.unit && *unit != 0);
+                let said = mine.any(|(_, pdu)| self.call.kind.outcome(pdu) == *outcome);
+                assert!(said, "no frame says {outcome:?}");
+            }
+            _ => panic!("a request ended more than once: {outcomes:?}"),
+        }
+        !outcomes.is_empty()
+    }
+}
+
+/// What a poll must do over TCP
+#[derive(Default)]
+struct Expected {
+    outcomes: Vec<Outcome>,
+    /// if it closes the session, what the request in progress then fails with
+    close: Option<RequestErrorKind>,
 }
 
 /// A session, and what the harness expects of it
 struct Harness {
     serial: bool,
-    max_timeouts: u8,
+    max_timeouts: u32,
     client: Client<Sinks>,
     pipe: Pipe,
     outcomes: Outcomes,
@@ -425,24 +475,26 @@ struct Harness {
     next_tx_id: u16,
     /// what arrived over TCP and isn't yet a whole frame
     stream: Stream,
-    timeouts: u8,
-    /// how the session said it can't go on
-    closed: Option<EndReason>,
+    timeouts: u32,
+    /// how the session said it can't go on, and what a request in progress fails with
+    closed: Option<(EndReason, RequestErrorKind)>,
 }
 
 impl Harness {
     fn new(case: &Case) -> Self {
-        let mut client = match (case.serial, case.fast_line) {
-            (false, _) => Client::tcp(NonZeroUsize::new(case.max_timeouts.into())),
-            (true, false) => Client::rtu(1200, MonotonicTime::default()),
-            (true, true) => Client::rtu(115_200, MonotonicTime::default()),
+        let baud_rate = case
+            .serial
+            .then_some(if case.fast_line { 115_200 } else { 1200 });
+        let mut client = match baud_rate {
+            None => Client::tcp(NonZeroUsize::new(case.max_timeouts.into())),
+            Some(rate) => Client::rtu(rate, MonotonicTime::default()),
         };
         client.set_decode_level(log::install(&case.log));
         Self {
             serial: case.serial,
-            max_timeouts: case.max_timeouts,
+            max_timeouts: case.max_timeouts.into(),
             client,
-            pipe: Pipe::new(&case.pace),
+            pipe: Pipe::new(&case.pace, baud_rate),
             outcomes: Outcomes::default(),
             staged: None,
             sent: None,
@@ -454,43 +506,57 @@ impl Harness {
         }
     }
 
-    /// Do what the session asks for while `wait` passes, then check a request that ended on a serial
-    /// line. Only one can have, since the harness gives the session no other meanwhile
+    /// Do what the session asks for while `wait` passes
     fn run_for(&mut self, wait: Duration) {
-        self.drive(wait);
-        self.check_serial();
-    }
-
-    fn drive(&mut self, wait: Duration) {
         let end = self.pipe.after(wait);
         while self.closed.is_none() {
             let skip = self.pipe.count_poll();
             let now = self.pipe.now;
-            match self.client.poll(now) {
+            let expected = self.expect_poll(now);
+            let action = self.client.poll(now);
+            let outcomes = mem::take(&mut *self.outcomes.borrow_mut());
+            match &self.sent {
+                Some(sent) if self.serial => {
+                    if sent.check_poll(&outcomes, now) {
+                        self.sent = None;
+                    }
+                }
+                _ => assert_eq!(outcomes, expected.outcomes, "requests ended wrongly"),
+            }
+            assert_eq!(
+                matches!(action, Action::Close { .. }),
+                expected.close.is_some(),
+                "the session is open or closed when it shouldn't be"
+            );
+            match action {
                 Action::Transmit { .. } if skip => {}
                 Action::Transmit { tx, .. } => {
                     let (call, frame) = self.staged.take().expect("a frame without a request");
                     assert_eq!(tx.chunk(), frame, "the wrong request");
-                    tx.written(now);
-                    let deadline = self.pipe.after(call.timeout());
+                    let sent_at = self.pipe.write(frame.len());
+                    tx.written(self.pipe.now);
                     let (_, tx_id) = self.last.clone().unwrap();
                     self.sent = Some(Sent {
+                        deadline: later(sent_at, call.timeout()),
                         call,
                         tx_id,
-                        deadline,
-                        arrived: Vec::new(),
-                        pieces: 0,
+                        arrived: Arrived::new(),
                     });
                 }
                 Action::Wait {
                     wait: Wait::Read { read, deadline, .. },
                     ..
                 } => {
-                    let has_room = read.has_room();
-                    let idle = self.staged.is_none()
-                        && (self.sent.is_none() || self.outcomes.borrow().len() == 1);
-                    assert_eq!(has_room, idle, "the wrong room for a request");
-                    if self.pipe.read(read, skip) {
+                    let idle = self.staged.is_none() && self.sent.is_none();
+                    assert_eq!(read.has_room(), idle, "the wrong room for a request");
+                    let due = self.sent.as_ref().map(|sent| sent.deadline);
+                    let in_time = due.is_none_or(|due| deadline.is_some_and(|x| x <= due));
+                    assert!(in_time, "a wait past a request's deadline");
+                    if let Some(bytes) = self.pipe.read(read, skip) {
+                        self.stream.extend(&bytes);
+                        if let Some(sent) = &mut self.sent {
+                            sent.arrived.extend(&bytes, now);
+                        }
                         continue;
                     }
                     match deadline {
@@ -504,28 +570,64 @@ impl Harness {
                     ..
                 } => {
                     assert!(self.serial, "a pause over TCP");
-                    assert!(deadline > now, "a pause that's over");
-                    self.pipe.wait_until(deadline);
+                    self.pipe.wait_for_line(deadline);
                 }
-                Action::Close { fault, .. } => self.closed = Some(EndReason::Fault(fault)),
+                Action::Close { fault, .. } => {
+                    self.closed = expected.close.map(|kind| (EndReason::Fault(fault), kind));
+                }
             }
         }
     }
 
-    /// Whether every request has ended
-    fn is_idle(&self) -> bool {
-        self.staged.is_none() && (self.sent.is_none() || !self.outcomes.borrow().is_empty())
+    /// What a poll at `now` must do over TCP: read every whole frame that arrived, then time out the
+    /// request in progress
+    fn expect_poll(&mut self, now: MonotonicTime) -> Expected {
+        let mut expected = Expected::default();
+        if self.serial {
+            return expected;
+        }
+        loop {
+            match self.stream.next() {
+                Ok(Some(adu)) => {
+                    let answers =
+                        |sent: &mut Sent| (sent.tx_id, sent.call.unit) == (adu.tx_id, adu.unit);
+                    if let Some(sent) = self.sent.take_if(answers) {
+                        self.timeouts = 0;
+                        expected.outcomes.push(sent.call.kind.outcome(&adu.pdu));
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    expected.close = Some(RequestErrorKind::BadFrame);
+                    return expected;
+                }
+            }
+        }
+        if let Some(sent) = self.sent.take_if(|sent| sent.deadline <= now) {
+            self.timeouts += 1;
+            if self.timeouts == self.max_timeouts {
+                expected.close = Some(RequestErrorKind::ResponseTimeout);
+                self.sent = Some(sent);
+            } else {
+                expected.outcomes.push(TIMEOUT);
+            }
+        }
+        expected
     }
 
-    fn send(&mut self, call: &Call) {
+    /// Give the session a request, and return whether it took it
+    fn stage(&mut self, call: &Call) -> bool {
         let Some(request) = call.request(&self.outcomes) else {
-            return;
+            return false;
         };
-        let idle = self.is_idle();
+        let idle = self.staged.is_none() && self.sent.is_none();
         if let Err(request) = self.client.send(request) {
             assert!(!idle, "a session with room refused a request");
             request.fail(EndReason::Disconnected);
-            return self.expect(Outcome::Failed(RequestErrorKind::NoConnection));
+            let outcomes = mem::take(&mut *self.outcomes.borrow_mut());
+            let refused = Outcome::Failed(RequestErrorKind::NoConnection);
+            assert_eq!(outcomes, [refused], "a refused request ended wrongly");
+            return false;
         }
         assert!(idle, "a session without room took a request");
         let tx_id = self.next_tx_id;
@@ -533,8 +635,14 @@ impl Harness {
         let frame = self.frame(tx_id, call.unit, &call.kind.request());
         self.last = Some((call.clone(), tx_id));
         self.staged = Some((call.clone(), frame));
-        self.run_for(Duration::ZERO);
-        assert!(self.staged.is_none(), "a request that wasn't written");
+        true
+    }
+
+    fn send(&mut self, call: &Call) {
+        if self.stage(call) {
+            self.run_for(Duration::ZERO);
+            assert!(self.staged.is_none(), "a request that wasn't written");
+        }
     }
 
     fn frame(&self, tx_id: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
@@ -558,6 +666,10 @@ impl Harness {
                 self.frame(tx_id.wrapping_sub(*offset), call.unit, &right(seed))
             }
             Answer::OtherUnit { seed, unit } => self.frame(tx_id, *unit, &right(seed)),
+            Answer::Behind { seed, unit } => {
+                let other = self.frame(tx_id, *unit, &right(seed));
+                [other, self.frame(tx_id, call.unit, &right(&!seed))].concat()
+            }
             Answer::Damaged { seed, index, mask } => {
                 let mut frame = self.frame(tx_id, call.unit, &right(seed));
                 let index = usize::from(*index) % frame.len();
@@ -588,123 +700,8 @@ impl Harness {
 
     /// Hand the session bytes that may be anything
     fn bytes(&mut self, bytes: &[u8]) {
-        if let Some(sent) = &mut self.sent {
-            sent.arrived.extend(bytes);
-            sent.pieces += 1;
-        }
         self.pipe.push(bytes);
         self.run_for(Duration::ZERO);
-        if self.serial {
-            return;
-        }
-        self.stream.extend(bytes);
-        let bad = loop {
-            match self.stream.next() {
-                Ok(Some(adu)) => {
-                    let answers =
-                        |sent: &mut Sent| (sent.tx_id, sent.call.unit) == (adu.tx_id, adu.unit);
-                    if let Some(sent) = self.sent.take_if(answers) {
-                        self.timeouts = 0;
-                        self.expect(sent.call.kind.outcome(&adu.pdu));
-                    }
-                }
-                Ok(None) => break false,
-                Err(_) => break true,
-            }
-        };
-        assert_eq!(
-            self.closed.is_some(),
-            bad,
-            "the session is open or closed when it shouldn't be"
-        );
-        self.expect_nothing();
-    }
-
-    /// Let `wait` pass, in which a request may time out
-    fn silence(&mut self, wait: Duration) {
-        let end = self.pipe.after(wait);
-        self.run_for(wait);
-        if self.serial {
-            return;
-        }
-        if let Some(sent) = self.sent.take_if(|sent| sent.deadline <= end) {
-            self.timeouts += 1;
-            if self.timeouts == self.max_timeouts {
-                assert!(
-                    self.closed.is_some(),
-                    "a session past its limit of timeouts is open"
-                );
-                self.sent = Some(sent);
-            } else {
-                self.expect(Outcome::Failed(RequestErrorKind::ResponseTimeout));
-            }
-        }
-        self.expect_nothing();
-    }
-
-    /// Check that `outcome` is the next, and forget it
-    fn expect(&mut self, outcome: Outcome) {
-        let mut outcomes = self.outcomes.borrow_mut();
-        // a request the session refused fails while another is in progress
-        let found = outcomes.pop();
-        assert_eq!(found, Some(outcome), "a request ended wrongly");
-    }
-
-    fn expect_nothing(&self) {
-        let outcomes = self.outcomes.borrow();
-        assert!(
-            outcomes.is_empty(),
-            "a request ended that shouldn't have: {outcomes:?}"
-        );
-    }
-
-    /// On a serial line, check how the request in progress ended, if it did
-    fn check_serial(&mut self) {
-        if !self.serial || self.outcomes.borrow().is_empty() {
-            return;
-        }
-        let outcomes = mem::take(&mut *self.outcomes.borrow_mut());
-        let sent = self.sent.take().expect("no request was in progress");
-        let [outcome] = outcomes.as_slice() else {
-            panic!("a request ended more than once: {outcomes:?}");
-        };
-        let Sent {
-            call,
-            arrived,
-            pieces,
-            ..
-        } = sent;
-        let broadcast = call.unit == 0 && call.kind.function() >= 5;
-        match outcome {
-            Outcome::Failed(RequestErrorKind::ResponseTimeout) => {
-                assert!(!broadcast, "a broadcast timed out");
-                let answered =
-                    pieces == 1 && call.unit != 0 && call.kind.is_answer(call.unit, &arrived);
-                assert!(!answered, "an answer didn't count: {arrived:02X?}");
-            }
-            Outcome::Written(..) if broadcast => {
-                assert_eq!(*outcome, call.kind.outcome(&call.kind.answer(0)));
-            }
-            _ => {
-                assert_ne!(call.unit, 0, "a broadcast was answered");
-                assert!(
-                    self.says(&call, &arrived, outcome),
-                    "no frame says {outcome:?}"
-                );
-            }
-        }
-    }
-
-    /// Whether `bytes` hold a whole valid frame that ends `call` with `outcome`
-    fn says(&self, call: &Call, bytes: &[u8], outcome: &Outcome) -> bool {
-        let frames = (0..bytes.len()).filter(|start| bytes[*start] == call.unit);
-        frames.into_iter().any(|start| {
-            let rest = &bytes[start..];
-            (4..=rest.len().min(256)).any(|length| {
-                let (frame, pdu) = (&rest[..length], &rest[1..length - 2]);
-                call.kind.outcome(pdu) == *outcome && rtu(call.unit, pdu) == frame
-            })
-        })
     }
 
     fn step(&mut self, step: &Step) {
@@ -721,33 +718,26 @@ impl Harness {
                 self.bytes(&frame);
             }
             Step::Raw(bytes) => self.bytes(bytes),
-            Step::Silence(ms) => self.silence(Duration::from_millis((*ms).into())),
+            Step::Silence(ms) => self.run_for(Duration::from_millis((*ms).into())),
         }
     }
 
-    /// End the session, which fails the request in progress
+    /// End the session, which fails the request in progress or not written yet
     fn end(self, end: &End) {
-        let reason = self.closed.unwrap_or(match end {
-            End::Disconnected => EndReason::Disconnected,
-            End::Disabled => EndReason::Disabled,
-            End::Shutdown => EndReason::Shutdown,
-            End::Failed => EndReason::Io(ErrorKind::BrokenPipe.into()),
+        let (reason, kind) = self.closed.unwrap_or(match end {
+            End::Disconnected => (EndReason::Disconnected, RequestErrorKind::NoConnection),
+            End::Disabled => (EndReason::Disabled, RequestErrorKind::NoConnection),
+            End::Shutdown => (EndReason::Shutdown, RequestErrorKind::Shutdown),
+            End::Failed => {
+                let reason = EndReason::Io(ErrorKind::BrokenPipe.into());
+                (reason, RequestErrorKind::Io)
+            }
         });
         self.client.end(reason);
-        let expected = self.sent.map(|_| {
-            Outcome::Failed(match reason {
-                EndReason::Fault(_) if self.timeouts > 0 && self.timeouts == self.max_timeouts => {
-                    RequestErrorKind::ResponseTimeout
-                }
-                EndReason::Fault(_) => RequestErrorKind::BadFrame,
-                EndReason::Shutdown => RequestErrorKind::Shutdown,
-                EndReason::Io(_) => RequestErrorKind::Io,
-                _ => RequestErrorKind::NoConnection,
-            })
-        });
-        let outcomes = self.outcomes.take();
+        let unfinished = self.sent.is_some() || self.staged.is_some();
+        let expected = unfinished.then_some(Outcome::Failed(kind));
         assert_eq!(
-            outcomes,
+            self.outcomes.take(),
             Vec::from_iter(expected),
             "the session's end failed the wrong requests"
         );
@@ -763,6 +753,9 @@ pub fn run(case: &Case) {
             assert!(!harness.serial, "a session on a serial line closed");
             break;
         }
+    }
+    if let (Some(call), None) = (&case.last, &harness.closed) {
+        harness.stage(call);
     }
     harness.end(&case.end);
 }
