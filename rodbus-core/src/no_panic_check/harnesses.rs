@@ -45,8 +45,8 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
+use core::hint::black_box;
 use core::num::NonZeroUsize;
-use core::time::Duration;
 
 use scursor::WriteCursor;
 
@@ -88,7 +88,7 @@ fn framed<T: Serialize>(
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
         Ok(info) => {
-            core::hint::black_box(info.pdu);
+            black_box(info.pdu);
             cursor.position()
         }
         Err(_) => 0,
@@ -113,13 +113,13 @@ fn written<T: Serialize>(
     len: usize,
 ) {
     for header in headers(unit_id, tx_id) {
-        core::hint::black_box(framed(header, function, body, len));
+        black_box(framed(header, function, body, len));
     }
 }
 
 /// a decode level the compiler can't know
 fn decode_level() -> DecodeLevel {
-    core::hint::black_box(DecodeLevel::nothing())
+    black_box(DecodeLevel::nothing())
 }
 
 /// a handler that reads the input (a register from each two bytes), fails past its end, and
@@ -197,7 +197,7 @@ struct InputSink;
 
 impl<T> Complete<Result<T, RequestError>> for InputSink {
     fn complete(self, result: Result<T, RequestError>) {
-        core::hint::black_box(&result);
+        black_box(&result);
     }
 }
 
@@ -208,12 +208,14 @@ impl<T, I: Iterator<Item = Indexed<T>>> Complete<Result<I, RequestError>> for Va
     fn complete(self, result: Result<I, RequestError>) {
         match result {
             Ok(values) => {
+                // `collect` asks for it
+                black_box(values.size_hint());
                 for value in values {
-                    core::hint::black_box(value);
+                    black_box(value);
                 }
             }
             Err(err) => {
-                core::hint::black_box(err);
+                black_box(err);
             }
         }
     }
@@ -327,7 +329,7 @@ fn reply(
 
 #[test]
 fn writers_with_unknown_input() {
-    let data = core::hint::black_box(input());
+    let data = black_box(input());
     let [len_0, len_1, unit, tx_0, tx_1, function, exception, start_0, start_1, count_0, count_1, values @ ..] =
         data.as_slice()
     else {
@@ -380,7 +382,7 @@ impl Unit for &mut InputUnit {
     type Handler = InputHandler;
 
     fn authorize(&self, request: RequestKind) -> Authorization {
-        core::hint::black_box(request);
+        black_box(request);
         self.authorization
     }
 
@@ -420,69 +422,45 @@ fn session_step(
 ) {
     match server.poll(polled) {
         Action::Transmit { tx } => {
-            core::hint::black_box(tx.chunk());
+            black_box(tx.chunk());
             tx.written(done);
         }
         Action::Input { input } => {
-            core::hint::black_box(input.handle(units).is_ok());
+            black_box(input.handle(units).is_ok());
         }
         Action::Wait {
             wait: Wait::Read { read, deadline },
         } => {
-            core::hint::black_box(deadline);
+            black_box(deadline);
             read_chunk(read, chunk, done);
         }
         Action::Wait {
             wait: Wait::Until { deadline },
         } => {
-            core::hint::black_box(deadline);
+            black_box(deadline);
         }
         Action::Close { fault } => {
-            core::hint::black_box(&fault);
+            black_box(&fault);
         }
-    }
-}
-
-/// a session that reads input-sized chunks of the input, at times from the input
-fn session(mut server: Server, mut units: InputUnit, mut data: &[u8]) {
-    use core::hint::black_box;
-
-    while let [polled, done, length, rest @ ..] = data {
-        let (chunk, next) = rest
-            .split_at_checked(usize::from(*length))
-            .unwrap_or((rest, &[]));
-        let time = |ms: u8| MonotonicTime::from_elapsed(Duration::from_millis(u64::from(ms)));
-        // the step is checked for any arguments, not only for the short reads and times made here
-        session_step(
-            black_box(&mut server),
-            black_box(&mut units),
-            black_box(chunk),
-            black_box(time(*polled)),
-            black_box(time(*done)),
-        );
-        data = next;
     }
 }
 
 #[test]
 fn server_session_with_unknown_input() {
-    let data = core::hint::black_box(input());
-    let [b0, b1, b2, b3, unit, allow, values @ ..] = data.as_slice() else {
-        return;
-    };
-    let baud_rate = u32::from_be_bytes([*b0, *b1, *b2, *b3]);
-    for server in servers(baud_rate, decode_level()) {
-        let units = InputUnit {
-            id: UnitId::new(*unit),
-            handler: InputHandler {
-                values: values.to_vec(),
-            },
-            authorization: match allow {
-                0 => Authorization::Deny,
-                _ => Authorization::Allow,
-            },
+    // each call is checked for any arguments of these types, since `black_box` hides these ones
+    for mut server in servers(black_box(9600), decode_level()) {
+        let mut units = InputUnit {
+            id: UnitId::new(1),
+            handler: InputHandler { values: Vec::new() },
+            authorization: Authorization::Allow,
         };
-        session(server, units, values);
+        session_step(
+            black_box(&mut server),
+            black_box(&mut units),
+            black_box(&[]),
+            black_box(MonotonicTime::default()),
+            black_box(MonotonicTime::default()),
+        );
     }
 }
 
@@ -511,31 +489,35 @@ fn client_step(
 ) {
     match client.poll(polled) {
         client::Action::Transmit { tx } => {
-            core::hint::black_box(tx.chunk());
+            black_box(tx.chunk());
             tx.written(done);
         }
         client::Action::Wait {
             wait: Wait::Read { read, deadline },
         } => {
-            core::hint::black_box((deadline, read.has_room()));
+            black_box((deadline, read.has_room()));
             read_chunk(read, chunk, done);
         }
         client::Action::Wait {
             wait: Wait::Until { deadline },
         } => {
-            core::hint::black_box(deadline);
+            black_box(deadline);
         }
         client::Action::Close { fault } => {
-            core::hint::black_box(&fault);
+            black_box(&fault);
         }
     }
 }
 
-/// a request the client takes, or gives back to fail
+/// a request the client takes, or gives back to fail for `reason`
 #[no_panic::no_panic]
-fn client_send(client: &mut Client<InputSinks>, request: client::Request<InputSinks>) {
+fn client_send(
+    client: &mut Client<InputSinks>,
+    request: client::Request<InputSinks>,
+    reason: EndReason,
+) {
     if let Err(request) = client.send(request) {
-        request.fail(EndReason::Disconnected);
+        request.fail(reason);
     }
 }
 
@@ -545,48 +527,34 @@ fn client_end(client: Client<InputSinks>, reason: EndReason) {
     client.end(reason);
 }
 
-/// a session that is given requests made from the input and reads chunks of it, at times from it
-fn client_session(mut client: Client<InputSinks>, mut data: &[u8]) {
-    use core::hint::black_box;
-
-    while let [polled, done, unit, function, start, count, length, rest @ ..] = data {
-        let (chunk, next) = rest
-            .split_at_checked(usize::from(*length))
-            .unwrap_or((rest, &[]));
-        let time = |ms: u8| MonotonicTime::from_elapsed(Duration::from_millis(u64::from(ms)));
-        let request = FunctionCode::get(*function).and_then(|function| {
-            client_request(
-                UnitId::new(*unit),
-                function,
-                (*start).into(),
-                (*count).into(),
-                chunk,
-            )
-        });
-        if let Some(request) = request {
-            client_send(black_box(&mut client), black_box(request));
-        }
-        client_step(
-            black_box(&mut client),
-            black_box(chunk),
-            black_box(time(*polled)),
-            black_box(time(*done)),
-        );
-        data = next;
-    }
-    client_end(black_box(client), black_box(EndReason::Shutdown));
-}
-
 #[test]
 fn client_session_with_unknown_input() {
-    let data = core::hint::black_box(input());
-    let [b0, b1, b2, b3, opened, max_timeouts, steps @ ..] = data.as_slice() else {
-        return;
-    };
-    let baud_rate = u32::from_be_bytes([*b0, *b1, *b2, *b3]);
-    let opened = MonotonicTime::from_elapsed(Duration::from_millis(u64::from(*opened)));
-    let max_timeouts = NonZeroUsize::new(usize::from(*max_timeouts));
-    for client in clients(baud_rate, opened, max_timeouts, decode_level()) {
-        client_session(client, steps);
+    // each call is checked for any arguments of these types, since `black_box` hides these ones
+    let clients = clients(
+        black_box(9600),
+        black_box(MonotonicTime::default()),
+        black_box(None),
+        decode_level(),
+    );
+    let coil = Indexed::new(0, true);
+    for mut client in clients {
+        let request = client::Request::write_single_coil(
+            UnitId::new(1),
+            Period::from_secs(1),
+            coil,
+            InputSink,
+        );
+        client_send(
+            black_box(&mut client),
+            black_box(request),
+            black_box(EndReason::Shutdown),
+        );
+        client_step(
+            black_box(&mut client),
+            black_box(&[]),
+            black_box(MonotonicTime::default()),
+            black_box(MonotonicTime::default()),
+        );
+        client_end(black_box(client), black_box(EndReason::Shutdown));
     }
 }

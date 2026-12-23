@@ -20,8 +20,8 @@ Clients and servers need a Tokio runtime with I/O and timers enabled. `#[tokio::
 
 # Security
 
-Written in safe Rust, with sources of panics restricted by lints, and framing, request validation, the parsing of
-response values, answering requests and formatting what is sent proven panic-free at link time. See the
+Written in safe Rust, with sources of panics restricted by lints, and client and server sessions, from the bytes they
+receive to the bytes they send, proven panic-free at link time. See the
 [security page](https://docs.stepfunc.io/rodbus/2.0.0-M1/guide/docs/security) of the guide for
 what is enforced and proven, and what isn't covered.
 

@@ -18,7 +18,7 @@ proven rather than just enforced. For how to report a vulnerability, and for how
 |---|---|---|
 | [Memory safety](#memory-safety) | `unsafe` code is forbidden in the Rust library | The compiler |
 | [Restricted sources of panics](#restricting-sources-of-panics) | Panic-prone constructs are denied, with documented exceptions | `clippy`, in CI |
-| [Proven panic freedom](#proven-panic-freedom) | Client and server sessions, from the bytes received to the bytes sent, can't panic, whatever the input | A link-time check, in CI |
+| [Proven panic freedom](#proven-panic-freedom) | A client or server session can't panic, whatever the peer sends. Logging and your own code are outside the proof | A link-time check, in CI |
 | [Bounded resources](#bounded-resources) | Fixed buffers, a bounded request queue and number of sessions, and timeouts | Tests |
 | [Protocol validation](#protocol-validation) | The Modbus specifications | Property tests |
 | [TLS](#tls) | rustls, mutual authentication, only the trust you configure, and optional role-based authorization | rustls, and tests |
@@ -48,9 +48,9 @@ Tests may unwrap and index. In the library, the few exceptions are places input 
 ## Proven panic freedom
 
 The lints restrict panics in our own code, but a call into the standard library or a dependency can still panic. So
-CI also proves, at link time, that a client or server session can't panic **for any input**, including in the standard
-library and dependency code it calls. That covers parsing what it receives, matching responses to requests, timeouts,
-answering requests, and formatting and framing what it sends.
+CI also proves, at link time, that a client or server session, over TCP or RTU, can't panic, whatever bytes the peer
+sends, however they're split up and whenever they arrive, and whatever your application asks of it. That includes the
+standard library and dependency code the session calls. Logging and your own code are outside the proof.
 Each diagram follows a request or response down from the bytes received, through the processing in your role, and back
 up to the bytes sent:
 
@@ -129,13 +129,14 @@ proof, and your own handlers are code we can't check.
 
 The proof uses the [no-panic](https://github.com/dtolnay/no-panic) technique. Each function on the green path is
 compiled so that a reachable panic leaves a reference to a symbol that doesn't exist, and the optimizer removes the
-reference only if it can prove that no path to a panic exists. A test harness calls the functions with input read at
-run time, so the optimizer can't specialize them to known values, and with output buffers of every size from empty to
-the largest Modbus frame. If the test binary links, these functions can't panic.
+reference only if it can prove that no path to a panic exists. A test harness calls the functions with arguments hidden
+from the optimizer, so it can't specialize them to known values: any state of a session, any bytes, any time. If the test
+binary links, these functions can't panic.
 
-Where a step calls code the library doesn't own, such as your `RequestHandler` or logging, the harness passes a
-stand-in, so the proof covers the step around the call but not the call itself. The proof is checked twice: once as a
-release build, and once with overflow checks on, as in a debug build, so arithmetic overflow can't panic in either.
+Where a session calls code outside it, such as your `RequestHandler` or the code that delivers a request's result, the
+harness passes a stand-in, so the proof covers the session around the call but not the call itself. Logging is compiled
+out of the check. The proof is checked twice: once as a release build, and once with overflow checks on, as in a debug
+build, so arithmetic overflow can't panic in either.
 
 The check fails closed: if any of these functions could panic, the test binary doesn't link, and the error names the
 function. We verified this on both the receiving and the sending path by temporarily adding panics to these
@@ -148,8 +149,11 @@ every pull request and release tag, with link-time optimization on a pinned tool
 checks; the workflow has the exact commands.
 
 :::note What the proof doesn't cover
-The asynchronous code around a session, which does its I/O and manages connections, TLS and serial ports; logging; and code you
-supply, such as a `RequestHandler`, an `AuthorizationHandler` or a callback.
+* Logging, which can format values the peer sent.
+* Your own code, such as a `RequestHandler`, an `AuthorizationHandler` or a callback.
+* The code around a session: making a request, locking a handler, delivering a request's result, and the asynchronous
+  code that does the I/O and manages connections, TLS and serial ports.
+* Running out of memory or stack, which aborts the process and isn't a panic.
 :::
 
 ## Bounded resources
