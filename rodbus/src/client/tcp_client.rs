@@ -66,7 +66,8 @@ impl TcpClient {
     /// Set how long to wait for the server to accept a TCP connection
     ///
     /// A host name that resolves to several addresses gives each of them this long. The time to
-    /// look up the name isn't included, nor is the TLS handshake, which has a limit of its own.
+    /// look up the name isn't included, nor is the TLS handshake, which has a limit of its own. The
+    /// operating system can give up sooner, by its own limit.
     /// When no address connects in time, the attempt has failed, and the
     /// [`retry`](Self::retry) strategy sets when the next one starts.
     ///

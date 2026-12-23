@@ -46,14 +46,14 @@ impl TcpClientConfig {
         }
     }
 
-    /// Create a channel, and the task that serves it by connecting to `host`
-    pub(crate) fn build<C: Connect>(self, host: C) -> (Channel, TcpChannelTask<C>) {
+    /// Create a channel, and the task that serves it by connecting through `connector`
+    pub(crate) fn build<C: Connect>(self, connector: C) -> (Channel, TcpChannelTask<C>) {
         let (tx, rx) = bounded(self.options.max_queued_requests);
         let framing = ClientFraming::Tcp {
             max_timeouts: self.options.max_timeouts,
         };
         let task = TcpChannelTask {
-            host,
+            connector,
             connect_retry: self.retry,
             connection_handler: self.connection,
             client_loop: ClientLoop::new(rx, framing, self.options.decode_level),
@@ -110,7 +110,7 @@ impl TcpTaskConnectionHandler {
 }
 
 pub(crate) struct TcpChannelTask<C = TcpConnector> {
-    host: C,
+    connector: C,
     connect_retry: Box<dyn RetryStrategy>,
     connection_handler: TcpTaskConnectionHandler,
     client_loop: ClientLoop,
@@ -122,19 +122,19 @@ impl<C: Connect> TcpChannelTask<C> {
     /// Establish a connection, meanwhile failing requests with `NoConnection`. A disable or a
     /// shutdown abandons the attempt.
     async fn connect(&mut self) -> Result<std::io::Result<PhysLayer>, StopReason> {
-        let attempt = pin!(Self::establish(&self.host, &self.connection_handler));
+        let attempt = pin!(Self::establish(&self.connector, &self.connection_handler));
         self.client_loop.offline_until(attempt).await
     }
 
-    /// Connect to `host` and run the connection handler, e.g. a TLS handshake
+    /// Connect through `connector` and run the connection handler, e.g. a TLS handshake
     async fn establish(
-        host: &C,
+        connector: &C,
         connection_handler: &TcpTaskConnectionHandler,
     ) -> std::io::Result<PhysLayer> {
-        let stream = host.connect().await?;
+        let stream = connector.connect().await?;
         let peer = stream.peer_addr();
         stream.set_nodelay();
-        let phys = connection_handler.handle(stream, host).await?;
+        let phys = connection_handler.handle(stream, connector).await?;
         if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
@@ -299,11 +299,8 @@ pub(crate) mod test_util {
         mode: &str,
     ) {
         let (_channel, mut task) = client.build();
-        let connector = TcpConnector {
-            host: host(),
-            timeout: connect_timeout,
-        };
-        assert_eq!(task.host, connector);
+        assert_eq!(task.connector.host, host());
+        assert_eq!(task.connector.timeout, connect_timeout);
         assert_eq!(task.connection_handler.mode(), mode);
         assert_eq!(
             task.client_loop.max_queued_requests(),
@@ -806,7 +803,7 @@ mod tests {
         assert_eq!(max_timeouts(&task.client_loop), None);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
-        assert_eq!(task.host.timeout, None);
+        assert_eq!(task.connector.timeout, None);
         assert_eq!(task.connection_handler.mode(), "plain");
         assert_default_retry(task.connect_retry);
     }

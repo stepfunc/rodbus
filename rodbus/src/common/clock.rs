@@ -7,10 +7,7 @@
 //! Tokio's clock, which the I/O code reads the sessions' [`MonotonicTime`] from and waits for
 //! their deadlines on
 
-use std::future::Future;
 use std::time::Duration;
-
-use tokio::time::error::Elapsed;
 
 use rodbus_core::driver::MonotonicTime;
 
@@ -22,11 +19,6 @@ const MAX_DELAY: Duration = Duration::from_secs(946_080_000);
 /// Wait for `delay`, or for [`MAX_DELAY`] if it's longer
 pub(crate) async fn sleep(delay: Duration) {
     tokio::time::sleep(delay.min(MAX_DELAY)).await;
-}
-
-/// Wait for `future` for up to `limit`, or for [`MAX_DELAY`] if that's shorter
-pub(crate) async fn timeout<F: Future>(limit: Duration, future: F) -> Result<F::Output, Elapsed> {
-    tokio::time::timeout(limit.min(MAX_DELAY), future).await
 }
 
 /// Tokio's clock, read as the time elapsed since it was created

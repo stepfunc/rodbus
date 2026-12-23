@@ -11,12 +11,10 @@ use std::net::SocketAddr;
 use tokio::net::TcpStream;
 
 use crate::client::HostAddr;
-use crate::common::clock;
 use crate::tcp::client::Connect;
 use crate::Period;
 
 /// Connects a TCP or TLS client to its host
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TcpConnector {
     pub(crate) host: HostAddr,
     /// how long to try each address of the host, or until the OS gives up
@@ -33,8 +31,18 @@ impl Connect for TcpConnector {
     type Stream = TcpStream;
 
     async fn connect(&self) -> std::io::Result<TcpStream> {
-        let addrs = self.host.resolve().await?;
-        first_to_connect(addrs, self.timeout, TcpStream::connect).await
+        self.connect_with(TcpStream::connect).await
+    }
+}
+
+impl TcpConnector {
+    /// Look up the host and connect to it with `connect`
+    async fn connect_with<C, F, S>(&self, connect: C) -> std::io::Result<S>
+    where
+        C: Fn(SocketAddr) -> F,
+        F: Future<Output = std::io::Result<S>>,
+    {
+        first_to_connect(self.host.resolve().await?, self.timeout, connect).await
     }
 }
 
@@ -49,14 +57,14 @@ where
     C: Fn(SocketAddr) -> F,
     F: Future<Output = std::io::Result<S>>,
 {
-    let mut last = Error::new(ErrorKind::InvalidInput, "the host has no address");
+    let mut last = None;
     for addr in addrs {
         match connect_within(timeout, connect(addr)).await {
             Ok(stream) => return Ok(stream),
-            Err(err) => last = err,
+            Err(err) => last = Some(err),
         }
     }
-    Err(last)
+    Err(last.unwrap_or_else(|| Error::new(ErrorKind::InvalidInput, "the host has no address")))
 }
 
 async fn connect_within<F, S>(timeout: Option<Period>, connect: F) -> std::io::Result<S>
@@ -66,7 +74,7 @@ where
     let Some(timeout) = timeout else {
         return connect.await;
     };
-    clock::timeout(timeout.into(), connect)
+    tokio::time::timeout(timeout.into(), connect)
         .await
         .unwrap_or_else(|_| {
             Err(Error::new(
@@ -81,11 +89,10 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
-    use tokio::net::TcpListener;
     use tokio::time::Instant;
 
     use super::*;
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::{localhost_listener, watchdog};
 
     /// How long an address takes to answer
     const ANSWER: Duration = Duration::from_secs(2);
@@ -119,34 +126,22 @@ mod tests {
         (connected.map_err(|err| err.kind()), started.elapsed())
     }
 
-    // catches a timeout shared by the addresses, which the first would use up, and an attempt that
-    // ends at the first address to fail or goes on after one connected
+    // catches a timeout shared by the addresses, which the first would use up, one rounded to whole
+    // seconds, and an attempt that goes on after an address connected
     #[tokio::test(start_paused = true)]
     async fn each_address_has_the_whole_timeout() {
         watchdog(async {
-            let timeout = Some(Period::from_secs(3));
+            let timeout = Some(Period::from_millis(3250));
             assert_eq!(
                 connect_to(&[1, 1, 502, 503], timeout).await,
-                (Ok(502), Duration::from_secs(3 + 3 + 2))
+                (Ok(502), Duration::from_millis(3250 + 3250 + 2000))
             );
         })
         .await;
     }
 
-    // catches a wait for the rest of the timeout after an address refused
-    #[tokio::test(start_paused = true)]
-    async fn an_address_that_refuses_is_followed_by_the_next_at_once() {
-        watchdog(async {
-            let timeout = Some(Period::from_secs(60));
-            assert_eq!(
-                connect_to(&[2, 502], timeout).await,
-                (Ok(502), ANSWER.saturating_mul(2))
-            );
-        })
-        .await;
-    }
-
-    // catches the error of the first address in place of the last's
+    // catches the error of the first address in place of the last's, and a wait for the rest of the
+    // timeout after an address refused
     #[tokio::test(start_paused = true)]
     async fn when_every_address_fails_the_error_is_that_of_the_last() {
         watchdog(async {
@@ -166,22 +161,43 @@ mod tests {
         .await;
     }
 
-    // catches a timeout the user didn't set
+    // catches a timeout the user didn't set, and without one, an attempt that ends at the first
+    // address to refuse
     #[tokio::test(start_paused = true)]
-    async fn without_a_timeout_an_address_is_tried_until_it_ends_by_itself() {
+    async fn without_a_timeout_each_address_is_tried_until_it_ends_by_itself() {
+        assert_eq!(
+            connect_to(&[2, 502], None).await,
+            (Ok(502), ANSWER.saturating_mul(2))
+        );
         let attempt = tokio::time::timeout(Duration::from_secs(3600), connect_to(&[1], None));
         attempt.await.unwrap_err();
     }
 
-    // catches a name looked up without its port, and addresses that are never dialed. The name can
-    // have an IPv6 address too, which refuses.
+    // catches a connector that doesn't pass its timeout on
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_times_out() {
+        watchdog(async {
+            let connector = TcpConnector {
+                host: HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502),
+                timeout: Some(Period::from_millis(275)),
+            };
+            let started = Instant::now();
+            let connected: std::io::Result<()> =
+                connector.connect_with(|_| std::future::pending()).await;
+            assert_eq!(connected.unwrap_err().kind(), ErrorKind::TimedOut);
+            assert_eq!(started.elapsed(), Duration::from_millis(275));
+        })
+        .await;
+    }
+
+    // catches a name looked up without its port, and addresses that are never dialed. The name is
+    // an address, so the test doesn't depend on the machine's resolver.
     #[tokio::test]
     async fn a_dns_name_is_looked_up_and_connected_to() {
         watchdog(async {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let addr = listener.local_addr().unwrap();
+            let (_listener, addr) = localhost_listener().await;
             let connector = TcpConnector {
-                host: HostAddr::dns("localhost".to_string(), addr.port()),
+                host: HostAddr::dns(addr.ip().to_string(), addr.port()),
                 timeout: None,
             };
             let stream = connector.connect().await.unwrap();
