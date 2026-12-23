@@ -15,7 +15,6 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::exit;
-use std::time::Duration;
 
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -29,7 +28,7 @@ const TCP_ENDPOINT: &str = "127.0.0.1:502";
 const TLS_ENDPOINT: &str = "127.0.0.1:802";
 const SERIAL_PORT: &str = "/dev/ttySIM0";
 const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::new(10).unwrap();
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+const REQUEST_TIMEOUT: Period = Period::from_secs(1);
 
 // ANCHOR: runtime_init
 #[tokio::main(flavor = "multi_thread")]

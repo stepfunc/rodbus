@@ -19,7 +19,7 @@ use rodbus::{InvalidRange, InvalidRequest, Shutdown};
 use thiserror::Error;
 
 const CHANNEL_BUFFER_SIZE: usize = 32;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+const REQUEST_TIMEOUT: Period = Period::from_secs(1);
 const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::MIN;
 
 #[derive(Debug, Error)]

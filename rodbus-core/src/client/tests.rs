@@ -13,6 +13,7 @@ use ::core::time::Duration;
 use super::*;
 use crate::app::error::{AduParseError, FrameParseError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
+use crate::app::period::Period;
 use crate::app::types::UnitId;
 use crate::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
 use crate::test_support::{at, fill, mbap, register_value, READ_REGISTER};
@@ -177,13 +178,14 @@ fn the_response_timeout_starts_when_the_request_was_written() {
     assert_eq!(poll(&mut client, at(5000)), waits_until(at(6000)));
 }
 
-// catches a timeout rounded up to a whole millisecond, or to anything Tokio's timer needs
+// catches a timeout rounded to a whole millisecond, or to anything Tokio's timer needs
 #[test]
 fn a_response_timeout_is_kept_to_the_nanosecond() {
+    let timeout = Period::saturating(Duration::from_nanos(1_000_001));
     let mut client = Client::tcp(None);
-    send(&mut client, read_within(&Reads::new(), 1, INSTANT));
+    send(&mut client, read_within(&Reads::new(), 1, timeout));
     write(&mut client, at(5), at(5));
-    let deadline = MonotonicTime::from_elapsed(Duration::from_nanos(5_000_001));
+    let deadline = MonotonicTime::from_elapsed(Duration::from_nanos(6_000_001));
     assert_eq!(poll(&mut client, at(5)), waits_until(deadline));
 }
 
@@ -191,7 +193,8 @@ fn a_response_timeout_is_kept_to_the_nanosecond() {
 #[test]
 fn a_request_whose_deadline_cant_be_represented_waits_without_one() {
     let mut client = Client::tcp(None);
-    send(&mut client, read_within(&Reads::new(), 1, Duration::MAX));
+    let timeout = Period::saturating(Duration::MAX);
+    send(&mut client, read_within(&Reads::new(), 1, timeout));
     write(&mut client, at(0), at(1));
     let waits = Polled::Read {
         has_room: false,
@@ -530,10 +533,7 @@ mod rtu {
     fn a_first_request_waits_t3_5_after_the_port_opened_even_past_its_timeout() {
         let reads = Reads::new();
         let mut client = Client::rtu(BAUD_RATE, at(100));
-        send(
-            &mut client,
-            read_within(&reads, 1, Duration::from_millis(1)),
-        );
+        send(&mut client, read_within(&reads, 1, Period::from_millis(1)));
         assert_offered_t3_5_after(&mut client, at(100), rtu(1, &READ_REGISTER));
         assert_eq!(reads.take(), []);
     }
@@ -560,7 +560,10 @@ mod rtu {
         let reads = Reads::new();
         let mut client = rtu_client();
         let timeout = Duration::from_millis(1);
-        send(&mut client, read_within(&reads, 1, timeout));
+        send(
+            &mut client,
+            read_within(&reads, 1, Period::saturating(timeout)),
+        );
         write(&mut client, at(100), at(200));
 
         let sent = plus(at(200), SENDING);
@@ -617,11 +620,15 @@ mod rtu {
     fn assert_broadcast_completes<T, F>(make: F, pdu: &[u8], wrote: T)
     where
         T: ::core::fmt::Debug + PartialEq + 'static,
-        F: FnOnce(UnitId, Duration, Results<T>) -> Request<Recorded>,
+        F: FnOnce(UnitId, Period, Results<T>) -> Request<Recorded>,
     {
         let writes = Results::new();
         let mut harness = Harness::new(rtu_client());
-        harness.send(make(UnitId::broadcast(), TIMEOUT, writes.sink()));
+        harness.send(make(
+            UnitId::broadcast(),
+            Period::saturating(TIMEOUT),
+            writes.sink(),
+        ));
         harness.send(read(&Reads::new(), 1));
         harness.advance(T3_5);
         let broadcast = rtu(0, pdu);
@@ -677,12 +684,16 @@ mod rtu {
     fn assert_times_out<T, F>(make: F)
     where
         T: ::core::fmt::Debug + PartialEq + 'static,
-        F: Fn(UnitId, Duration, Results<T>) -> Request<Recorded>,
+        F: Fn(UnitId, Period, Results<T>) -> Request<Recorded>,
     {
         for (client, unit) in [(rtu_client(), 1), (Client::tcp(None), 0)] {
             let writes = Results::new();
             let mut harness = Harness::new(client);
-            harness.send(make(UnitId::new(unit), TIMEOUT, writes.sink()));
+            harness.send(make(
+                UnitId::new(unit),
+                Period::saturating(TIMEOUT),
+                writes.sink(),
+            ));
             harness.advance(Duration::from_secs(2));
             assert_eq!(writes.take(), [Err(TIMED_OUT)]);
         }

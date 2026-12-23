@@ -11,6 +11,7 @@ use scursor::{ReadCursor, WriteCursor};
 use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
+use crate::app::period::Period;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::client::requests::read::ReadRequest;
@@ -27,12 +28,10 @@ use crate::driver::EndReason;
 /// Each is made from the unit it's for, its response timeout, its validated input and the sink that
 /// completes it. Whoever makes one validates first, so an input that's refused reaches no sink.
 ///
-/// The response timeout starts once the request was sent. A zero one, whose deadline would already
-/// be due then, is replaced by one millisecond.
+/// The response timeout starts once the request was sent.
 pub struct Request<S: Completions> {
     pub(super) id: UnitId,
-    /// never zero
-    timeout: Duration,
+    timeout: Period,
     pub(crate) details: RequestDetails<S>,
 }
 
@@ -59,15 +58,7 @@ pub(crate) enum RequestDetails<S: Completions> {
 }
 
 impl<S: Completions> Request<S> {
-    /// The response timeout that replaces a zero one
-    const ZERO_TIMEOUT_REPLACEMENT: Duration = Duration::from_millis(1);
-
-    fn new(id: UnitId, timeout: Duration, details: RequestDetails<S>) -> Self {
-        let timeout = if timeout.is_zero() {
-            Self::ZERO_TIMEOUT_REPLACEMENT
-        } else {
-            timeout
-        };
+    fn new(id: UnitId, timeout: Period, details: RequestDetails<S>) -> Self {
         Self {
             id,
             timeout,
@@ -76,12 +67,7 @@ impl<S: Completions> Request<S> {
     }
 
     /// A read of coils
-    pub fn read_coils(
-        unit: UnitId,
-        timeout: Duration,
-        range: ReadBitsRange,
-        sink: S::Bits,
-    ) -> Self {
+    pub fn read_coils(unit: UnitId, timeout: Period, range: ReadBitsRange, sink: S::Bits) -> Self {
         let details = RequestDetails::ReadCoils(ReadRequest::new(range, sink));
         Self::new(unit, timeout, details)
     }
@@ -89,7 +75,7 @@ impl<S: Completions> Request<S> {
     /// A read of discrete inputs
     pub fn read_discrete_inputs(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         range: ReadBitsRange,
         sink: S::Bits,
     ) -> Self {
@@ -100,7 +86,7 @@ impl<S: Completions> Request<S> {
     /// A read of holding registers
     pub fn read_holding_registers(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         range: ReadRegistersRange,
         sink: S::Registers,
     ) -> Self {
@@ -111,7 +97,7 @@ impl<S: Completions> Request<S> {
     /// A read of input registers
     pub fn read_input_registers(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         range: ReadRegistersRange,
         sink: S::Registers,
     ) -> Self {
@@ -122,7 +108,7 @@ impl<S: Completions> Request<S> {
     /// A write of one coil
     pub fn write_single_coil(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         coil: Indexed<bool>,
         sink: S::Sink<Indexed<bool>>,
     ) -> Self {
@@ -133,7 +119,7 @@ impl<S: Completions> Request<S> {
     /// A write of one register
     pub fn write_single_register(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         register: Indexed<u16>,
         sink: S::Sink<Indexed<u16>>,
     ) -> Self {
@@ -144,7 +130,7 @@ impl<S: Completions> Request<S> {
     /// A write of consecutive coils
     pub fn write_multiple_coils(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         write: LimitedWrite<bool>,
         sink: S::Sink<AddressRange>,
     ) -> Self {
@@ -155,7 +141,7 @@ impl<S: Completions> Request<S> {
     /// A write of consecutive registers
     pub fn write_multiple_registers(
         unit: UnitId,
-        timeout: Duration,
+        timeout: Period,
         write: LimitedWrite<u16>,
         sink: S::Sink<AddressRange>,
     ) -> Self {
@@ -166,7 +152,7 @@ impl<S: Completions> Request<S> {
 
     /// The response timeout, which starts once the request was sent
     pub(super) fn timeout(&self) -> Duration {
-        self.timeout
+        self.timeout.into()
     }
 
     /// Complete the request with the response in `payload`, or the error in it, which is also

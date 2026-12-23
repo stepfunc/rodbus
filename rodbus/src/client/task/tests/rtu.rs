@@ -110,7 +110,7 @@ async fn a_broadcast_that_is_slow_to_write_holds_the_next_request_for_its_whole_
         let broadcast = {
             let channel = channel.clone();
             tokio::spawn(async move {
-                let param = RequestParam::new(UnitId::broadcast(), TIMEOUT);
+                let param = RequestParam::new(UnitId::broadcast(), Period::saturating(TIMEOUT));
                 channel
                     .write_single_register(param, Indexed::new(0x10, 0x1234))
                     .await

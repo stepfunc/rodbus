@@ -17,7 +17,7 @@ use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDec
 
 use crate::retry::RetryStrategy;
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap};
-use crate::UnitId;
+use crate::{Period, UnitId};
 
 /// A decode level other than [`DecodeLevel::nothing`] at every layer, so a level that loses one
 /// of them on its way shows
@@ -32,8 +32,8 @@ pub(crate) fn decode_every_layer() -> DecodeLevel {
 /// Check that `retry` waits as the default strategy is documented to, from its first delay on
 pub(crate) fn assert_default_retry(mut retry: Box<dyn RetryStrategy>) {
     let delays = [(); 6].map(|()| retry.after_failed_connect());
-    assert_eq!(delays, [1, 2, 4, 8, 10, 10].map(Duration::from_secs));
-    assert_eq!(retry.after_disconnect(), Duration::from_secs(1));
+    assert_eq!(delays, [1, 2, 4, 8, 10, 10].map(Period::from_secs));
+    assert_eq!(retry.after_disconnect(), Period::from_secs(1));
 }
 
 /// The PDU of a read of the holding register at 0x10

@@ -13,10 +13,12 @@ pub(crate) mod error;
 pub(crate) mod exception;
 pub(crate) mod function;
 mod parse;
+pub(crate) mod period;
 mod serialize;
 pub(crate) mod traits;
 pub(crate) mod types;
 
 pub use error::*;
 pub use exception::*;
+pub use period::*;
 pub use types::*;

@@ -7,6 +7,7 @@
 use rodbus::client::RetryStrategy;
 use rodbus::server::Authorization;
 use rodbus::AddressRange;
+use rodbus::Period;
 use rodbus::Shutdown;
 
 use crate::ffi;
@@ -182,7 +183,10 @@ impl From<ffi::CertificateMode> for rodbus::client::CertificateMode {
 
 impl From<ffi::RetryStrategy> for Box<dyn RetryStrategy> {
     fn from(from: ffi::RetryStrategy) -> Self {
-        rodbus::doubling_retry_strategy(from.min_delay(), from.max_delay())
+        rodbus::doubling_retry_strategy(
+            Period::saturating(from.min_delay()),
+            Period::saturating(from.max_delay()),
+        )
     }
 }
 

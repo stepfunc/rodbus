@@ -50,6 +50,7 @@ use scursor::{ReadCursor, WriteCursor};
 
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
+use crate::app::period::Period;
 use crate::app::traits::{Parse, Serialize};
 use crate::app::types::{
     AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
@@ -300,7 +301,7 @@ fn client_request(
     values: &[u8],
 ) -> Option<client::Request<Recorded>> {
     let range = AddressRange::try_from(start, count).ok();
-    let timeout = Duration::from_secs(1);
+    let timeout = Period::from_secs(1);
     let request = match function {
         FunctionCode::ReadCoils => {
             let range = ReadBitsRange::new(range?).ok()?;

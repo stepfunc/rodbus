@@ -150,7 +150,7 @@ async fn test_requests_and_responses() {
         }
     }
 
-    let params = RequestParam::new(UnitId::new(0x01), Duration::from_secs(1));
+    let params = RequestParam::new(UnitId::new(0x01), Period::from_secs(1));
 
     {
         let mut guard = handler.lock().unwrap();

@@ -75,7 +75,7 @@ pub(crate) mod test_util {
 
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-    use crate::RetryStrategy;
+    use crate::{Period, RetryStrategy};
 
     use super::{DataBits, FlowControl, Parity, SerialSettings, StopBits};
 
@@ -126,8 +126,8 @@ pub(crate) mod test_util {
         }
     }
 
-    /// The delay [`RecordingRetry`] returns for every retry
-    pub(crate) const DELAY: Duration = Duration::from_secs(1);
+    /// The delay [`RecordingRetry`] returns for every retry, which no code would wait by itself
+    pub(crate) const DELAY: Duration = Duration::from_millis(123);
 
     /// A call a task made on its [`RetryStrategy`]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,14 +159,14 @@ pub(crate) mod test_util {
             self.record(RetryCall::Reset);
         }
 
-        fn after_failed_connect(&mut self) -> Duration {
+        fn after_failed_connect(&mut self) -> Period {
             self.record(RetryCall::AfterFailedConnect);
-            DELAY
+            Period::saturating(DELAY)
         }
 
-        fn after_disconnect(&mut self) -> Duration {
+        fn after_disconnect(&mut self) -> Period {
             self.record(RetryCall::AfterDisconnect);
-            DELAY
+            Period::saturating(DELAY)
         }
     }
 }

@@ -22,7 +22,7 @@ use crate::client::queue::{bounded, Receiver};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
 use crate::common::test_support::mbap;
-use crate::{AddressRange, BitIterator, Indexed, RegisterIterator, RequestError, UnitId};
+use crate::{AddressRange, BitIterator, Indexed, Period, RegisterIterator, RequestError, UnitId};
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {
@@ -87,7 +87,7 @@ pub(crate) fn read_coils(
     tokio::spawn(async move {
         channel
             .read_coils(
-                RequestParam::new(UnitId::new(1), timeout),
+                RequestParam::new(UnitId::new(1), Period::saturating(timeout)),
                 AddressRange::try_from(7, 2).unwrap(),
             )
             .await
@@ -98,7 +98,12 @@ pub(crate) fn read_coils(
 pub(crate) fn io_error(kind: ErrorKind) -> RequestError {
     let (tx, mut rx) = oneshot::channel();
     let range = ReadBitsRange::new(AddressRange::try_from(7, 2).unwrap()).unwrap();
-    let request = Request::read_coils(UnitId::new(1), Duration::ZERO, range, BitsPromise::from(tx));
+    let request = Request::read_coils(
+        UnitId::new(1),
+        Period::from_secs(1),
+        range,
+        BitsPromise::from(tx),
+    );
     request.fail(EndReason::Io(kind.into()));
     rx.try_recv().unwrap().unwrap_err()
 }

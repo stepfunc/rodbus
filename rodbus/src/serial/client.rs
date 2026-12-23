@@ -187,7 +187,7 @@ impl Connection for SerialChannelTask {
                 Ok(PhysLayer::new_serial(port))
             }
             Err(err) => {
-                let delay = self.retry.after_failed_connect();
+                let delay = Duration::from(self.retry.after_failed_connect());
                 self.listener.update(PortState::Wait(delay)).get().await;
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
                 Err(OpenError::Retry(delay))
@@ -196,7 +196,7 @@ impl Connection for SerialChannelTask {
     }
 
     async fn failed(&mut self) -> Duration {
-        let delay = self.retry.after_disconnect();
+        let delay = Duration::from(self.retry.after_disconnect());
         self.listener.update(PortState::Wait(delay)).get().await;
         tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
         delay
@@ -276,7 +276,7 @@ mod tests {
     use crate::client::connection::run_connection;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
-    use crate::{AddressRange, Indexed, UnitId};
+    use crate::{AddressRange, Indexed, Period, UnitId};
 
     use super::*;
     use crate::serial::test_util::{
@@ -378,7 +378,7 @@ mod tests {
             let waiting_since = Instant::now();
 
             let request = port.channel.read_coils(
-                RequestParam::new(UnitId::new(1), NEVER),
+                RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
                 AddressRange::try_from(0, 1).unwrap(),
             );
             // bounded by the retry delay, so a request left queued fails here rather than hanging
@@ -487,7 +487,7 @@ mod tests {
 
             let (result, ()) = tokio::join!(
                 channel.read_holding_registers(
-                    RequestParam::new(UnitId::new(1), Duration::from_secs(1)),
+                    RequestParam::new(UnitId::new(1), Period::from_secs(1)),
                     AddressRange::try_from(0x10, 1).unwrap(),
                 ),
                 async {
@@ -542,7 +542,7 @@ mod tests {
             let mut queued: Vec<_> = (0..4)
                 .map(|_| {
                     tokio_test::task::spawn(channel.read_coils(
-                        RequestParam::new(UnitId::new(1), NEVER),
+                        RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
                         AddressRange::try_from(0, 1).unwrap(),
                     ))
                 })

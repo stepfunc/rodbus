@@ -6,14 +6,19 @@
 
 use std::time::Duration;
 
+use crate::Period;
+
 /// Trait that controls how the channel retries failed connect (TCP/TLS) or open (serial) attempts
+///
+/// Implement it for delays that [`doubling_retry_strategy`] doesn't give, such as random ones, so
+/// that many clients don't reconnect at once.
 pub trait RetryStrategy: Send {
     /// Reset internal state. Called when a connection is successful or a port is opened
     fn reset(&mut self);
     /// Return the next delay before making another connection/open attempt
-    fn after_failed_connect(&mut self) -> Duration;
+    fn after_failed_connect(&mut self) -> Period;
     /// Return the delay to wait after a disconnect before attempting to reconnect/open
-    fn after_disconnect(&mut self) -> Duration;
+    fn after_disconnect(&mut self) -> Period;
 }
 
 /// Return the default [`RetryStrategy`], a [`doubling_retry_strategy`] from 1 to 10 seconds
@@ -21,38 +26,32 @@ pub trait RetryStrategy: Send {
 /// It waits 1 second after a disconnect or a first failure, and doubles the wait after each
 /// further failure, up to 10 seconds.
 pub fn default_retry_strategy() -> Box<dyn RetryStrategy> {
-    doubling_retry_strategy(Duration::from_secs(1), Duration::from_secs(10))
+    doubling_retry_strategy(Period::from_secs(1), Period::from_secs(10))
 }
 
 /// Return a [`RetryStrategy`] that doubles on failure up to a maximum value
 ///
-/// If `min` is greater than `max`, the two are swapped. Both are raised to at least 1 millisecond
-/// so that retries never happen without a delay.
-pub fn doubling_retry_strategy(min: Duration, max: Duration) -> Box<dyn RetryStrategy> {
-    Doubling::create(min, max)
+/// If `min` is greater than `max`, the two are swapped.
+pub fn doubling_retry_strategy(min: Period, max: Period) -> Box<dyn RetryStrategy> {
+    Box::new(Doubling::new(min, max))
 }
 
 struct Doubling {
-    min: Duration,
-    max: Duration,
-    current: Duration,
+    min: Period,
+    max: Period,
+    current: Period,
 }
 
 impl Doubling {
-    /// The shortest delay, so that retries never happen without one
-    const MIN_DELAY: Duration = Duration::from_millis(1);
-
-    /// Swaps `min` and `max` if `min` is greater, and raises both to at least [`Self::MIN_DELAY`]
-    pub(crate) fn create(min: Duration, max: Duration) -> Box<dyn RetryStrategy> {
-        Box::new(Self::new(min, max))
-    }
-
-    fn new(min: Duration, max: Duration) -> Self {
-        let (min, max) = if min <= max { (min, max) } else { (max, min) };
-        let min = min.max(Self::MIN_DELAY);
+    fn new(min: Period, max: Period) -> Self {
+        let (min, max) = if Duration::from(min) <= Duration::from(max) {
+            (min, max)
+        } else {
+            (max, min)
+        };
         Doubling {
             min,
-            max: max.max(Self::MIN_DELAY),
+            max,
             current: min,
         }
     }
@@ -63,17 +62,14 @@ impl RetryStrategy for Doubling {
         self.current = self.min;
     }
 
-    fn after_failed_connect(&mut self) -> Duration {
+    fn after_failed_connect(&mut self) -> Period {
         let ret = self.current;
-        self.current = self
-            .current
-            .checked_mul(2)
-            .unwrap_or(self.max)
-            .min(self.max);
+        let doubled = Duration::from(ret).saturating_mul(2);
+        self.current = Period::saturating(doubled.min(self.max.into()));
         ret
     }
 
-    fn after_disconnect(&mut self) -> Duration {
+    fn after_disconnect(&mut self) -> Period {
         self.min
     }
 }
@@ -82,50 +78,48 @@ impl RetryStrategy for Doubling {
 mod tests {
     use super::*;
 
-    const MS: Duration = Duration::from_millis(1);
-
     #[test]
     fn delays_double_up_to_the_maximum_and_reset() {
-        let mut retry = Doubling::new(Duration::from_secs(1), Duration::from_secs(5));
+        let mut retry = Doubling::new(Period::from_secs(1), Period::from_secs(5));
         let delays: Vec<_> = (0..5).map(|_| retry.after_failed_connect()).collect();
-        assert_eq!(delays, [1, 2, 4, 5, 5].map(Duration::from_secs));
-        assert_eq!(retry.after_disconnect(), Duration::from_secs(1));
+        assert_eq!(delays, [1, 2, 4, 5, 5].map(Period::from_secs));
+        assert_eq!(retry.after_disconnect(), Period::from_secs(1));
         retry.reset();
-        assert_eq!(retry.after_failed_connect(), Duration::from_secs(1));
+        assert_eq!(retry.after_failed_connect(), Period::from_secs(1));
     }
 
     #[test]
     fn reversed_bounds_are_swapped() {
-        let mut retry = Doubling::new(Duration::from_secs(4), Duration::from_secs(1));
-        assert_eq!(retry.after_failed_connect(), Duration::from_secs(1));
-        assert_eq!(retry.after_failed_connect(), Duration::from_secs(2));
-        assert_eq!(retry.after_failed_connect(), Duration::from_secs(4));
-        assert_eq!(retry.after_failed_connect(), Duration::from_secs(4));
-        assert_eq!(retry.after_disconnect(), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn a_delay_of_zero_is_raised_to_a_millisecond() {
-        let mut retry = Doubling::new(Duration::ZERO, Duration::ZERO);
-        assert_eq!(retry.after_failed_connect(), MS);
-        assert_eq!(retry.after_failed_connect(), MS);
-        assert_eq!(retry.after_disconnect(), MS);
-
-        let mut retry = Doubling::new(Duration::ZERO, 4 * MS);
-        let delays: Vec<_> = (0..4).map(|_| retry.after_failed_connect()).collect();
-        assert_eq!(delays, [MS, 2 * MS, 4 * MS, 4 * MS]);
+        // less than a second apart, so a comparison in whole seconds is caught
+        let mut retry = Doubling::new(Period::from_millis(4), Period::from_millis(1));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(1));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(2));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(4));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(4));
+        assert_eq!(retry.after_disconnect(), Period::from_millis(1));
     }
 
     #[test]
     fn doubling_stops_at_the_largest_duration() {
-        let mut retry = Doubling::new(Duration::MAX, Duration::MAX);
-        assert_eq!(retry.after_failed_connect(), Duration::MAX);
-        assert_eq!(retry.after_failed_connect(), Duration::MAX);
+        let max = Period::saturating(Duration::MAX);
+        let mut retry = Doubling::new(max, max);
+        assert_eq!(retry.after_failed_connect(), max);
+        assert_eq!(retry.after_failed_connect(), max);
 
         let half = Duration::MAX / 2;
-        let mut retry = Doubling::new(half, Duration::MAX);
-        assert_eq!(retry.after_failed_connect(), half);
-        assert_eq!(retry.after_failed_connect(), half * 2);
-        assert_eq!(retry.after_failed_connect(), Duration::MAX);
+        let mut retry = Doubling::new(Period::saturating(half), max);
+        assert_eq!(retry.after_failed_connect(), Period::saturating(half));
+        assert_eq!(retry.after_failed_connect(), Period::saturating(half * 2));
+        assert_eq!(retry.after_failed_connect(), max);
+    }
+
+    // catches a doubling that skips the maximum when it overflows
+    #[test]
+    fn a_doubling_that_overflows_stops_at_the_maximum() {
+        let max = Period::saturating(Duration::MAX - Duration::from_secs(1));
+        let min = Period::saturating(Duration::MAX / 2 + Duration::from_secs(1));
+        let mut retry = Doubling::new(min, max);
+        assert_eq!(retry.after_failed_connect(), min);
+        assert_eq!(retry.after_failed_connect(), max);
     }
 }

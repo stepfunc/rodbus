@@ -159,7 +159,7 @@ impl<C: Connect> TcpChannelTask<C> {
 
     /// Report the failed attempt, and return the delay before the next
     async fn connect_failed(&mut self, err: std::io::Error) -> Duration {
-        let delay = self.connect_retry.after_failed_connect();
+        let delay = Duration::from(self.connect_retry.after_failed_connect());
 
         log_channel_event(
             self.channel_logging,
@@ -201,7 +201,7 @@ impl<C: Connect> Connection for TcpChannelTask<C> {
     }
 
     async fn failed(&mut self) -> Duration {
-        let delay = self.connect_retry.after_disconnect();
+        let delay = Duration::from(self.connect_retry.after_disconnect());
         log_channel_event(
             self.channel_logging,
             format_args!("waiting {delay:?} to reconnect"),
@@ -222,6 +222,7 @@ pub(crate) mod test_util {
     use crate::common::test_support::decode_every_layer;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::{Fault, PIPE};
+    use crate::Period;
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;
@@ -314,7 +315,10 @@ pub(crate) mod test_util {
         assert_eq!(max_timeouts(&task.client_loop), options.max_timeouts);
         assert_eq!(task.client_loop.decode, options.decode_level);
         assert_eq!(task.channel_logging, options.channel_logging);
-        assert_eq!(task.connect_retry.after_failed_connect(), FAILED);
+        assert_eq!(
+            task.connect_retry.after_failed_connect(),
+            Period::saturating(FAILED)
+        );
         assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
         task.listener.update(ClientState::Connected).get().await;
         assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
@@ -370,14 +374,14 @@ pub(crate) mod test_util {
             self.tx.send(Event::Reset).ok();
         }
 
-        fn after_failed_connect(&mut self) -> Duration {
+        fn after_failed_connect(&mut self) -> Period {
             self.tx.send(Event::AfterFailedConnect).ok();
-            FAILED
+            Period::saturating(FAILED)
         }
 
-        fn after_disconnect(&mut self) -> Duration {
+        fn after_disconnect(&mut self) -> Period {
             self.tx.send(Event::AfterDisconnect).ok();
-            DISCONNECT
+            Period::saturating(DISCONNECT)
         }
     }
 
@@ -401,7 +405,7 @@ mod tests {
     use crate::common::test_support::assert_default_retry;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{DecodeLevel, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
+    use crate::{DecodeLevel, Period, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
     use std::num::NonZeroUsize;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -451,12 +455,12 @@ mod tests {
     impl RetryStrategy for NeverRetry {
         fn reset(&mut self) {}
 
-        fn after_failed_connect(&mut self) -> Duration {
-            NEVER
+        fn after_failed_connect(&mut self) -> Period {
+            Period::saturating(NEVER)
         }
 
-        fn after_disconnect(&mut self) -> Duration {
-            NEVER
+        fn after_disconnect(&mut self) -> Period {
+            Period::saturating(NEVER)
         }
     }
 
@@ -1178,7 +1182,12 @@ mod tests {
                 let handle = client.channel.clone();
                 let promise = Promise::new(move |_| stop(&handle, reason));
                 let coil = crate::Indexed::new(7, true);
-                let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+                let request = Request::write_single_coil(
+                    UnitId::new(1),
+                    Period::saturating(NEVER),
+                    coil,
+                    promise,
+                );
                 client
                     .channel
                     .tx
@@ -1273,7 +1282,12 @@ mod tests {
             let completions = Completions::new();
             let promise = Promise::new(completions.callback());
             let coil = crate::Indexed::new(7, true);
-            let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+            let request = Request::write_single_coil(
+                UnitId::new(1),
+                Period::saturating(NEVER),
+                coil,
+                promise,
+            );
             channel.tx.send(Command::Request(request)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
