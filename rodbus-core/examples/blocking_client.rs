@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use std::vec;
 
 use rodbus_core::app::{
-    AddressRange, BitIterator, Indexed, InvalidRequest, Period, ReadBitsRange, ReadRegistersRange,
+    AddressRange, BitIterator, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange,
     RegisterIterator, RequestError, UnitId,
 };
 use rodbus_core::client::{
@@ -68,7 +68,7 @@ fn main() -> io::Result<()> {
 }
 
 /// The requests to make, each with the sink that prints its result
-fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRequest> {
+fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRange> {
     let unit = UnitId::new(1);
     let unknown_unit = UnitId::new(2);
     let registers = LimitedWrite::registers(WriteMultiple::try_new(0, vec![10, 20, 30])?)?;

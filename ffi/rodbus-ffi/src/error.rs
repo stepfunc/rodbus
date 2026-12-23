@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use rodbus::{InvalidRange, InvalidRequest};
+use rodbus::InvalidRange;
 use std::net::AddrParseError;
 
 use crate::ffi;
@@ -18,11 +18,5 @@ impl From<AddrParseError> for ffi::ParamError {
 impl From<InvalidRange> for ffi::ParamError {
     fn from(_: InvalidRange) -> Self {
         ffi::ParamError::InvalidRange
-    }
-}
-
-impl From<InvalidRequest> for ffi::ParamError {
-    fn from(_: InvalidRequest) -> Self {
-        ffi::ParamError::InvalidRequest
     }
 }

@@ -22,6 +22,8 @@ pub trait Units {
     fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Self::Handler> + '_>;
 
     /// Run `f` on every unit's handler in turn, for a broadcast write
+    ///
+    /// A broadcast is only received on a serial line, and [`Unit::authorize`] isn't called for it.
     fn with_each<F: FnMut(&mut Self::Handler)>(&mut self, f: F);
 }
 

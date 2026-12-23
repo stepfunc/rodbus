@@ -166,7 +166,7 @@ pub(crate) fn write_registers_byte_count(count: u16) -> Result<u8, InvalidRange>
 /// `limit` of them. Every limit keeps that within a byte, so a byte count that isn't is refused
 /// for the quantity, as one past the limit is
 fn limited_byte_count(count: u16, limit: u16, num_bytes: usize) -> Result<u8, InvalidRange> {
-    let too_large = InvalidRange::CountTooLargeForType(count, limit);
+    let too_large = InvalidRange::CountTooLargeForType(count.into(), limit);
     if count > limit {
         return Err(too_large);
     }
@@ -622,7 +622,7 @@ mod tests {
     /// count against the limit first
     fn model_limited(start: u16, count: u16, limit: u16) -> Result<AddressRange, InvalidRange> {
         if count > limit {
-            return Err(InvalidRange::CountTooLargeForType(count, limit));
+            return Err(InvalidRange::CountTooLargeForType(count.into(), limit));
         }
         model_checked(start, count)
     }

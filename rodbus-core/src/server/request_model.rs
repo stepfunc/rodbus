@@ -504,8 +504,9 @@ fn the_values_are_checked_before_the_address_they_reach() {
     use Answer::{Accepted, Refused};
     use ExceptionCode::{IllegalDataAddress, IllegalDataValue};
 
-    let too_many =
-        |count, limit| Rejection::Range(InvalidRange::CountTooLargeForType(count, limit));
+    let too_many = |count: u16, limit| {
+        Rejection::Range(InvalidRange::CountTooLargeForType(count.into(), limit))
+    };
     let format = Rejection::Format;
     let past_the_end = Refused(
         IllegalDataAddress,

@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 
-use crate::app::error::{InvalidRange, InvalidRequest};
+use crate::app::error::InvalidRange;
 use crate::app::types::{
     display_block, write_coils_byte_count, write_registers_byte_count, AddressIterator,
     AddressRange, Indexed, LimitedRange,
@@ -34,11 +34,9 @@ impl<T> WriteMultiple<T> {
     /// The `values` to write to consecutive addresses from `start`
     ///
     /// Fails if there are no values, more than 65535, or values for addresses past 0xFFFF.
-    pub fn try_new(start: u16, values: Vec<T>) -> Result<Self, InvalidRequest> {
-        let count = match u16::try_from(values.len()) {
-            Ok(x) => x,
-            Err(_) => return Err(InvalidRequest::CountTooBigForU16(values.len())),
-        };
+    pub fn try_new(start: u16, values: Vec<T>) -> Result<Self, InvalidRange> {
+        let count = u16::try_from(values.len())
+            .map_err(|_| InvalidRange::CountTooLargeForType(values.len(), u16::MAX))?;
         let range = AddressRange::try_new(start, count)?;
         Ok(Self { range, values })
     }
@@ -202,9 +200,23 @@ mod tests {
             WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range.count()),
             Ok(65535)
         );
+        for count in [65536, 70000] {
+            assert_eq!(
+                WriteMultiple::try_new(0, vec![0u16; count]),
+                Err(InvalidRange::CountTooLargeForType(count, 65535))
+            );
+        }
+    }
+
+    #[test]
+    fn no_values_and_values_past_the_last_address_are_rejected() {
         assert_eq!(
-            WriteMultiple::try_new(0, vec![0u16; 65536]),
-            Err(InvalidRequest::CountTooBigForU16(65536))
+            WriteMultiple::<u16>::try_new(7, vec![]),
+            Err(InvalidRange::CountOfZero)
+        );
+        assert_eq!(
+            WriteMultiple::try_new(0xFFFF, vec![0u16; 2]),
+            Err(InvalidRange::AddressOverflow(0xFFFF, 2))
         );
     }
 

@@ -435,7 +435,7 @@ mod tests {
         check_refused(
             function,
             &multiple_layout(start, over, &too_many),
-            Rejection::Range(InvalidRange::CountTooLargeForType(over, T::LIMIT)),
+            Rejection::Range(InvalidRange::CountTooLargeForType(over.into(), T::LIMIT)),
         );
     }
 
