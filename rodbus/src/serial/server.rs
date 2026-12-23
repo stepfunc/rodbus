@@ -175,7 +175,7 @@ mod tests {
         assert_default_retry, decode_every_layer, handlers, rtu, watchdog, DefaultHandler, Stop,
     };
     use crate::serial::test_util::{
-        assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, T3_5_AT_1200,
+        assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200,
         UNOPENABLE,
     };
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
@@ -203,15 +203,18 @@ mod tests {
     fn the_task_has_the_path_settings_and_decode_level_it_was_built_with() {
         const PATH: &str = "/dev/ttyUSB7";
         for (server, level) in [
-            (RtuServer::new(PATH, OTHER_SETTINGS), DecodeLevel::default()),
             (
-                RtuServer::new(PATH, OTHER_SETTINGS).decode_level(decode_every_layer()),
+                RtuServer::new(PATH, other_settings()),
+                DecodeLevel::default(),
+            ),
+            (
+                RtuServer::new(PATH, other_settings()).decode_level(decode_every_layer()),
                 decode_every_layer(),
             ),
         ] {
             let (_handle, mut task) = server.build(handlers());
             assert_eq!(task.port, PATH);
-            assert_eq!(task.settings, OTHER_SETTINGS);
+            assert_eq!(task.settings, other_settings());
             assert_eq!(task.session.control.decode(), level);
             assert_default_retry(task.retry);
         }
@@ -333,10 +336,7 @@ mod tests {
         fn new() -> Self {
             let (port, peer) = tokio::io::duplex(64);
             let (strategy, retry) = RecordingRetry::boxed();
-            let settings = SerialSettings {
-                baud_rate: BAUD_RATE,
-                ..SerialSettings::default()
-            };
+            let settings = SerialSettings::default().baud_rate(BAUD_RATE);
             let (handle, task) = RtuServer::new("unused", settings)
                 .retry(strategy)
                 .build(handlers());

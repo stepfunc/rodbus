@@ -208,7 +208,7 @@ pub(crate) mod test_util {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     use crate::common::test_support::decode_every_layer;
-    use crate::serial::test_util::{RecordingRetry, RetryCall, OTHER_SETTINGS};
+    use crate::serial::test_util::{other_settings, RecordingRetry, RetryCall};
 
     use super::*;
 
@@ -245,7 +245,7 @@ pub(crate) mod test_util {
         (strategy, listener, Recorded { retry, states })
     }
 
-    /// Check that `client`, a client on [`PATH`] with [`OTHER_SETTINGS`], builds a task that decodes
+    /// Check that `client`, a client on [`PATH`] with [`other_settings`], builds a task that decodes
     /// every layer, with a queue of `queued` requests and the [`recorders`] of `recorded`
     pub(crate) async fn assert_built_with(
         client: RtuClient,
@@ -254,7 +254,7 @@ pub(crate) mod test_util {
     ) {
         let (_channel, mut task) = client.build();
         assert_eq!(task.path, PATH);
-        assert_eq!(task.serial_settings, OTHER_SETTINGS);
+        assert_eq!(task.serial_settings, other_settings());
         assert_eq!(task.client_loop.max_queued_requests(), queued);
         assert_eq!(task.client_loop.decode, decode_every_layer());
         task.retry.reset();
@@ -280,7 +280,7 @@ mod tests {
 
     use super::*;
     use crate::serial::test_util::{
-        assert_waited, PeerView, RecordingRetry, RetryCall, DELAY, OTHER_SETTINGS, UNOPENABLE,
+        assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
     };
 
     use super::test_util::StateRecorder;
@@ -338,7 +338,7 @@ mod tests {
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
         for reversed in [false, true] {
             let (retry, listener, recorded) = test_util::recorders();
-            let client = RtuClient::new(test_util::PATH, OTHER_SETTINGS);
+            let client = RtuClient::new(test_util::PATH, other_settings());
             let client = if reversed {
                 client
                     .max_queued_requests(QUEUED)
@@ -471,10 +471,7 @@ mod tests {
         // t3.5 at that rate, in whole nanoseconds
         const T3_5: Duration = Duration::from_nanos(64_166_665);
         watchdog(async {
-            let settings = SerialSettings {
-                baud_rate: BAUD_RATE,
-                ..SerialSettings::default()
-            };
+            let settings = SerialSettings::default().baud_rate(BAUD_RATE);
             let (channel, mut task) = RtuClient::new("unused", settings).build();
             channel.enable();
             task.client_loop.wait_for_enabled().await.unwrap();

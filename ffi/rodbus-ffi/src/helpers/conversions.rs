@@ -109,29 +109,28 @@ impl From<AddressRange> for ffi::AddressRange {
 #[cfg(feature = "serial")]
 impl From<ffi::SerialPortSettings> for rodbus::SerialSettings {
     fn from(from: ffi::SerialPortSettings) -> Self {
-        Self {
-            baud_rate: from.baud_rate(),
-            data_bits: match from.data_bits() {
+        Self::default()
+            .baud_rate(from.baud_rate())
+            .data_bits(match from.data_bits() {
                 ffi::DataBits::Five => rodbus::DataBits::Five,
                 ffi::DataBits::Six => rodbus::DataBits::Six,
                 ffi::DataBits::Seven => rodbus::DataBits::Seven,
                 ffi::DataBits::Eight => rodbus::DataBits::Eight,
-            },
-            flow_control: match from.flow_control() {
+            })
+            .flow_control(match from.flow_control() {
                 ffi::FlowControl::None => rodbus::FlowControl::None,
                 ffi::FlowControl::Software => rodbus::FlowControl::Software,
                 ffi::FlowControl::Hardware => rodbus::FlowControl::Hardware,
-            },
-            parity: match from.parity() {
+            })
+            .parity(match from.parity() {
                 ffi::Parity::None => rodbus::Parity::None,
                 ffi::Parity::Odd => rodbus::Parity::Odd,
                 ffi::Parity::Even => rodbus::Parity::Even,
-            },
-            stop_bits: match from.stop_bits() {
+            })
+            .stop_bits(match from.stop_bits() {
                 ffi::StopBits::One => rodbus::StopBits::One,
                 ffi::StopBits::Two => rodbus::StopBits::Two,
-            },
-        }
+            })
     }
 }
 

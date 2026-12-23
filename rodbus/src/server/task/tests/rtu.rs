@@ -18,7 +18,6 @@ use super::harness::*;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, rtu, with_crc, Stop, READ_REGISTER};
 use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
-use crate::serial::SerialSettings;
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::ServerHandle;
@@ -34,12 +33,15 @@ async fn assert_nothing_more_was_sent(mut peer: tokio::io::DuplexStream) {
     assert_eq!(rest, []);
 }
 
+/// The baud rate of the sessions whose timing a test doesn't check
+const ANY_BAUD_RATE: u32 = 9600;
+
 /// An RTU session serving [`Values`] as unit 1, and the server's handle
 fn rtu_values_session() -> (ServerHandle, SessionTask<Values>) {
     let (handle, control) = pair(DecodeLevel::nothing());
     let session = SessionTask::rtu(
         Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
-        SerialSettings::default().baud_rate,
+        ANY_BAUD_RATE,
         control,
     );
     (handle, session)
@@ -97,9 +99,8 @@ async fn a_write_reaches_its_unit_and_a_broadcast_write_reaches_every_unit_once_
     crate::common::test_support::watchdog(async {
         // 0x82 without its high bit is 2
         let (handlers, writes) = recording(&[0x82, 2, 1]);
-        let baud_rate = SerialSettings::default().baud_rate;
         let (mut peer, _task) =
-            run_session(|control| SessionTask::rtu(Arc::new(handlers), baud_rate, control));
+            run_session(|control| SessionTask::rtu(Arc::new(handlers), ANY_BAUD_RATE, control));
 
         // nothing replies for unit 3, which isn't served, nor to a broadcast
         for (unit, value, expected) in [
@@ -240,11 +241,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
         for stop in Stop::ALL {
             let (handlers, writes) = recording(&[1]);
             let (mut handle, control) = pair(DecodeLevel::nothing());
-            let mut session = SessionTask::rtu(
-                Arc::new(handlers),
-                SerialSettings::default().baud_rate,
-                control,
-            );
+            let mut session = SessionTask::rtu(Arc::new(handlers), ANY_BAUD_RATE, control);
             let (local, mut peer) = tokio::io::duplex(1024);
             let task =
                 tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
