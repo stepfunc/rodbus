@@ -44,10 +44,12 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
 
+use crate::app::error::RequestError;
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
@@ -57,9 +59,9 @@ use crate::app::types::{
 };
 use crate::client::requests::write::check_echo;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::client::{self, Recorded, RequestDetails, Results};
+use crate::client::{self, Client, Complete, Completions, RequestDetails};
 use crate::decode::DecodeLevel;
-use crate::driver::{MonotonicTime, Read, Wait};
+use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::mbap::MbapParser;
@@ -280,12 +282,29 @@ impl RequestHandler for InputHandler {
     }
 }
 
+/// the sinks of a client's requests, which take every value of a result
+enum InputSinks {}
+
+impl Completions for InputSinks {
+    type Sink<T: 'static> = InputSink;
+    type Bits = InputSink;
+    type Registers = InputSink;
+}
+
+struct InputSink;
+
+impl<T> Complete<Result<T, RequestError>> for InputSink {
+    fn complete(self, result: Result<T, RequestError>) {
+        core::hint::black_box(&result);
+    }
+}
+
 /// a request formatted as a client does, returning its length
 #[no_panic::no_panic]
 fn requested(
     writer: &mut FrameWriter,
     header: FrameHeader,
-    details: &RequestDetails<Recorded>,
+    details: &RequestDetails<InputSinks>,
 ) -> usize {
     let function = FunctionField::Valid(details.function());
     writer
@@ -300,45 +319,45 @@ fn client_request(
     start: u16,
     count: u16,
     values: &[u8],
-) -> Option<client::Request<Recorded>> {
+) -> Option<client::Request<InputSinks>> {
     let range = AddressRange::try_new(start, count).ok();
     let timeout = Period::from_secs(1);
     let request = match function {
         FunctionCode::ReadCoils => {
             let range = ReadBitsRange::new(range?).ok()?;
-            client::Request::read_coils(unit, timeout, range, Results::new())
+            client::Request::read_coils(unit, timeout, range, InputSink)
         }
         FunctionCode::ReadDiscreteInputs => {
             let range = ReadBitsRange::new(range?).ok()?;
-            client::Request::read_discrete_inputs(unit, timeout, range, Results::new())
+            client::Request::read_discrete_inputs(unit, timeout, range, InputSink)
         }
         FunctionCode::ReadHoldingRegisters => {
             let range = ReadRegistersRange::new(range?).ok()?;
-            client::Request::read_holding_registers(unit, timeout, range, Results::new())
+            client::Request::read_holding_registers(unit, timeout, range, InputSink)
         }
         FunctionCode::ReadInputRegisters => {
             let range = ReadRegistersRange::new(range?).ok()?;
-            client::Request::read_input_registers(unit, timeout, range, Results::new())
+            client::Request::read_input_registers(unit, timeout, range, InputSink)
         }
         FunctionCode::WriteSingleCoil => {
             let coil = Indexed::new(start, count != 0);
-            client::Request::write_single_coil(unit, timeout, coil, Results::new())
+            client::Request::write_single_coil(unit, timeout, coil, InputSink)
         }
         FunctionCode::WriteSingleRegister => {
             let register = Indexed::new(start, count);
-            client::Request::write_single_register(unit, timeout, register, Results::new())
+            client::Request::write_single_register(unit, timeout, register, InputSink)
         }
         FunctionCode::WriteMultipleCoils => {
             let coils = values.iter().map(|x| x & 1 == 1).collect();
             let write = LimitedWrite::coils(WriteMultiple::try_new(start, coils).ok()?).ok()?;
-            client::Request::write_multiple_coils(unit, timeout, write, Results::new())
+            client::Request::write_multiple_coils(unit, timeout, write, InputSink)
         }
         FunctionCode::WriteMultipleRegisters => {
             let (pairs, _) = values.as_chunks::<2>();
             let registers = pairs.iter().map(|x| u16::from_be_bytes(*x)).collect();
             let write =
                 LimitedWrite::registers(WriteMultiple::try_new(start, registers).ok()?).ok()?;
-            client::Request::write_multiple_registers(unit, timeout, write, Results::new())
+            client::Request::write_multiple_registers(unit, timeout, write, InputSink)
         }
     };
     Some(request)
@@ -468,7 +487,7 @@ impl Unit for &mut InputUnit {
 }
 
 /// a read of as much of `chunk` as the session has space for, which completes at `now`
-fn read_chunk(mut read: Read<'_, Server>, chunk: &[u8], now: MonotonicTime) {
+fn read_chunk<C: Core>(mut read: Read<'_, C>, chunk: &[u8], now: MonotonicTime) {
     let mut count: usize = 0;
     for (to, from) in read.space().iter_mut().zip(chunk) {
         *to = *from;
@@ -561,5 +580,110 @@ fn server_session_with_unknown_input() {
             },
         };
         session(server, units, values);
+    }
+}
+
+/// a session for each transport, which log at `level`
+#[no_panic::no_panic]
+fn clients(
+    baud_rate: u32,
+    opened: MonotonicTime,
+    max_timeouts: Option<NonZeroUsize>,
+    level: DecodeLevel,
+) -> [Client<InputSinks>; 2] {
+    let mut clients = [Client::tcp(max_timeouts), Client::rtu(baud_rate, opened)];
+    for client in &mut clients {
+        client.set_decode_level(level);
+    }
+    clients
+}
+
+/// one step of a client's I/O loop: a poll at `polled`, then what it asks for, done at `done`
+#[no_panic::no_panic]
+fn client_step(
+    client: &mut Client<InputSinks>,
+    chunk: &[u8],
+    polled: MonotonicTime,
+    done: MonotonicTime,
+) {
+    match client.poll(polled) {
+        client::Action::Transmit { tx } => {
+            core::hint::black_box(tx.chunk());
+            tx.written(done);
+        }
+        client::Action::Wait {
+            wait: Wait::Read { read, deadline },
+        } => {
+            core::hint::black_box((deadline, read.has_room()));
+            read_chunk(read, chunk, done);
+        }
+        client::Action::Wait {
+            wait: Wait::Until { deadline },
+        } => {
+            core::hint::black_box(deadline);
+        }
+        client::Action::Close { fault } => {
+            core::hint::black_box(&fault);
+        }
+    }
+}
+
+/// a request the client takes, or gives back to fail
+#[no_panic::no_panic]
+fn client_send(client: &mut Client<InputSinks>, request: client::Request<InputSinks>) {
+    if let Err(request) = client.send(request) {
+        request.fail(EndReason::Disconnected);
+    }
+}
+
+/// the end of a session, for any reason
+#[no_panic::no_panic]
+fn client_end(client: Client<InputSinks>, reason: EndReason) {
+    client.end(reason);
+}
+
+/// a session that is given requests made from the input and reads chunks of it, at times from it
+fn client_session(mut client: Client<InputSinks>, mut data: &[u8]) {
+    use core::hint::black_box;
+
+    while let [polled, done, unit, function, start, count, length, rest @ ..] = data {
+        let (chunk, next) = rest
+            .split_at_checked(usize::from(*length))
+            .unwrap_or((rest, &[]));
+        let time = |ms: u8| MonotonicTime::from_elapsed(Duration::from_millis(u64::from(ms)));
+        let request = FunctionCode::get(*function).and_then(|function| {
+            client_request(
+                UnitId::new(*unit),
+                function,
+                (*start).into(),
+                (*count).into(),
+                chunk,
+            )
+        });
+        if let Some(request) = request {
+            client_send(black_box(&mut client), black_box(request));
+        }
+        client_step(
+            black_box(&mut client),
+            black_box(chunk),
+            black_box(time(*polled)),
+            black_box(time(*done)),
+        );
+        data = next;
+    }
+    client_end(black_box(client), black_box(EndReason::Shutdown));
+}
+
+#[test]
+fn client_session_with_unknown_input() {
+    let data = core::hint::black_box(input());
+    let [b0, b1, b2, b3, opened, max_timeouts, steps @ ..] = data.as_slice() else {
+        return;
+    };
+    let baud_rate = u32::from_be_bytes([*b0, *b1, *b2, *b3]);
+    let opened = MonotonicTime::from_elapsed(Duration::from_millis(u64::from(*opened)));
+    let max_timeouts = NonZeroUsize::new(usize::from(*max_timeouts));
+    for client in clients(baud_rate, opened, max_timeouts, decode_level()) {
+        client_session(client, steps);
     }
 }
