@@ -15,7 +15,7 @@ use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use sfio_rustls_config::ClientNameVerification;
 use thiserror::Error;
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::Sleep;
+use tokio::time::Instant;
 use tokio_rustls::rustls;
 use tracing::Instrument;
 
@@ -25,7 +25,7 @@ use crate::common::phys::{PhysLayer, Socket};
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler, TcpServer};
 use crate::tcp::server::{Admission, TcpServerConnectionHandler};
-use crate::tcp::tls::{handshake, handshake_timeout, HandshakeError, MinTlsVersion, TlsError};
+use crate::tcp::tls::{handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError};
 use crate::UnitId;
 
 /// TLS configuration of a server
@@ -117,12 +117,12 @@ impl TlsServerConfig {
     /// authorizing server, take the client's role
     pub(crate) async fn handle_connection<S: Socket>(
         &self,
-        timeout: Sleep,
+        deadline: Instant,
         socket: S,
         auth_handler: Option<Arc<dyn AuthorizationHandler>>,
     ) -> Result<(PhysLayer, AuthorizationType), Refused> {
         let acceptor = tokio_rustls::TlsAcceptor::from(self.inner.clone());
-        let stream = handshake(timeout, || acceptor.accept(socket))
+        let stream = handshake(deadline, || acceptor.accept(socket))
             .await
             .map_err(Refused::Handshake)?;
         let auth_type = authorization(stream.get_ref().1, auth_handler)?;
@@ -303,10 +303,10 @@ impl Handshakes {
     ) -> impl Future<Output = Option<Admission>> + Send + 'static {
         let config = self.config.clone();
         let authorizer = self.authorizer.clone();
-        let timeout = handshake_timeout();
+        let deadline = handshake_deadline();
         async move {
             let (phys, auth) = config
-                .handle_connection(timeout, socket, authorizer)
+                .handle_connection(deadline, socket, authorizer)
                 .await
                 .inspect_err(|err| tracing::warn!("error from {}: {}", peer, err))
                 .ok()?;
@@ -516,10 +516,11 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::DuplexStream;
+    use tokio::net::TcpStream;
     use tokio::time::Instant;
 
     use super::*;
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::{assert_fits, localhost_listener, watchdog};
     use crate::server::handler::test_util::Recorder;
     use crate::tcp::accept::test_util::PIPE;
     use crate::tcp::tls::test_util::{
@@ -796,7 +797,7 @@ mod tests {
         let (client_io, server_io) = tokio::io::duplex(PIPE);
         let (connected, admitted) = tokio::join!(
             handshake_with(client, client_io),
-            server.handle_connection(handshake_timeout(), server_io, authorizer)
+            server.handle_connection(handshake_deadline(), server_io, authorizer)
         );
         connected.unwrap();
         match admitted {
@@ -832,6 +833,16 @@ mod tests {
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;
+    }
+
+    // catches a handshake whose future grows. Every connection that is still in its handshake holds
+    // one
+    #[tokio::test]
+    async fn the_future_of_a_handshake_fits_its_budget() {
+        let (listener, addr) = localhost_listener().await;
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer) = listener.accept().await.unwrap();
+        assert_fits(&pool(NonZeroUsize::MIN).handshake(socket, peer), 1656);
     }
 
     // catches a full pool that refuses a connection without first joining a handshake that has

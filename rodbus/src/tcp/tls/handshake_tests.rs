@@ -31,7 +31,7 @@ use crate::tcp::tls::test_util::{
     ca_chain, cert, client_config, peer_client_config, pki_server, server_config,
 };
 use crate::tcp::tls::{
-    handshake_timeout, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
+    handshake_deadline, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
 };
 
 /// The subject name of the server certificate the authority issued
@@ -168,7 +168,7 @@ async fn accept(
     io: DuplexStream,
 ) -> Result<(PhysLayer, AuthorizationType), Refused> {
     server
-        .handle_connection(handshake_timeout(), io, None)
+        .handle_connection(handshake_deadline(), io, None)
         .await
 }
 

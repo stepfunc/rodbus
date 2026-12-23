@@ -317,14 +317,14 @@ mod tests {
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
     ) {
         use crate::tcp::tls::test_util::{handshake_as_client, server_config};
-        use crate::tcp::tls::{handshake_timeout, MinTlsVersion};
+        use crate::tcp::tls::{handshake_deadline, MinTlsVersion};
 
         let (local, peer) = tokio::io::duplex(64);
         let config = server_config(MinTlsVersion::V1_2);
         // a TLS 1.3 server sends session tickets after the client is done, which would fill the pipe
         let versions = sfio_rustls_config::ProtocolVersions::new().enable_v12();
         let (server, client) = tokio::join!(
-            config.handle_connection(handshake_timeout(), local, None),
+            config.handle_connection(handshake_deadline(), local, None),
             handshake_as_client(peer, versions)
         );
         let Ok((phys, _)) = server else {

@@ -81,7 +81,8 @@ async fn run_while_enabled<C: Connection>(connection: &mut C) -> StopReason {
 async fn open_and_run<C: Connection>(connection: &mut C) -> Result<(), StopReason> {
     let delay = match connection.open().await {
         Ok(phys) => {
-            run_session(connection.client(), phys).await?;
+            let end = connection.client().run(phys).await;
+            session_ended(connection.client(), end)?;
             connection.failed().await
         }
         Err(OpenError::Retry(delay)) => delay,
@@ -90,10 +91,10 @@ async fn open_and_run<C: Connection>(connection: &mut C) -> Result<(), StopReaso
     connection.client().wait_to_retry(delay).await
 }
 
-/// Run a session over `phys`, which closes it. `Ok` means the session failed, and nothing stopped the
-/// channel meanwhile: failing the session's request can call back into code that disables it.
-async fn run_session(client: &mut ClientLoop, phys: PhysLayer) -> Result<(), StopReason> {
-    match client.run(phys).await {
+/// Why the session ended: `Ok` means it failed, and nothing stopped the channel meanwhile, since
+/// failing the session's request can call back into code that disables it
+fn session_ended(client: &ClientLoop, end: SessionEnd) -> Result<(), StopReason> {
+    match end {
         SessionEnd::Stopped(reason) => Err(reason),
         SessionEnd::Io(_) | SessionEnd::Fault(_) => client.stop().map_or(Ok(()), Err),
     }

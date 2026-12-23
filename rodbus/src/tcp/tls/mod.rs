@@ -8,7 +8,7 @@ use std::future::Future;
 
 use sfio_rustls_config::ProtocolVersions;
 use thiserror::Error;
-use tokio::time::Sleep;
+use tokio::time::{sleep, sleep_until, Instant};
 
 pub(crate) mod client;
 mod error;
@@ -58,18 +58,18 @@ pub(crate) enum HandshakeError {
     Failed(std::io::Error),
 }
 
-/// The timeout of a handshake that starts now, made before the handshake first runs so that a
+/// The deadline of a handshake that starts now, made before the handshake first runs so that a
 /// delay in running it counts too
-pub(crate) fn handshake_timeout() -> Sleep {
-    tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT)
+pub(crate) fn handshake_deadline() -> Instant {
+    sleep(TLS_HANDSHAKE_TIMEOUT).deadline()
 }
 
-/// Run the handshake `start` begins, giving up if it doesn't complete before `timeout`
+/// Run the handshake `start` begins, giving up if it doesn't complete before `deadline`
 ///
 /// It takes the function that begins the handshake, not the handshake's future: a future passed
 /// in would be held twice while it runs, as the argument and in the race. A handshake that is
-/// complete when the timeout expires succeeds.
-pub(crate) async fn handshake<S, F, H>(timeout: Sleep, start: H) -> Result<S, HandshakeError>
+/// complete when the deadline passes succeeds.
+pub(crate) async fn handshake<S, F, H>(deadline: Instant, start: H) -> Result<S, HandshakeError>
 where
     F: Future<Output = std::io::Result<S>>,
     H: FnOnce() -> F,
@@ -77,7 +77,7 @@ where
     tokio::select! {
         biased;
         result = start() => result.map_err(HandshakeError::Failed),
-        () = timeout => Err(HandshakeError::Timeout),
+        () = sleep_until(deadline) => Err(HandshakeError::Timeout),
     }
 }
 
@@ -233,7 +233,7 @@ mod tests {
     async fn a_handshake_that_never_completes_times_out() {
         let start = tokio::time::Instant::now();
         let result = handshake(
-            handshake_timeout(),
+            handshake_deadline(),
             std::future::pending::<std::io::Result<()>>,
         )
         .await;
@@ -245,7 +245,7 @@ mod tests {
     async fn a_failed_handshake_is_reported_at_once() {
         let start = tokio::time::Instant::now();
         let failure = std::io::ErrorKind::ConnectionReset;
-        let result = handshake(handshake_timeout(), || async {
+        let result = handshake(handshake_deadline(), || async {
             std::io::Result::<()>::Err(failure.into())
         })
         .await;
@@ -257,9 +257,9 @@ mod tests {
     // complete when it expires
     #[tokio::test(start_paused = true)]
     async fn a_handshake_complete_when_its_timeout_expires_succeeds() {
-        let timeout = handshake_timeout();
+        let deadline = handshake_deadline();
         tokio::time::sleep(TLS_HANDSHAKE_TIMEOUT).await;
-        let result = handshake(timeout, || async { std::io::Result::Ok(()) }).await;
+        let result = handshake(deadline, || async { std::io::Result::Ok(()) }).await;
         assert_eq!(result.ok(), Some(()));
     }
 
