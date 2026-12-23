@@ -199,17 +199,18 @@ async fn run_command(
     cmd: &str,
 ) {
     match cmd {
+        // sessions take the new decode level at their next step
         "ed" => {
             server.set_decode_level(DecodeLevel::new(
                 AppDecodeLevel::DataValues,
                 FrameDecodeLevel::Header,
                 PhysDecodeLevel::Length,
             ));
-            println!("{cmd}: success");
+            println!("{cmd}: requested");
         }
         "dd" => {
             server.set_decode_level(DecodeLevel::nothing());
-            println!("{cmd}: success");
+            println!("{cmd}: requested");
         }
         "uc" => {
             toggle(&mut handler.lock().unwrap().coils);

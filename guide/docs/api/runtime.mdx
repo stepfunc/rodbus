@@ -82,8 +82,13 @@ Avoid blocking in callbacks. Defer blocking calls to dedicated worker threads, s
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
 
 :::note
-Binding methods that wait for the runtime to complete an operation, such as creating a TCP or TLS server or changing a server's decode
-level, can't be called from within a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+Binding methods that wait for the runtime to complete an operation, such as creating a TCP or TLS server, can't be called from within
+a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+:::
+
+:::warning
+Shutting down a server in the bindings frees it, without waiting for a callback that is running. Don't use the server after that,
+not even from such a callback.
 :::
 
 ## Shutdown

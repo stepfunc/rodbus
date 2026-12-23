@@ -47,14 +47,7 @@ impl ServerHandle {
     /// a request, or after the response it is writing. The call doesn't wait for that, and has no
     /// effect once the server has stopped.
     pub fn set_decode_level(&self, level: DecodeLevel) {
-        let changed = self.level.send_if_modified(|current| {
-            let changed = *current != level;
-            *current = level;
-            changed
-        });
-        if changed {
-            tracing::info!("changed decoding level to {:?}", level);
-        }
+        self.level.send_replace(level);
     }
 
     /// Begin shutting down the server task, even while the [`ServerHandle`] is still alive

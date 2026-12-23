@@ -8,7 +8,6 @@ use rodbus::client::RetryStrategy;
 use rodbus::server::Authorization;
 use rodbus::AddressRange;
 use rodbus::Period;
-use rodbus::Shutdown;
 
 use crate::ffi;
 
@@ -170,11 +169,5 @@ impl From<ffi::RetryStrategy> for Box<dyn RetryStrategy> {
             Period::saturating(from.min_delay()),
             Period::saturating(from.max_delay()),
         )
-    }
-}
-
-impl From<rodbus::Shutdown> for ffi::ParamError {
-    fn from(_: Shutdown) -> Self {
-        ffi::ParamError::Shutdown
     }
 }
