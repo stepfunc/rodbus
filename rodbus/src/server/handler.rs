@@ -87,9 +87,11 @@ where
         Self { handlers: map }
     }
 
-    /// Retrieve a mutable reference to a [`RequestHandler`]
-    pub fn get(&mut self, id: UnitId) -> Option<&mut ServerHandlerType<T>> {
-        self.handlers.get_mut(&id)
+    /// The handler of the unit `id`, if the map has one
+    ///
+    /// To replace it, [`add`](Self::add) another for the same unit.
+    pub fn get(&self, id: UnitId) -> Option<&ServerHandlerType<T>> {
+        self.handlers.get(&id)
     }
 
     /// Add a handler to the map
@@ -99,11 +101,6 @@ where
         server: ServerHandlerType<T>,
     ) -> Option<ServerHandlerType<T>> {
         self.handlers.insert(id, server)
-    }
-
-    /// The handler of the unit `id`, if the map has one
-    pub(crate) fn handler(&self, id: UnitId) -> Option<&Mutex<Box<T>>> {
-        self.handlers.get(&id).map(Arc::as_ref)
     }
 
     /// Every handler, in the order of their unit ids
@@ -464,12 +461,12 @@ mod tests {
         let map = ServerHandlerMap::single(unit, Register(1).wrap());
         let clone = map.clone();
 
-        let written = lock_handler(clone.handler(unit).unwrap())
+        let written = lock_handler(clone.get(unit).unwrap())
             .as_mut()
             .write_single_register(Indexed::new(0, 7));
         assert_eq!(written, Ok(()));
         assert_eq!(
-            lock_handler(map.handler(unit).unwrap()).read_holding_register(0),
+            lock_handler(map.get(unit).unwrap()).read_holding_register(0),
             Ok(7)
         );
     }

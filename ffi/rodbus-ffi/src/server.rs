@@ -496,7 +496,7 @@ pub(crate) unsafe fn server_update_database(
     unit_id: u8,
     transaction: ffi::DatabaseCallback,
 ) -> Result<(), ffi::ParamError> {
-    let server = server.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let handler = server
         .map
         .get(UnitId::new(unit_id))
