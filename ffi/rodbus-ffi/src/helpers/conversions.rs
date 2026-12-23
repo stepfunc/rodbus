@@ -165,16 +165,6 @@ impl From<ffi::MinTlsVersion> for rodbus::client::MinTlsVersion {
     }
 }
 
-#[cfg(feature = "tls")]
-impl From<ffi::CertificateMode> for rodbus::client::CertificateMode {
-    fn from(from: ffi::CertificateMode) -> Self {
-        match from {
-            ffi::CertificateMode::AuthorityBased => rodbus::client::CertificateMode::AuthorityBased,
-            ffi::CertificateMode::SelfSigned => rodbus::client::CertificateMode::SelfSigned,
-        }
-    }
-}
-
 impl From<ffi::RetryStrategy> for Box<dyn RetryStrategy> {
     fn from(from: ffi::RetryStrategy) -> Self {
         rodbus::doubling_retry_strategy(

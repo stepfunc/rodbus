@@ -17,8 +17,7 @@ use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::TcpTaskConnectionHandler;
 use crate::tcp::tls::{
-    handshake, handshake_timeout, CertificateMode, HandshakeError, MinTlsVersion, TlsError,
-    TLS_HANDSHAKE_TIMEOUT,
+    handshake, handshake_timeout, HandshakeError, MinTlsVersion, TlsError, TLS_HANDSHAKE_TIMEOUT,
 };
 
 /// TLS configuration
@@ -50,39 +49,6 @@ impl TcpClient {
 }
 
 impl TlsClientConfig {
-    /// Legacy method for creating a client TLS configuration
-    #[deprecated(
-        since = "1.3.0",
-        note = "Please use `full_pki` or `self_signed` instead"
-    )]
-    pub fn new(
-        server_name: &str,
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
-        min_tls_version: MinTlsVersion,
-        certificate_mode: CertificateMode,
-    ) -> Result<Self, TlsError> {
-        match certificate_mode {
-            CertificateMode::AuthorityBased => Self::full_pki(
-                Some(server_name.to_string()),
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-            CertificateMode::SelfSigned => Self::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-        }
-    }
-
     /// Create a TLS client configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///
@@ -92,6 +58,12 @@ impl TlsClientConfig {
     ///
     /// If `server_subject_name` is set to None, then no server name validation is performed, and
     /// any authenticated server is allowed.
+    ///
+    /// * `peer_cert_path` - Path to the certificate(s) of the authority that verify the server's
+    /// * `local_cert_path` - Path to the client's certificate, and any intermediate ones
+    /// * `private_key_path` - Path to the client's private key
+    /// * `password` - Password of the private key, if it is encrypted
+    /// * `min_tls_version` - Minimum TLS version the client accepts
     pub fn full_pki(
         server_subject_name: Option<String>,
         peer_cert_path: &Path,
@@ -115,7 +87,7 @@ impl TlsClientConfig {
         };
 
         let config = sfio_rustls_config::client::authority(
-            min_tls_version.into(),
+            min_tls_version.versions(),
             name_verifier,
             peer_cert_path,
             local_cert_path,
@@ -138,6 +110,11 @@ impl TlsClientConfig {
     /// 2) That the certificate is a byte-for-byte match with the one loaded in `peer_cert_path`.
     /// 3) That the certificate's Validity (not before / not after) is currently valid.
     ///
+    /// * `peer_cert_path` - Path to the server's certificate
+    /// * `local_cert_path` - Path to the client's certificate
+    /// * `private_key_path` - Path to the client's private key
+    /// * `password` - Password of the private key, if it is encrypted
+    /// * `min_tls_version` - Minimum TLS version the client accepts
     pub fn self_signed(
         peer_cert_path: &Path,
         local_cert_path: &Path,
@@ -146,7 +123,7 @@ impl TlsClientConfig {
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
         let config = sfio_rustls_config::client::self_signed(
-            min_tls_version.into(),
+            min_tls_version.versions(),
             peer_cert_path,
             local_cert_path,
             private_key_path,

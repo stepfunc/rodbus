@@ -449,13 +449,20 @@ pub(crate) unsafe fn server_create_tls_impl(
         password => Some(password),
     };
 
-    let tls_config = TlsServerConfig::new(
-        Path::new(tls_config.peer_cert_path().to_string_lossy().as_ref()),
-        Path::new(tls_config.local_cert_path().to_string_lossy().as_ref()),
-        Path::new(tls_config.private_key_path().to_string_lossy().as_ref()),
+    let peer_cert_path = tls_config.peer_cert_path().to_string_lossy();
+    let local_cert_path = tls_config.local_cert_path().to_string_lossy();
+    let private_key_path = tls_config.private_key_path().to_string_lossy();
+
+    let create = match tls_config.certificate_mode() {
+        ffi::CertificateMode::AuthorityBased => TlsServerConfig::full_pki,
+        ffi::CertificateMode::SelfSigned => TlsServerConfig::self_signed,
+    };
+    let tls_config = create(
+        Path::new(peer_cert_path.as_ref()),
+        Path::new(local_cert_path.as_ref()),
+        Path::new(private_key_path.as_ref()),
         optional_password,
         tls_config.min_tls_version().into(),
-        tls_config.certificate_mode().into(),
     )
     .map_err(|err| {
         tracing::error!("TLS error: {}", err);

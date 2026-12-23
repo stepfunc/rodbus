@@ -155,13 +155,12 @@ async fn create_tls_server(
 
 fn get_ca_chain_config() -> Result<TlsServerConfig, Box<dyn Error>> {
     // ANCHOR: tls_ca_chain_config
-    let tls_config = TlsServerConfig::new(
+    let tls_config = TlsServerConfig::full_pki(
         Path::new("./certs/ca_chain/ca_cert.pem"),
         Path::new("./certs/ca_chain/server_cert.pem"),
         Path::new("./certs/ca_chain/server_key.pem"),
         None, // no password
         MinTlsVersion::V1_2,
-        CertificateMode::AuthorityBased,
     )?;
     // ANCHOR_END: tls_ca_chain_config
 
@@ -170,13 +169,12 @@ fn get_ca_chain_config() -> Result<TlsServerConfig, Box<dyn Error>> {
 
 fn get_self_signed_config() -> Result<TlsServerConfig, Box<dyn Error>> {
     // ANCHOR: tls_self_signed_config
-    let tls_config = TlsServerConfig::new(
+    let tls_config = TlsServerConfig::self_signed(
         Path::new("./certs/self_signed/entity1_cert.pem"),
         Path::new("./certs/self_signed/entity2_cert.pem"),
         Path::new("./certs/self_signed/entity2_key.pem"),
         None, // no password
         MinTlsVersion::V1_2,
-        CertificateMode::SelfSigned,
     )?;
     // ANCHOR_END: tls_self_signed_config
 

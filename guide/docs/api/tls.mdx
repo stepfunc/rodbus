@@ -64,8 +64,8 @@ connection after the handshake.
 
 Configure TLS with `TlsClientConfig` or `TlsServerConfig`: the trusted peer certificate(s), your certificate and private
 key, the expected server name (client only), the minimum TLS version, and the certificate mode described below. In Rust,
-the client's constructor chooses the mode: `full_pki` for `AuthorityBased`, `self_signed` for `SelfSigned`. The API
-documentation describes each field.
+the constructor chooses the mode: `full_pki` for `AuthorityBased`, `self_signed` for `SelfSigned`. The API documentation
+describes each field.
 
 :::warning
 In the bindings, pass an empty string, not `null`, as the password of a private key that isn't encrypted.

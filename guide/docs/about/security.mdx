@@ -169,10 +169,10 @@ parsers, the frame readers, and the client and server sessions against independe
 
 TLS is implemented with [rustls](https://github.com/rustls/rustls), not OpenSSL, and is mutually authenticated.
 
-* In `CertificateMode::AuthorityBased`, the library trusts only the certificate authorities you configure: it never
-  loads the operating system's trust store or any built-in set of roots.
-* In `CertificateMode::SelfSigned`, the peer's certificate is compared byte for byte with the one you configure, and
-  certificate chains are rejected.
+* In `AuthorityBased` mode, the library trusts only the certificate authorities you configure: it never loads the
+  operating system's trust store or any built-in set of roots.
+* In `SelfSigned` mode, the peer's certificate is compared byte for byte with the one you configure, and certificate
+  chains are rejected.
 * A Modbus Security server asks your `AuthorizationHandler` about every well-formed request, with the role from the
   client's certificate, before processing it.
 
