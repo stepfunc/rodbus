@@ -8,13 +8,14 @@ use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::connection::{Connection, OpenError};
+use crate::client::options::ClientOptions;
 use crate::client::queue::bounded;
 use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
 use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
 use crate::tcp::connector::TcpConnector;
-use crate::{ChannelLoggingMode, ClientOptions};
+use crate::ChannelLoggingMode;
 
 use std::future::Future;
 use std::pin::pin;
