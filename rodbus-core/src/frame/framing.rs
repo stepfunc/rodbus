@@ -8,7 +8,6 @@ use core::fmt::{from_fn, Write};
 use core::ops::Range;
 
 use crate::app::error::FrameParseError;
-use crate::app::exception::ExceptionCode;
 use crate::app::function::{as_exception, FunctionCode};
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::UnitId;
@@ -309,29 +308,6 @@ pub(crate) fn format<T: Serialize>(
     }
 }
 
-/// Log at `level` a frame of `function` with `body`, whose serialized body is `pdu_body` and whose
-/// bytes are `frame`
-fn log_sent<T: Loggable>(
-    level: DecodeLevel,
-    function: FunctionField,
-    body: &T,
-    pdu_body: &[u8],
-    frame_type: FrameType,
-    frame: &[u8],
-) {
-    if level.application.enabled() {
-        info!(
-            "PDU TX - {} {}",
-            function,
-            from_fn(|f| body.log(pdu_body, level.application, f))
-        );
-    }
-
-    if level.frame.enabled() {
-        frame_type.log("TX", level.frame, frame);
-    }
-}
-
 /// Formats frames for whichever transport each one's header names: a reply is framed by its
 /// request's header, and a request by the header its client chose
 pub(crate) struct FrameWriter {
@@ -395,17 +371,6 @@ impl FrameWriter {
         }
     }
 
-    /// Format the frame of an exception reply, returning its length
-    pub(crate) fn format_ex(
-        &mut self,
-        header: FrameHeader,
-        function: ExceptionFor,
-        ex: ExceptionCode,
-        level: DecodeLevel,
-    ) -> Result<usize, FormatError> {
-        self.format(header, function.into(), &ex, level)
-    }
-
     /// The first `len` bytes of the buffer, where the last frame was formatted
     pub(crate) fn frame(&self, len: usize) -> &[u8] {
         self.buffer.get(..len).unwrap_or_default()
@@ -419,15 +384,21 @@ impl FrameWriter {
         body: &T,
         level: DecodeLevel,
     ) -> Result<usize, FormatError> {
-        let (frame_type, len, pdu_body) = {
-            let mut cursor = WriteCursor::new(self.buffer.as_mut());
-            let info = format(&mut cursor, header, function, body)?;
-            let end = cursor.position();
-            let pdu_body = self.buffer.get(info.pdu_body).unwrap_or_default();
-            (info.frame_type, end, pdu_body)
-        };
+        let mut cursor = WriteCursor::new(self.buffer.as_mut());
+        let info = format(&mut cursor, header, function, body)?;
+        let len = cursor.position();
 
-        log_sent(level, function, body, pdu_body, frame_type, self.frame(len));
+        if level.application.enabled() {
+            let pdu_body = self.buffer.get(info.pdu_body).unwrap_or_default();
+            info!(
+                "PDU TX - {} {}",
+                function,
+                from_fn(|f| body.log(pdu_body, level.application, f))
+            );
+        }
+        if level.frame.enabled() {
+            info.frame_type.log("TX", level.frame, self.frame(len));
+        }
 
         Ok(len)
     }
@@ -543,6 +514,8 @@ pub(super) fn format_bytes(f: &mut core::fmt::Formatter, bytes: &[u8]) -> core::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::error::InternalError;
+    use crate::test_support::FailingMessage;
 
     #[test]
     fn pdu_length_refuses_a_length_longer_than_the_largest_pdu() {
@@ -592,34 +565,13 @@ mod tests {
         assert_eq!(tx_id.next(), TxId::new(1));
     }
 
-    /// A body that can't be formatted
-    struct Fails(FormatError);
-
-    impl Serialize for Fails {
-        fn serialize(&self, _cursor: &mut WriteCursor) -> Result<(), FormatError> {
-            Err(self.0)
-        }
-    }
-
-    impl Loggable for Fails {
-        fn log(
-            &self,
-            _bytes: &[u8],
-            _level: crate::decode::AppDecodeLevel,
-            _f: &mut core::fmt::Formatter,
-        ) -> core::fmt::Result {
-            Ok(())
-        }
-    }
-
     // catches a writer that sends what it formatted before a body failed, or loses the error
     #[test]
     fn a_body_that_fails_is_reported_with_its_error() {
-        let error = FormatError::Internal(crate::app::error::InternalError::BadSeekOperation);
         let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
         let function = FunctionField::Valid(FunctionCode::ReadHoldingRegisters);
         let result =
-            FrameWriter::new().format(header, function, &Fails(error), DecodeLevel::nothing());
-        assert_eq!(result, Err(error));
+            FrameWriter::new().format(header, function, &FailingMessage, DecodeLevel::nothing());
+        assert_eq!(result, Err(InternalError::BadSeekOperation.into()));
     }
 }

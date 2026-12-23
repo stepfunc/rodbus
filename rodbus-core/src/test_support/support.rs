@@ -12,11 +12,14 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::app::error::FrameParseError;
+use crate::app::error::{FrameParseError, InternalError};
+use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::Indexed;
-use crate::decode::DecodeLevel;
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::driver::MonotonicTime;
 use crate::frame::{Frame, FramedReader};
+
+use scursor::WriteCursor;
 
 /// Single coil writes and their bytes, from the example of MODBUS Application Protocol
 /// Specification V1.1b3 6.5 with the coil both on and off
@@ -209,5 +212,26 @@ pub(crate) fn read_frames(
         if bytes.is_empty() {
             return frames;
         }
+    }
+}
+
+/// A body that can't be formatted, which fails once part of it is written
+pub(crate) struct FailingMessage;
+
+impl Serialize for FailingMessage {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
+        cursor.write_u8(0xAA)?;
+        Err(InternalError::BadSeekOperation.into())
+    }
+}
+
+impl Loggable for FailingMessage {
+    fn log(
+        &self,
+        _bytes: &[u8],
+        _level: AppDecodeLevel,
+        _f: &mut core::fmt::Formatter,
+    ) -> core::fmt::Result {
+        Ok(())
     }
 }

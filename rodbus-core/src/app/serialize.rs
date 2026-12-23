@@ -58,17 +58,6 @@ impl Serialize for Indexed<bool> {
     }
 }
 
-impl Loggable for Indexed<bool> {
-    fn log(
-        &self,
-        _payload: &[u8],
-        level: crate::decode::AppDecodeLevel,
-        f: &mut core::fmt::Formatter,
-    ) -> core::fmt::Result {
-        log_header(self, level, f)
-    }
-}
-
 impl Serialize for Indexed<u16> {
     fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         cursor.write_u16_be(self.index)?;
@@ -77,7 +66,10 @@ impl Serialize for Indexed<u16> {
     }
 }
 
-impl Loggable for Indexed<u16> {
+impl<T> Loggable for Indexed<T>
+where
+    Indexed<T>: core::fmt::Display,
+{
     fn log(
         &self,
         _payload: &[u8],
