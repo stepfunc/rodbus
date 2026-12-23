@@ -98,6 +98,10 @@ to shutdown is synchronous. When it completes you are assured there are no longe
 worker threads have been joined.
 
 :::warning
+Never shut down the runtime from within a callback. It can abort your process.
+:::
+
+:::warning
 A blocked worker thread can cause shutdown to deadlock. For example, if a communication channel makes a callback to user code
 that permanently blocks, `shutdown` will cause a deadlock.
 

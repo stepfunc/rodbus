@@ -269,7 +269,7 @@ fn build_request_error(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> 
 fn build_exception(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let mut builder = lib
         .define_enum("modbus_exception")?
-        .doc("Error information returned during asynchronous API calls")?;
+        .doc("Exception that a server's write handler can return for a request")?;
 
     for (name, value, desc) in MODBUS_EXCEPTION {
         builder = builder.variant(name, *value as i32, desc)?;
@@ -400,7 +400,7 @@ fn build_serial_params(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStruct
 }
 
 const MODBUS_EXCEPTION: &[(&str, u8, &str)] = &[
-    ("illegal_function", 0x01, "The data address received in the query is not an allowable address for the server"),
+    ("illegal_function", 0x01, "The function code received in the query is not an allowable action for the server"),
     ("illegal_data_address", 0x02, "The data address received in the query is not an allowable address for the server"),
     ("illegal_data_value", 0x03, "A value contained in the request is not an allowable value for server"),
     ("server_device_failure", 0x04, "An unrecoverable error occurred while the server was attempting to perform the requested action"),

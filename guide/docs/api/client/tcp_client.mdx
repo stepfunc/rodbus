@@ -101,3 +101,7 @@ See the [logging page](../logging.mdx#protocol-decoding).
 
 The `ClientStateListener` interface (`Listener<ClientState>` in Rust) has a single callback that informs your code about the state of
 the connection: disabled, connecting, connected, waiting to retry after a failed connection attempt or a disconnection, and shut down.
+
+With TLS 1.3, a client counts as connected before the server has checked its certificate. If the server refuses the
+certificate, the listener is told that the client connected and then that it disconnected. The client then tries again after
+`min_delay` each time, because the connection had been established. Look for the server's TLS alert in the client's log.

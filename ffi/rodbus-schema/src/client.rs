@@ -50,7 +50,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         )?
         .returns(channel.clone(), "Pointer to the created channel")?
         .fails_with(common.error_type.clone())?
-        .doc(doc("Create a new TCP channel instance").details("The channel is created disabled: it doesn't connect until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}."))?
+        .doc(doc("Create a new TCP channel instance").details("The channel is created disabled: it doesn't connect until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}. One that is still queued at that call can be sent instead."))?
         .build_static("create_tcp")?;
 
     let rtu_client_create_fn = lib
@@ -92,7 +92,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         )?
         .returns(channel.clone(), "Pointer to the created channel")?
         .fails_with(common.error_type.clone())?
-        .doc(doc("Create a new RTU channel instance").details("The channel is created disabled: it doesn't open the serial port until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}."))?
+        .doc(doc("Create a new RTU channel instance").details("The channel is created disabled: it doesn't open the serial port until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}. One that is still queued at that call can be sent instead."))?
         .build_static("create_rtu")?;
 
     let tls_client_create_fn = lib
@@ -134,7 +134,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
             "Pointer to the created channel or {null} if an error occurred",
         )?
         .fails_with(common.error_type.clone())?
-        .doc(doc("Create a new TLS channel instance").details("The channel is created disabled: it doesn't connect until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}."))?
+        .doc(doc("Create a new TLS channel instance").details("The channel is created disabled: it doesn't connect until {class:client_channel.enable()} is called, and requests made before that fail with {enum:request_error.no_connection}. One that is still queued at that call can be sent instead."))?
         .build_static("create_tls")?;
 
     let destroy_channel_fn = lib.define_destructor(
@@ -234,19 +234,13 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
     let enable_fn = lib
         .define_method("enable", channel.clone())?
         .fails_with(common.error_type.clone())?
-        .doc(
-            doc("Enable channel communications")
-                .warning("May not be called from within the context of the runtime"),
-        )?
+        .doc("Enable channel communications")?
         .build()?;
 
     let disable_fn = lib
         .define_method("disable", channel.clone())?
         .fails_with(common.error_type.clone())?
-        .doc(
-            doc("Disable channel communications")
-                .warning("May not be called from within the context of the runtime"),
-        )?
+        .doc("Disable channel communications")?
         .build()?;
 
     lib.define_class(&channel)?
@@ -344,6 +338,10 @@ fn define_tcp_client_state_listener(lib: &mut LibraryBuilder) -> BackTraced<Asyn
     Ok(listener)
 }
 
+/// What every request method says about a request it refuses
+const REFUSED_REQUEST: &str =
+    "If this call fails, the request isn't sent, and its callback is never called.";
+
 fn build_async_read_method(
     name: &str,
     lib: &mut LibraryBuilder,
@@ -365,7 +363,7 @@ fn build_async_read_method(
             "Range of addresses to read",
         )?
         .fails_with(common.error_type.clone())?
-        .doc(docs)?
+        .doc(doc(docs).details(REFUSED_REQUEST))?
         .build()?;
 
     Ok(method)
@@ -389,7 +387,7 @@ fn build_async_write_single_method(
         )?
         .param("value", write_type, "Address and value to write")?
         .fails_with(common.error_type.clone())?
-        .doc(docs)?
+        .doc(doc(docs).details(REFUSED_REQUEST))?
         .build()?;
 
     Ok(method)
@@ -414,7 +412,7 @@ fn build_async_write_multiple_method(
         .param("start", Primitive::U16, "Starting address")?
         .param("items", list_type, "List of items to write")?
         .fails_with(common.error_type.clone())?
-        .doc(docs)?
+        .doc(doc(docs).details(REFUSED_REQUEST))?
         .build()?;
 
     Ok(method)
