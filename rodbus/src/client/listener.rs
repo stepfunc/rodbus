@@ -42,6 +42,9 @@ pub enum ClientState {
     /// Client attempting to establish a connection
     Connecting,
     /// Client is connected
+    ///
+    /// With TLS 1.3, that is before the server has checked the client's certificate. If the server
+    /// refuses it, the client disconnects right after.
     Connected,
     /// Client is waiting to retry after a failed attempt to connect
     WaitAfterFailedConnect(std::time::Duration),

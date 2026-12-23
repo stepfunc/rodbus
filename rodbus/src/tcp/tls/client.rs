@@ -41,6 +41,10 @@ impl TcpClient {
     /// A handshake that takes longer than 5 seconds fails the connection attempt. Replaces the TLS
     /// configuration set before.
     ///
+    /// With TLS 1.3, the handshake completes before the server has checked the client's certificate.
+    /// A client whose certificate is refused connects, disconnects and tries again after the retry
+    /// strategy's `after_disconnect` delay, which doesn't grow by default.
+    ///
     /// Note: defaults to plain TCP
     #[must_use]
     pub fn tls(mut self, config: TlsClientConfig) -> Self {

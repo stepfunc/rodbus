@@ -64,13 +64,14 @@ values={[
 
 ## Enabling
 
-The channel is created disabled: it doesn't connect until you call `enable`, and requests made while it has no connection fail
-with a `NoConnection` error. One that is still queued when you call `enable` can be sent instead. Once enabled, the channel keeps
-a connection open, reconnecting when it fails.
+The channel is created disabled: it doesn't connect until you call `enable`. Once enabled, it keeps a connection open,
+reconnecting when it fails. Requests made while it has no connection fail with a `NoConnection` error, but one that is still
+queued when it connects is sent.
 
 Call `disable` to close the connection and stop communicating. It takes effect at once: requests that are queued or waiting for a
 response fail with a `NoConnection` error, although the server may still execute one that was already sent. To let your requests
-finish, wait for their results before you call `disable`.
+finish, wait for their results before you call `disable`. Don't call `enable` again right after it, or a request that was still
+queued can be sent on the next connection.
 
 ## Endpoint
 
@@ -101,3 +102,7 @@ See the [logging page](../logging.mdx#protocol-decoding).
 
 The `ClientStateListener` interface (`Listener<ClientState>` in Rust) has a single callback that informs your code about the state of
 the connection: disabled, connecting, connected, waiting to retry after a failed connection attempt or a disconnection, and shut down.
+
+With TLS 1.3, a client counts as connected before the server has checked its certificate. If the server refuses the
+certificate, the listener is told that the client connected and then that it disconnected. The client then tries again after
+`min_delay` each time, because the connection had been established. Look for the server's TLS alert in the client's log.
