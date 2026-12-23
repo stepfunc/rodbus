@@ -21,6 +21,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::io::ErrorKind;
 use std::mem;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -36,9 +37,9 @@ use rodbus_core::client::{
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
-use crate::log;
+use crate::log::{self, Level};
 use crate::wire::{
-    coils, mbap, pack, padded, rtu, unpack, values, words, Address, Count, Pipe, Stream,
+    coils, mbap, pack, padded, rtu, unpack, values, words, Address, Count, Pace, Pipe, Stream,
 };
 
 /// What the harness does in one run
@@ -48,7 +49,8 @@ pub struct Case {
     fast_line: bool,
     /// how many timeouts in a row end a TCP session, without a limit if it's zero
     max_timeouts: u8,
-    chunks: Vec<u8>,
+    log: Level,
+    pace: Pace,
     steps: Vec<Step>,
     end: End,
 }
@@ -76,17 +78,41 @@ enum End {
     Disconnected,
     Disabled,
     Shutdown,
+    Failed,
 }
 
 /// The right answer, or what is changed in it
 #[derive(Arbitrary, Debug)]
 enum Answer {
-    Right { seed: u8 },
-    Exception { code: u8 },
-    OtherTransaction { seed: u8, offset: u16 },
-    OtherUnit { seed: u8, unit: u8 },
-    Damaged { seed: u8, index: u8, mask: u8 },
-    Cut { seed: u8, length: u8 },
+    Right {
+        seed: u8,
+    },
+    Exception {
+        code: u8,
+    },
+    OtherTransaction {
+        seed: u8,
+        offset: u16,
+    },
+    OtherUnit {
+        seed: u8,
+        unit: u8,
+    },
+    Damaged {
+        seed: u8,
+        index: u8,
+        mask: u8,
+    },
+    Cut {
+        seed: u8,
+        length: u8,
+    },
+    /// the right answer or an exception, with more after it in the same frame
+    Long {
+        seed: u8,
+        exception: bool,
+        extra: u8,
+    },
 }
 
 #[derive(Arbitrary, Clone, Debug)]
@@ -411,12 +437,12 @@ impl Harness {
             (true, false) => Client::rtu(1200, MonotonicTime::default()),
             (true, true) => Client::rtu(115_200, MonotonicTime::default()),
         };
-        client.set_decode_level(log::everything());
+        client.set_decode_level(log::install(&case.log));
         Self {
             serial: case.serial,
             max_timeouts: case.max_timeouts,
             client,
-            pipe: Pipe::new(&case.chunks),
+            pipe: Pipe::new(&case.pace),
             outcomes: Outcomes::default(),
             staged: None,
             sent: None,
@@ -438,9 +464,10 @@ impl Harness {
     fn drive(&mut self, wait: Duration) {
         let end = self.pipe.after(wait);
         while self.closed.is_none() {
-            self.pipe.count_poll();
+            let skip = self.pipe.count_poll();
             let now = self.pipe.now;
             match self.client.poll(now) {
+                Action::Transmit { .. } if skip => {}
                 Action::Transmit { tx, .. } => {
                     let (call, frame) = self.staged.take().expect("a frame without a request");
                     assert_eq!(tx.chunk(), frame, "the wrong request");
@@ -463,7 +490,7 @@ impl Harness {
                     let idle = self.staged.is_none()
                         && (self.sent.is_none() || self.outcomes.borrow().len() == 1);
                     assert_eq!(has_room, idle, "the wrong room for a request");
-                    if self.pipe.read(read) {
+                    if self.pipe.read(read, skip) {
                         continue;
                     }
                     match deadline {
@@ -536,6 +563,18 @@ impl Harness {
                 let index = usize::from(*index) % frame.len();
                 frame[index] ^= mask;
                 frame
+            }
+            Answer::Long {
+                seed,
+                exception,
+                extra,
+            } => {
+                let mut pdu = match exception {
+                    true => vec![call.kind.function() | 0x80, *seed],
+                    false => right(seed),
+                };
+                pdu = padded(&pdu, extra % 4 + 1);
+                self.frame(tx_id, call.unit, &pdu)
             }
             Answer::Cut { seed, length } => {
                 let mut frame = self.frame(tx_id, call.unit, &right(seed));
@@ -691,6 +730,7 @@ impl Harness {
             End::Disconnected => EndReason::Disconnected,
             End::Disabled => EndReason::Disabled,
             End::Shutdown => EndReason::Shutdown,
+            End::Failed => EndReason::Io(ErrorKind::BrokenPipe.into()),
         });
         self.client.end(reason);
         let expected = self.sent.map(|_| {
@@ -700,6 +740,7 @@ impl Harness {
                 }
                 EndReason::Fault(_) => RequestErrorKind::BadFrame,
                 EndReason::Shutdown => RequestErrorKind::Shutdown,
+                EndReason::Io(_) => RequestErrorKind::Io,
                 _ => RequestErrorKind::NoConnection,
             })
         });

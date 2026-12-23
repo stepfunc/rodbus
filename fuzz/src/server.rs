@@ -28,9 +28,10 @@ use rodbus_core::server::{
     WriteRegisters,
 };
 
-use crate::log;
+use crate::log::{self, Level};
 use crate::wire::{
-    coils, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count, Pipe, Stream,
+    coils, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count, Pace, Pipe,
+    Stream,
 };
 
 /// What the harness does in one run
@@ -42,7 +43,10 @@ pub struct Case {
     denied: u8,
     /// an address at which every handler fails
     broken: Address,
-    chunks: Vec<u8>,
+    /// the exception it fails with
+    exception: u8,
+    log: Level,
+    pace: Pace,
     steps: Vec<Step>,
 }
 
@@ -148,14 +152,16 @@ fn unit(choice: u8) -> u8 {
 #[derive(Clone, Debug, PartialEq)]
 struct Memory {
     broken: u16,
+    exception: u8,
     coils: BTreeMap<u16, bool>,
     registers: BTreeMap<u16, u16>,
 }
 
 impl Memory {
-    fn new(broken: u16) -> Self {
+    fn new(broken: u16, exception: u8) -> Self {
         Self {
             broken,
+            exception,
             coils: BTreeMap::new(),
             registers: BTreeMap::new(),
         }
@@ -177,7 +183,7 @@ impl Memory {
 
     fn check(&self, address: u16) -> Result<(), ExceptionCode> {
         if address == self.broken {
-            Err(ExceptionCode::ServerDeviceFailure)
+            Err(ExceptionCode::from(self.exception))
         } else {
             Ok(())
         }
@@ -286,7 +292,6 @@ impl Unit for One<'_> {
 const ILLEGAL_FUNCTION: u8 = 1;
 const ILLEGAL_DATA_ADDRESS: u8 = 2;
 const ILLEGAL_DATA_VALUE: u8 = 3;
-const SERVER_DEVICE_FAILURE: u8 = 4;
 
 /// What follows the function code of the reply to `pdu`, or its exception code, once the request was
 /// applied to `memory` (MODBUS Application Protocol Specification V1.1b3 6 and 7)
@@ -372,7 +377,7 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
         }
     }
     if fails {
-        return Err(SERVER_DEVICE_FAILURE);
+        return Err(memory.exception);
     }
     Ok(reply)
 }
@@ -414,14 +419,14 @@ impl Harness {
             (true, false) => Server::rtu(1200),
             (true, true) => Server::rtu(115_200),
         };
-        server.set_decode_level(log::everything());
+        server.set_decode_level(log::install(&case.log));
         let units: BTreeMap<_, _> = [1, 2, 255]
-            .map(|id| (id, Memory::new(case.broken.0)))
+            .map(|id| (id, Memory::new(case.broken.0, case.exception)))
             .into();
         Self {
             serial: case.serial,
             server,
-            pipe: Pipe::new(&case.chunks),
+            pipe: Pipe::new(&case.pace),
             sent: Vec::new(),
             closed: false,
             expected: units.clone(),
@@ -438,9 +443,10 @@ impl Harness {
     fn run_until(&mut self, end: Duration) {
         let end = self.pipe.after(end);
         while !self.closed {
-            self.pipe.count_poll();
+            let skip = self.pipe.count_poll();
             let now = self.pipe.now;
             match self.server.poll(now) {
+                Action::Transmit { .. } | Action::Input { .. } if skip => {}
                 Action::Transmit { tx, .. } => {
                     self.sent.push(tx.chunk().to_vec());
                     tx.written(now);
@@ -450,7 +456,7 @@ impl Harness {
                     wait: Wait::Read { read, deadline, .. },
                     ..
                 } => {
-                    if self.pipe.read(read) {
+                    if self.pipe.read(read, skip) {
                         continue;
                     }
                     match deadline {
@@ -617,7 +623,7 @@ mod tests {
 
     #[test]
     fn the_model_answers_as_the_standard_says() {
-        let memory = &mut Memory::new(100);
+        let memory = &mut Memory::new(100, 4);
         assert_eq!(
             answer(1, &[0, 0, 0, 10], memory, 0),
             Ok(vec![2, 0b0100_1001, 0b10])
@@ -634,10 +640,7 @@ mod tests {
             answer(3, &[0xFF, 0xFF, 0, 2], memory, 0),
             Err(ILLEGAL_DATA_ADDRESS)
         );
-        assert_eq!(
-            answer(3, &[0, 100, 0, 1], memory, 0),
-            Err(SERVER_DEVICE_FAILURE)
-        );
+        assert_eq!(answer(3, &[0, 100, 0, 1], memory, 0), Err(4));
         assert_eq!(answer(3, &[0, 1, 0, 2], memory, 3), Err(ILLEGAL_FUNCTION));
         assert_eq!(
             answer(15, &[0, 1, 0, 2, 1, 0b01], memory, 0),

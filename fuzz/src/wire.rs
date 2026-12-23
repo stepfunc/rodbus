@@ -105,21 +105,32 @@ impl Stream {
     }
 }
 
+/// How a session's I/O goes, over and over
+#[derive(Arbitrary, Debug)]
+pub(crate) struct Pace {
+    /// how many bytes each read takes
+    chunks: Vec<u8>,
+    /// whether what a poll asks for isn't done, a bit for each poll: the next must ask for it again
+    skips: u8,
+}
+
 /// The bytes on their way to a session, and its clock
 pub(crate) struct Pipe {
     pending: VecDeque<u8>,
-    /// how many bytes each read takes, over and over
     chunks: Vec<u8>,
+    skips: u8,
     reads: usize,
     polls: usize,
     pub(crate) now: MonotonicTime,
 }
 
 impl Pipe {
-    pub(crate) fn new(chunks: &[u8]) -> Self {
+    pub(crate) fn new(pace: &Pace) -> Self {
         Self {
             pending: VecDeque::new(),
-            chunks: chunks.to_vec(),
+            chunks: pace.chunks.clone(),
+            // some polls are answered, or the session would never go on
+            skips: pace.skips & 0x7F,
             reads: 0,
             polls: 0,
             now: MonotonicTime::default(),
@@ -131,10 +142,12 @@ impl Pipe {
         self.polls = 0;
     }
 
-    /// Count a poll, which a session that is stuck makes too many of
-    pub(crate) fn count_poll(&mut self) {
+    /// Count a poll, which a session that is stuck makes too many of, and return whether to skip what
+    /// it asks for
+    pub(crate) fn count_poll(&mut self) -> bool {
         self.polls += 1;
         assert!(self.polls < MAX_POLLS, "the session is stuck");
+        self.skips >> (self.polls % 8) & 1 == 1
     }
 
     /// The time `duration` from now
@@ -148,10 +161,11 @@ impl Pipe {
         self.polls = 0;
     }
 
-    /// Read what is pending into the space `read` lends, and return whether anything was
-    pub(crate) fn read<C: Core>(&mut self, mut read: Read<'_, C>) -> bool {
-        if self.pending.is_empty() {
-            return false;
+    /// Read what is pending into the space `read` lends, unless this poll is to `skip`, and return
+    /// whether anything was pending
+    pub(crate) fn read<C: Core>(&mut self, mut read: Read<'_, C>, skip: bool) -> bool {
+        if self.pending.is_empty() || skip {
+            return !self.pending.is_empty();
         }
         let chunk = match self.chunks.len() {
             0 => usize::MAX,
