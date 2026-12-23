@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use std::vec;
 
 use rodbus_core::app::{
-    AddressRange, BitIterator, Indexed, InvalidRequest, ReadBitsRange, ReadRegistersRange,
+    AddressRange, BitIterator, Indexed, InvalidRequest, Period, ReadBitsRange, ReadRegistersRange,
     RegisterIterator, RequestError, UnitId,
 };
 use rodbus_core::client::{
@@ -43,7 +43,7 @@ use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 const SERVER: &str = "127.0.0.1:5020";
 
 /// How long the server has to answer a request, from when it was sent
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
+const RESPONSE_TIMEOUT: Period = Period::from_secs(1);
 
 /// How long the socket may take none of a request's bytes
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);

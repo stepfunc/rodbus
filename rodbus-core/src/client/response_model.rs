@@ -6,11 +6,11 @@
 
 //! The responses the client accepts and refuses, and what each completes its request with
 
-use ::core::time::Duration;
 use alloc::borrow::Cow;
 
 use super::*;
 use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
+use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::decode::AppDecodeLevel;
@@ -62,10 +62,10 @@ enum Outcome {
 /// with the error `handle_response` returns if it's refused
 fn exchange<T, F>(make: F, wrap: fn(T) -> Outcome, payload: &[u8]) -> Outcome
 where
-    F: FnOnce(UnitId, Duration, Results<T>) -> Request<Recorded>,
+    F: FnOnce(UnitId, Period, Results<T>) -> Request<Recorded>,
 {
     let results = Results::new();
-    let request = make(UnitId::new(1), TIMEOUT, results.sink());
+    let request = make(UnitId::new(1), Period::saturating(TIMEOUT), results.sink());
     let result = request.handle_response(payload, AppDecodeLevel::Nothing);
     let mut delivered = results.take().into_iter().map(|x| x.map(wrap));
     match (result, delivered.next(), delivered.next()) {

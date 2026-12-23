@@ -12,6 +12,7 @@ use alloc::collections::VecDeque;
 use core::time::Duration;
 
 use crate::app::error::{RequestError, RequestErrorDetail};
+use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
 use crate::client::{Action, Client, Recorded, Request, Results};
 use crate::driver::{Fault, MonotonicTime, Wait};
@@ -35,7 +36,7 @@ pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
 }
 
 /// A read of the holding register at 0x10 from `unit` with `timeout`, whose result goes to `reads`
-pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request<Recorded> {
+pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Period) -> Request<Recorded> {
     let range = AddressRange::try_from(0x10, 1).unwrap();
     Request::read_holding_registers(
         UnitId::new(unit),
@@ -47,7 +48,7 @@ pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Duration) -> Request
 
 /// [`read_within`] with [`TIMEOUT`]
 pub(super) fn read(reads: &Reads, unit: u8) -> Request<Recorded> {
-    read_within(reads, unit, TIMEOUT)
+    read_within(reads, unit, Period::saturating(TIMEOUT))
 }
 
 /// A client core, the requests queued for it, the bytes it wrote, and the time

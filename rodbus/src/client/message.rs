@@ -212,19 +212,19 @@ impl<V: ReadValues> From<ReadSender<V>> for ReadPromise<V> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use tokio::sync::oneshot;
 
     use rodbus_core::app::{
-        AddressRange, ExceptionCode, ReadBitsRange, ReadRegistersRange, RequestErrorKind, UnitId,
+        AddressRange, ExceptionCode, Period, ReadBitsRange, ReadRegistersRange, RequestErrorKind,
+        UnitId,
     };
 
     use super::*;
     use crate::client::test_support::{answer, Completions};
 
     const UNIT: UnitId = UnitId { value: 1 };
-    const TIMEOUT: Duration = Duration::from_secs(1);
+    const TIMEOUT: Period = Period::from_secs(1);
 
     fn read_coils(promise: BitsPromise) -> Request {
         let range = AddressRange::try_from(7, 2).unwrap();

@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::time::Duration;
-
 use tokio::sync::mpsc::error::TrySendError;
 
 use rodbus_core::app::{ReadBitsRange, ReadRegistersRange};
@@ -15,8 +13,8 @@ use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Re
 use crate::client::queue::Sender;
 use crate::client::{Channel, RequestParam, WriteMultiple};
 use crate::{
-    AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, RegisterIterator, RequestError,
-    UnitId,
+    AddressRange, BitIterator, DecodeLevel, Indexed, InvalidRange, Period, RegisterIterator,
+    RequestError, UnitId,
 };
 
 /// Callback-based, non-async session used only in combination with the FFI library.
@@ -208,7 +206,7 @@ impl FfiChannel {
     /// `make` runs only once there is room for the request
     fn queue<F>(&mut self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
     where
-        F: FnOnce(UnitId, Duration) -> Request,
+        F: FnOnce(UnitId, Period) -> Request,
     {
         self.send(|| Command::Request(make(param.id, param.response_timeout)))
     }
@@ -231,6 +229,8 @@ impl From<InvalidRange> for FfiChannelError {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tokio::sync::mpsc::error::TryRecvError;
 
     use rodbus_core::decode::AppDecodeLevel;
@@ -258,7 +258,7 @@ mod tests {
     }
 
     fn param() -> RequestParam {
-        RequestParam::new(UnitId::new(1), Duration::from_secs(1))
+        RequestParam::new(UnitId::new(1), Period::from_secs(1))
     }
 
     fn range(start: u16, count: u16) -> AddressRange {
@@ -505,7 +505,7 @@ mod tests {
     #[test]
     fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
         let timeout = Duration::from_millis(7300);
-        let param = RequestParam::new(UnitId::new(0x82), timeout);
+        let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
         let (mut channel, mut rx) = channel(1);
         assert_eq!(
             outcome(channel.read_coils(param, range(0, 1), |_| {})),

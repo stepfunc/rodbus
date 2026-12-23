@@ -68,7 +68,6 @@
 //!use rodbus::client::*;
 //!
 //!use std::net::SocketAddr;
-//!use std::time::Duration;
 //!use std::str::FromStr;
 //!
 //!
@@ -83,7 +82,7 @@
 //!
 //!    let param = RequestParam::new(
 //!        UnitId::new(0x02),
-//!        Duration::from_secs(1),
+//!        Period::from_secs(1),
 //!    );
 //!
 //!    // try to poll for some coils every 3 seconds

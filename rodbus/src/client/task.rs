@@ -316,7 +316,9 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
-    use rodbus_core::app::{AddressRange, ExceptionCode, RequestError, RequestErrorKind, UnitId};
+    use rodbus_core::app::{
+        AddressRange, ExceptionCode, Period, RequestError, RequestErrorKind, UnitId,
+    };
     use rodbus_core::decode::AppDecodeLevel;
 
     use super::*;
@@ -479,7 +481,7 @@ mod tests {
         tokio::spawn(async move {
             channel
                 .read_holding_registers(
-                    RequestParam::new(UnitId::new(unit), timeout),
+                    RequestParam::new(UnitId::new(unit), Period::saturating(timeout)),
                     AddressRange::try_from(0x10, 1).unwrap(),
                 )
                 .await
@@ -517,7 +519,7 @@ mod tests {
     async fn each_request_method_sends_its_request_and_returns_what_was_answered() {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().decode(decode_every_layer()).spawn();
-            let to = |unit| RequestParam::new(UnitId::new(unit), TIMEOUT);
+            let to = |unit| RequestParam::new(UnitId::new(unit), Period::saturating(TIMEOUT));
             let range = |start, count| AddressRange::try_from(start, count).unwrap();
 
             let result = session
@@ -623,7 +625,7 @@ mod tests {
 
             // the echo of a write of no registers
             let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
-            let param = RequestParam::new(UnitId::new(1), TIMEOUT);
+            let param = RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT));
             let result = session
                 .exchange(
                     channel.write_multiple_registers(param, registers),

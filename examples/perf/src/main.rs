@@ -9,7 +9,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::str::FromStr;
-use std::time::Duration;
 
 use rodbus::client::*;
 use rodbus::constants::limits::MAX_READ_REGISTERS_COUNT;
@@ -109,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(task.run());
         channel.enable();
         wait_for_connected(&mut rx).await;
-        let params = RequestParam::new(UnitId::new(1), Duration::from_secs(1));
+        let params = RequestParam::new(UnitId::new(1), Period::from_secs(1));
 
         channels.push((channel, params));
     }

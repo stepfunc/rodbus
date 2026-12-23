@@ -1182,7 +1182,12 @@ mod tests {
                 let handle = client.channel.clone();
                 let promise = Promise::new(move |_| stop(&handle, reason));
                 let coil = crate::Indexed::new(7, true);
-                let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+                let request = Request::write_single_coil(
+                    UnitId::new(1),
+                    Period::saturating(NEVER),
+                    coil,
+                    promise,
+                );
                 client
                     .channel
                     .tx
@@ -1277,7 +1282,12 @@ mod tests {
             let completions = Completions::new();
             let promise = Promise::new(completions.callback());
             let coil = crate::Indexed::new(7, true);
-            let request = Request::write_single_coil(UnitId::new(1), NEVER, coil, promise);
+            let request = Request::write_single_coil(
+                UnitId::new(1),
+                Period::saturating(NEVER),
+                coil,
+                promise,
+            );
             channel.tx.send(Command::Request(request)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();

@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::time::Duration;
 
 use tracing::{Instrument, Span};
 
@@ -17,7 +16,7 @@ use rodbus_core::client::{LimitedWrite, WriteMultiple};
 use crate::client::connection::run_connection;
 use crate::client::message::{Command, Request};
 use crate::client::queue::Sender;
-use crate::DecodeLevel;
+use crate::{DecodeLevel, Period};
 
 /// How many requests a client built without `max_queued_requests` queues
 pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: usize = 16;
@@ -89,31 +88,27 @@ impl ClientTask {
     }
 }
 
-/// Request parameters to dispatch the request to the proper device
+/// Request parameters: the unit ID of the target device, and the response timeout
+///
+/// The timeout starts once the request was sent, which on a serial port is after the delay between
+/// frames and the time the request takes on the line, estimated from the baud rate. A response that
+/// doesn't arrive in time is [`RequestErrorKind::ResponseTimeout`].
+///
+/// Sending has a limit of its own: a request that can't be written within 30 seconds fails with
+/// [`RequestErrorKind::Io`], and the connection (or serial port) is closed and reopened, whatever
+/// the channel's limit on consecutive response timeouts.
+///
+/// [`RequestErrorKind::ResponseTimeout`]: crate::RequestErrorKind::ResponseTimeout
+/// [`RequestErrorKind::Io`]: crate::RequestErrorKind::Io
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestParam {
-    /// Unit ID of the target device
-    pub id: UnitId,
-    /// Response timeout
-    ///
-    /// It starts once the request was sent, which on a serial port is after the delay between
-    /// frames and the time the request takes on the line, estimated from the baud rate. A response
-    /// that doesn't arrive in time is [`RequestErrorKind::ResponseTimeout`].
-    ///
-    /// Sending has a limit of its own: a request that can't be written within 30 seconds fails with
-    /// [`RequestErrorKind::Io`], and the connection (or serial port) is closed and reopened,
-    /// whatever the channel's limit on consecutive response timeouts.
-    ///
-    /// A zero timeout is replaced by one millisecond; any other duration is used as given.
-    ///
-    /// [`RequestErrorKind::ResponseTimeout`]: crate::RequestErrorKind::ResponseTimeout
-    /// [`RequestErrorKind::Io`]: crate::RequestErrorKind::Io
-    pub response_timeout: Duration,
+    pub(super) id: UnitId,
+    pub(super) response_timeout: Period,
 }
 
 impl RequestParam {
-    /// Create a new `RequestParam` from a `UnitId` and a [`response_timeout`](Self::response_timeout)
-    pub fn new(id: UnitId, response_timeout: Duration) -> Self {
+    /// Create a new `RequestParam` from a `UnitId` and a response timeout
+    pub fn new(id: UnitId, response_timeout: Period) -> Self {
         Self {
             id,
             response_timeout,
@@ -294,7 +289,7 @@ impl Channel {
     ) -> Result<T, RequestError>
     where
         P: From<tokio::sync::oneshot::Sender<Result<T, RequestError>>>,
-        F: FnOnce(UnitId, Duration, I, P) -> Request,
+        F: FnOnce(UnitId, Period, I, P) -> Request,
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = make(param.id, param.response_timeout, input, P::from(tx));
@@ -306,6 +301,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
+    use std::time::Duration;
 
     use tokio::sync::mpsc::error::TryRecvError;
 
@@ -317,7 +313,7 @@ mod tests {
     use crate::common::test_support::watchdog;
 
     fn param() -> RequestParam {
-        RequestParam::new(UnitId::new(1), Duration::from_secs(1))
+        RequestParam::new(UnitId::new(1), Period::from_secs(1))
     }
 
     fn range(start: u16, count: u16) -> AddressRange {
@@ -487,36 +483,22 @@ mod tests {
         .await;
     }
 
-    /// The timeout of the request a read with `response_timeout` puts in the queue
-    async fn queued_timeout(response_timeout: Duration) -> Option<Duration> {
-        let (channel, mut rx) = channel();
-        let param = RequestParam::new(UnitId::new(1), response_timeout);
-        let queued = async {
-            // the request, dropped unanswered, fails the read with Shutdown
-            match rx.queue.recv().await {
-                Some(Command::Request(request)) => test_support::unit_and_timeout(request).1,
-                _ => None,
-            }
-        };
-        let (_, timeout) = tokio::join!(
-            channel.read_coils(param, AddressRange::try_from(0, 1).unwrap()),
-            queued
-        );
-        timeout
-    }
-
+    // catches a request made for another unit or with another timeout than its parameters say, in the
+    // one place every method makes its request
     #[tokio::test]
-    async fn a_zero_response_timeout_is_queued_as_one_millisecond() {
+    async fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
         watchdog(async {
-            let cases = [
-                (Duration::ZERO, Duration::from_millis(1)),
-                (Duration::from_nanos(1), Duration::from_nanos(1)),
-                (Duration::from_secs(1), Duration::from_secs(1)),
-                (Duration::MAX, Duration::MAX),
-            ];
-            for (given, queued) in cases {
-                assert_eq!(queued_timeout(given).await, Some(queued), "{given:?}");
-            }
+            let (channel, mut rx) = channel();
+            let param = RequestParam::new(UnitId::new(0x82), Period::from_millis(7300));
+            let queued = async {
+                // the request, dropped unanswered, fails the read with Shutdown
+                match rx.queue.recv().await {
+                    Some(Command::Request(request)) => test_support::unit_and_timeout(request),
+                    _ => panic!("the read queued no request"),
+                }
+            };
+            let (_, sent) = tokio::join!(channel.read_coils(param, range(0, 1)), queued);
+            assert_eq!(sent, (0x82, Some(Duration::from_millis(7300))));
         })
         .await;
     }

@@ -9,7 +9,7 @@ use crate::ffi::ParamError;
 use rodbus::client::{
     ClientState, FfiChannel, FfiChannelError, HostAddr, Listener, RequestParam, WriteMultiple,
 };
-use rodbus::{AddressRange, MaybeAsync, UnitId};
+use rodbus::{AddressRange, MaybeAsync, Period, UnitId};
 use std::net::IpAddr;
 
 pub struct ClientChannel {
@@ -437,9 +437,9 @@ impl From<FfiChannelError> for ParamError {
 
 impl From<ffi::RequestParam> for RequestParam {
     fn from(value: ffi::RequestParam) -> Self {
-        Self {
-            id: UnitId::new(value.unit_id),
-            response_timeout: value.timeout(),
-        }
+        Self::new(
+            UnitId::new(value.unit_id),
+            Period::saturating(value.timeout()),
+        )
     }
 }
