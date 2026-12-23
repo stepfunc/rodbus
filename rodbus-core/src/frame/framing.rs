@@ -309,41 +309,26 @@ pub(crate) fn format<T: Serialize>(
     }
 }
 
-/// Logs each frame a [`FrameWriter`] formats
-pub(crate) trait TxLog: Copy {
-    /// Log a frame of `function` with `body`, whose serialized body is `pdu_body` and whose
-    /// bytes are `frame`
-    fn sent<T: Loggable>(
-        self,
-        function: FunctionField,
-        body: &T,
-        pdu_body: &[u8],
-        frame_type: FrameType,
-        frame: &[u8],
-    );
-}
+/// Log at `level` a frame of `function` with `body`, whose serialized body is `pdu_body` and whose
+/// bytes are `frame`
+fn log_sent<T: Loggable>(
+    level: DecodeLevel,
+    function: FunctionField,
+    body: &T,
+    pdu_body: &[u8],
+    frame_type: FrameType,
+    frame: &[u8],
+) {
+    if level.application.enabled() {
+        info!(
+            "PDU TX - {} {}",
+            function,
+            from_fn(|f| body.log(pdu_body, level.application, f))
+        );
+    }
 
-/// A session's decode level logs its frames as it is configured to
-impl TxLog for DecodeLevel {
-    fn sent<T: Loggable>(
-        self,
-        function: FunctionField,
-        body: &T,
-        pdu_body: &[u8],
-        frame_type: FrameType,
-        frame: &[u8],
-    ) {
-        if self.application.enabled() {
-            info!(
-                "PDU TX - {} {}",
-                function,
-                from_fn(|f| body.log(pdu_body, self.application, f))
-            );
-        }
-
-        if self.frame.enabled() {
-            frame_type.log("TX", self.frame, frame);
-        }
+    if level.frame.enabled() {
+        frame_type.log("TX", level.frame, frame);
     }
 }
 
@@ -410,52 +395,15 @@ impl FrameWriter {
         }
     }
 
-    pub(crate) fn format_reply<T, L>(
-        &mut self,
-        header: FrameHeader,
-        function: FunctionCode,
-        body: &T,
-        log: L,
-    ) -> Result<&[u8], FormatError>
-    where
-        T: Serialize + Loggable,
-        L: TxLog,
-    {
-        match self.format_generic(header, FunctionField::Valid(function), body, log) {
-            Ok(len) => Ok(self.frame(len)),
-            Err(FormatError::Exception(ex)) => {
-                self.format_ex(header, ExceptionFor::Function(function), ex, log)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Format a request with `header`, returning its bytes
-    pub(crate) fn format_request<T, L>(
-        &mut self,
-        header: FrameHeader,
-        function: FunctionCode,
-        body: &T,
-        log: L,
-    ) -> Result<&[u8], FormatError>
-    where
-        T: Serialize + Loggable,
-        L: TxLog,
-    {
-        let len = self.format_generic(header, FunctionField::Valid(function), body, log)?;
-        Ok(self.frame(len))
-    }
-
-    pub(crate) fn format_ex<L: TxLog>(
+    /// Format the frame of an exception reply, returning its length
+    pub(crate) fn format_ex(
         &mut self,
         header: FrameHeader,
         function: ExceptionFor,
         ex: ExceptionCode,
-        log: L,
-    ) -> Result<&[u8], FormatError> {
-        let len = self.format_generic(header, function.into(), &ex, log)?;
-
-        Ok(self.frame(len))
+        level: DecodeLevel,
+    ) -> Result<usize, FormatError> {
+        self.format(header, function.into(), &ex, level)
     }
 
     /// The first `len` bytes of the buffer, where the last frame was formatted
@@ -463,17 +411,14 @@ impl FrameWriter {
         self.buffer.get(..len).unwrap_or_default()
     }
 
-    fn format_generic<T, L>(
+    /// Format a frame of `function` with `body`, returning its length
+    pub(crate) fn format<T: Serialize + Loggable>(
         &mut self,
         header: FrameHeader,
         function: FunctionField,
         body: &T,
-        log: L,
-    ) -> Result<usize, FormatError>
-    where
-        T: Serialize + Loggable,
-        L: TxLog,
-    {
+        level: DecodeLevel,
+    ) -> Result<usize, FormatError> {
         let (frame_type, len, pdu_body) = {
             let mut cursor = WriteCursor::new(self.buffer.as_mut());
             let info = format(&mut cursor, header, function, body)?;
@@ -482,7 +427,7 @@ impl FrameWriter {
             (info.frame_type, end, pdu_body)
         };
 
-        log.sent(function, body, pdu_body, frame_type, self.frame(len));
+        log_sent(level, function, body, pdu_body, frame_type, self.frame(len));
 
         Ok(len)
     }
@@ -647,18 +592,16 @@ mod tests {
         assert_eq!(tx_id.next(), TxId::new(1));
     }
 
-    /// A reply body that writes two bytes and then fails with its error
-    struct FailsAfterTwoBytes(FormatError);
+    /// A body that can't be formatted
+    struct Fails(FormatError);
 
-    impl Serialize for FailsAfterTwoBytes {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-            cursor.write_u8(0x02)?;
-            cursor.write_u8(0xAA)?;
+    impl Serialize for Fails {
+        fn serialize(&self, _cursor: &mut WriteCursor) -> Result<(), FormatError> {
             Err(self.0)
         }
     }
 
-    impl Loggable for FailsAfterTwoBytes {
+    impl Loggable for Fails {
         fn log(
             &self,
             _bytes: &[u8],
@@ -669,47 +612,14 @@ mod tests {
         }
     }
 
-    fn format_failing_reply(
-        writer: &mut FrameWriter,
-        header: FrameHeader,
-        error: FormatError,
-    ) -> Result<&[u8], FormatError> {
-        writer.format_reply(
-            header,
-            FunctionCode::ReadHoldingRegisters,
-            &FailsAfterTwoBytes(error),
-            DecodeLevel::nothing(),
-        )
-    }
-
+    // catches a writer that sends what it formatted before a body failed, or loses the error
     #[test]
-    fn format_reply_returns_a_body_error_that_isnt_an_exception() {
+    fn a_body_that_fails_is_reported_with_its_error() {
         let error = FormatError::Internal(crate::app::error::InternalError::BadSeekOperation);
         let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
-        assert_eq!(
-            format_failing_reply(&mut FrameWriter::new(), header, error),
-            Err(error)
-        );
-    }
-
-    #[test]
-    fn format_reply_replaces_a_partial_body_with_an_mbap_exception_frame() {
-        let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
-        let error = FormatError::Exception(ExceptionCode::IllegalDataAddress);
-        assert_eq!(
-            format_failing_reply(&mut FrameWriter::new(), header, error),
-            Ok(&[0x00, 0x07, 0x00, 0x00, 0x00, 0x03, 0x01, 0x83, 0x02][..])
-        );
-    }
-
-    #[test]
-    fn format_reply_replaces_a_partial_body_with_an_rtu_exception_frame() {
-        let header = FrameHeader::new_rtu_header(FrameDestination::UnitId(UnitId::new(1)));
-        let error = FormatError::Exception(ExceptionCode::IllegalDataAddress);
-        // the CRC of 01 83 02 is 0xF1C0, low byte first
-        assert_eq!(
-            format_failing_reply(&mut FrameWriter::new(), header, error),
-            Ok(&[0x01, 0x83, 0x02, 0xC0, 0xF1][..])
-        );
+        let function = FunctionField::Valid(FunctionCode::ReadHoldingRegisters);
+        let result =
+            FrameWriter::new().format(header, function, &Fails(error), DecodeLevel::nothing());
+        assert_eq!(result, Err(error));
     }
 }

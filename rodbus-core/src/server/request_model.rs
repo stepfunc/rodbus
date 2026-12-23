@@ -22,7 +22,7 @@ use crate::app::error::{AduParseError, InvalidRange};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::types::{AddressRange, Indexed};
-use crate::server::request::{BadValue, Rejection, Request, WriteRequest};
+use crate::server::request::{Rejection, Request, WriteRequest};
 
 const FUNCTIONS: [FunctionCode; 8] = [
     FunctionCode::ReadCoils,
@@ -230,7 +230,10 @@ fn check(function: FunctionCode, body: &[u8]) -> Result<(), TestCaseError> {
             if let (Fault::PastTheEnd, [a, b, c, d, ..]) = (fault, body) {
                 let start = u16::from_be_bytes([*a, *b]);
                 let count = u16::from_be_bytes([*c, *d]);
-                prop_assert_eq!(rejection, Rejection::Address { start, count });
+                prop_assert_eq!(
+                    rejection,
+                    Rejection::Range(InvalidRange::AddressOverflow(start, count))
+                );
             }
         }
         (parsed, expected) => {
@@ -501,19 +504,13 @@ fn the_values_are_checked_before_the_address_they_reach() {
     use Answer::{Accepted, Refused};
     use ExceptionCode::{IllegalDataAddress, IllegalDataValue};
 
-    let too_many = |count, limit| {
-        Rejection::Value(BadValue::Range(InvalidRange::CountTooLargeForType(
-            count, limit,
-        )))
-    };
-    let format = |err| Rejection::Value(BadValue::Format(err));
+    let too_many =
+        |count, limit| Rejection::Range(InvalidRange::CountTooLargeForType(count, limit));
+    let format = Rejection::Format;
     let past_the_end = Refused(
         IllegalDataAddress,
         Fault::PastTheEnd,
-        Rejection::Address {
-            start: 0xFFFF,
-            count: 2,
-        },
+        Rejection::Range(InvalidRange::AddressOverflow(0xFFFF, 2)),
     );
 
     let rows: [(FunctionCode, Vec<u8>, Answer); 21] = [
@@ -669,7 +666,7 @@ fn the_values_are_checked_before_the_address_they_reach() {
             Refused(
                 IllegalDataValue,
                 Fault::QuantityZero,
-                Rejection::Value(BadValue::Range(InvalidRange::CountOfZero)),
+                Rejection::Range(InvalidRange::CountOfZero),
             ),
         ),
         // 6.5: a coil is on or off

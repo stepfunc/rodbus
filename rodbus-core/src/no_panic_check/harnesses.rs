@@ -286,10 +286,10 @@ fn requested(
     header: FrameHeader,
     details: &RequestDetails<Recorded>,
 ) -> usize {
-    match writer.format_request(header, details.function(), details, decode_level()) {
-        Ok(frame) => frame.len(),
-        Err(_) => 0,
-    }
+    let function = FunctionField::Valid(details.function());
+    writer
+        .format(header, function, details, decode_level())
+        .unwrap_or(0)
 }
 
 /// the request a client sends for `function`, with a range or values from the input

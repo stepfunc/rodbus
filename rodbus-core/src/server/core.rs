@@ -237,28 +237,25 @@ fn reply<N: Unit>(
     writer: &mut FrameWriter,
     decode: DecodeLevel,
 ) -> Result<Option<usize>, FormatError> {
-    let reply = match parse(pdu, decode) {
-        Ok(request) => match unit.authorize(request.kind()) {
-            Authorization::Allow => unit.with_handler(|handler| {
-                request
-                    .get_reply(header, handler, writer, decode)
-                    .map(<[u8]>::len)
-            }),
-            Authorization::Deny => writer
-                .format_ex(
-                    header,
-                    ExceptionFor::Function(request.get_function()),
-                    ExceptionCode::IllegalFunction,
-                    decode,
-                )
-                .map(<[u8]>::len),
-        },
+    let (function, result) = match parse(pdu, decode) {
+        Ok(request) => {
+            let result = match unit.authorize(request.kind()) {
+                Authorization::Allow => {
+                    unit.with_handler(|handler| request.run(header, handler, writer, decode))
+                }
+                Authorization::Deny => Err(ExceptionCode::IllegalFunction.into()),
+            };
+            (ExceptionFor::Function(request.get_function()), result)
+        }
         Err(Refusal::Empty) => return Ok(None),
-        Err(Refusal::Exception(function, ex)) => writer
-            .format_ex(header, function, ex, decode)
-            .map(<[u8]>::len),
+        Err(Refusal::Exception(function, ex)) => (function, Err(ex.into())),
     };
-    reply.map(Some)
+    match result {
+        // whatever a read wrote before its handler failed is written over
+        Err(FormatError::Exception(ex)) => writer.format_ex(header, function, ex, decode),
+        reply => reply,
+    }
+    .map(Some)
 }
 
 /// Run the broadcast request in `pdu` on every unit: a write, which nothing answers, so a refused

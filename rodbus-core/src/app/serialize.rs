@@ -5,26 +5,22 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::exception::ExceptionCode;
-use crate::app::traits::{FormatError, Loggable, Parse, Serialize};
+use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{coil_to_u16, AddressRange, BitIterator, Indexed, RegisterIterator};
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::server::response::{BitWriter, RegisterWriter};
 
 use scursor::{ReadCursor, WriteCursor};
 
-/// Writes the value of type `T` that `payload` holds when `level` shows data headers, and nothing
-/// if the payload doesn't parse as one
-fn log_parsed<T: Parse + core::fmt::Display>(
-    payload: &[u8],
+/// Write `value` when `level` shows data headers
+fn log_header<T: core::fmt::Display>(
+    value: &T,
     level: crate::decode::AppDecodeLevel,
     f: &mut core::fmt::Formatter,
 ) -> core::fmt::Result {
     if level.data_headers() {
-        if let Ok(value) = T::parse(&mut ReadCursor::new(payload)) {
-            write!(f, "{value}")?;
-        }
+        write!(f, "{value}")?;
     }
-
     Ok(())
 }
 
@@ -39,11 +35,11 @@ impl Serialize for AddressRange {
 impl Loggable for AddressRange {
     fn log(
         &self,
-        payload: &[u8],
+        _payload: &[u8],
         level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        log_parsed::<Self>(payload, level, f)
+        log_header(self, level, f)
     }
 }
 
@@ -65,11 +61,11 @@ impl Serialize for Indexed<bool> {
 impl Loggable for Indexed<bool> {
     fn log(
         &self,
-        payload: &[u8],
+        _payload: &[u8],
         level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        log_parsed::<Self>(payload, level, f)
+        log_header(self, level, f)
     }
 }
 
@@ -84,11 +80,11 @@ impl Serialize for Indexed<u16> {
 impl Loggable for Indexed<u16> {
     fn log(
         &self,
-        payload: &[u8],
+        _payload: &[u8],
         level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        log_parsed::<Self>(payload, level, f)
+        log_header(self, level, f)
     }
 }
 
@@ -240,7 +236,7 @@ mod tests {
     use crate::client::requests::write_single::SingleWrite;
     use crate::client::WriteMultiple;
     use crate::client::{Recorded, RequestDetails, Results};
-    use crate::server::request::{BadValue, Rejection, Request, WriteRequest};
+    use crate::server::request::{Rejection, Request, WriteRequest};
     use crate::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
 
     fn bytes_of(value: &dyn Serialize) -> Vec<u8> {
@@ -426,9 +422,9 @@ mod tests {
     }
 
     /// The server's parser refuses `body` for `function` for `error`, which is answered with 03
-    fn check_refused(function: FunctionCode, body: &[u8], error: BadValue) {
+    fn check_refused(function: FunctionCode, body: &[u8], error: Rejection) {
         let refused = parse_with(function, body, |_| ()).err();
-        assert_eq!(refused, Some(Rejection::Value(error)));
+        assert_eq!(refused, Some(error));
         assert_eq!(
             refused.map(Rejection::exception),
             Some(crate::app::exception::ExceptionCode::IllegalDataValue)
@@ -457,7 +453,7 @@ mod tests {
             let mut body = layout.clone();
             body[4] = wrong;
             let error = AduParseError::InsufficientBytesForByteCount(wrong.into(), correct.into());
-            check_refused(function, &body, BadValue::Format(error));
+            check_refused(function, &body, Rejection::Format(error));
         }
 
         // the quantity is checked before the address, so this is refused for its quantity even
@@ -473,7 +469,7 @@ mod tests {
         check_refused(
             function,
             &multiple_layout(start, over, &too_many),
-            BadValue::Range(InvalidRange::CountTooLargeForType(over, T::LIMIT)),
+            Rejection::Range(InvalidRange::CountTooLargeForType(over, T::LIMIT)),
         );
     }
 
