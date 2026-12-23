@@ -35,7 +35,7 @@ pub(crate) struct TcpClientConfig {
     pub(crate) retry: Box<dyn RetryStrategy>,
     pub(crate) listener: Box<dyn Listener<ClientState>>,
     pub(crate) channel_logging: ChannelLoggingMode,
-    pub(crate) max_queued_requests: usize,
+    pub(crate) max_queued_requests: NonZeroUsize,
     pub(crate) decode_level: DecodeLevel,
     pub(crate) max_timeouts: Option<NonZeroUsize>,
 }

@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::num::NonZeroUsize;
+
 use tokio::sync::{mpsc, oneshot};
 
 use rodbus_core::app::{RequestError, Shutdown};
@@ -13,10 +15,10 @@ use crate::client::run_state::{run_state, RunControl, RunObserver};
 /// Create a queue from a channel's handles to its task, with the channel's run state, which starts
 /// disabled
 ///
-/// It holds up to `capacity` items, clamped to what tokio supports: at least 1 and at most
-/// [`tokio::sync::Semaphore::MAX_PERMITS`].
-pub(crate) fn bounded<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    let capacity = capacity.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
+/// It holds up to `capacity` items, and at most the [`tokio::sync::Semaphore::MAX_PERMITS`] that
+/// tokio supports.
+pub(crate) fn bounded<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
+    let capacity = capacity.get().min(tokio::sync::Semaphore::MAX_PERMITS);
     let (inner, queue) = mpsc::channel(capacity);
     let (control, run) = run_state();
     (Sender { inner, control }, Receiver { run, queue })
@@ -127,30 +129,20 @@ impl<T> Receiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::test_support::queue;
     use crate::common::test_support::watchdog;
 
     #[test]
-    fn a_capacity_of_zero_holds_one_item() {
-        let (tx, _rx) = bounded::<u8>(0);
-        assert_eq!(tx.inner.max_capacity(), 1);
-        assert_eq!(tx.inner.try_send(1), Ok(()));
-        assert_eq!(
-            tx.inner.try_send(2),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(2))
-        );
-    }
-
-    #[test]
     fn a_capacity_is_kept_up_to_the_largest_tokio_supports() {
-        assert_eq!(bounded::<u8>(16).0.inner.max_capacity(), 16);
+        assert_eq!(queue::<u8>(16).0.inner.max_capacity(), 16);
         let largest = tokio::sync::Semaphore::MAX_PERMITS;
-        assert_eq!(bounded::<u8>(largest).0.inner.max_capacity(), largest);
-        assert_eq!(bounded::<u8>(usize::MAX).0.inner.max_capacity(), largest);
+        assert_eq!(queue::<u8>(largest).0.inner.max_capacity(), largest);
+        assert_eq!(queue::<u8>(usize::MAX).0.inner.max_capacity(), largest);
     }
 
     #[tokio::test]
     async fn items_arrive_in_order() {
-        let (tx, mut rx) = bounded(2);
+        let (tx, mut rx) = queue(2);
         tx.send(1).await.unwrap();
         tx.send(2).await.unwrap();
         assert_eq!(rx.queue.recv().await, Some(1));
@@ -163,7 +155,7 @@ mod tests {
     // a shutdown that only the handle it was requested on knows of
     #[tokio::test]
     async fn a_send_after_a_shutdown_on_another_clone_fails_without_queuing() {
-        let (tx, mut rx) = bounded(1);
+        let (tx, mut rx) = queue(1);
         tx.clone().control().shutdown();
         assert_eq!(tx.send(1).await, Err(Shutdown));
         assert_eq!(rx.queue.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -177,7 +169,7 @@ mod tests {
     #[tokio::test]
     async fn a_reply_fails_when_the_receiver_is_dropped_without_a_drain() {
         watchdog(async {
-            let (tx, rx) = bounded::<Reply>(1);
+            let (tx, rx) = queue::<Reply>(1);
             let permit = tx.inner.reserve().await.unwrap();
             drop(rx);
             let (reply, caller) = oneshot::channel();
@@ -191,7 +183,7 @@ mod tests {
     #[tokio::test]
     async fn a_reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {
-            let (tx, mut rx) = bounded::<Reply>(1);
+            let (tx, mut rx) = queue::<Reply>(1);
             let (reply, caller) = oneshot::channel();
             tx.send(reply).await.unwrap();
             rx.queue.recv().await.unwrap().send(Ok(7)).unwrap();

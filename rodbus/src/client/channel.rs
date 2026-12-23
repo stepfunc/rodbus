@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 
 use tracing::{Instrument, Span};
 
@@ -19,7 +20,10 @@ use crate::client::queue::Sender;
 use crate::{DecodeLevel, Period};
 
 /// How many requests a client built without `max_queued_requests` queues
-pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: usize = 16;
+pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: NonZeroUsize = match NonZeroUsize::new(16) {
+    Some(max) => max,
+    None => NonZeroUsize::MIN,
+};
 
 /// Async channel used to make requests. The associated task is shutdown when every handle is
 /// dropped or [`Channel::shutdown`] is called.

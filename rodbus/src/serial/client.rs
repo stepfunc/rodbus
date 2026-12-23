@@ -47,7 +47,7 @@ pub struct RtuClient {
     retry: Box<dyn RetryStrategy>,
     listener: Box<dyn Listener<PortState>>,
     decode: DecodeLevel,
-    max_queued_requests: usize,
+    max_queued_requests: NonZeroUsize,
 }
 
 impl RtuClient {
@@ -100,7 +100,7 @@ impl RtuClient {
     /// Note: defaults to 16
     #[must_use]
     pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
-        self.max_queued_requests = max.get();
+        self.max_queued_requests = max;
         self
     }
 

@@ -103,7 +103,7 @@ impl TcpClient {
     /// Note: defaults to 16
     #[must_use]
     pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
-        self.config.max_queued_requests = max.get();
+        self.config.max_queued_requests = max;
         self
     }
 

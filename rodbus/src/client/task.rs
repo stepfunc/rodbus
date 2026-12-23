@@ -326,8 +326,7 @@ mod tests {
 
     use super::*;
     use crate::client::message::{Promise, Request};
-    use crate::client::queue::bounded;
-    use crate::client::test_support::{io_error, read_coils, stop};
+    use crate::client::test_support::{self, io_error, read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
@@ -387,8 +386,7 @@ mod tests {
 
         /// A client loop that isn't running, and a channel to it, which is enabled
         fn build(self) -> (Channel, ClientLoop) {
-            let (tx, mut rx) = bounded(16);
-            let channel = Channel { tx };
+            let (channel, mut rx) = test_support::channel(16);
             channel.enable();
             assert!(rx.run.begin());
             (channel, ClientLoop::new(rx, self.framing, self.decode))

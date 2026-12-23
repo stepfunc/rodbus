@@ -7,6 +7,7 @@
 //! Test helpers shared by the client's tests
 
 use std::io::{ErrorKind, Write};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use rodbus_core::client::{Action, Client};
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
 use crate::client::message::{BitsPromise, Command, Promises, Request};
-use crate::client::queue::{bounded, Receiver};
+use crate::client::queue::{bounded, Receiver, Sender};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
 use crate::common::test_support::mbap;
@@ -72,9 +73,14 @@ impl Completions<Vec<Indexed<u16>>> {
     }
 }
 
+/// A [`bounded`] queue of `capacity`, which isn't zero
+pub(crate) fn queue<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
+    bounded(NonZeroUsize::new(capacity).unwrap())
+}
+
 /// A [`Channel`] with no task and a queue of `capacity`: the test is the receiving end
 pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Command>) {
-    let (tx, rx) = bounded(capacity);
+    let (tx, rx) = queue(capacity);
     (Channel { tx }, rx)
 }
 
