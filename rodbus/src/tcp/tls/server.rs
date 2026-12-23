@@ -28,7 +28,10 @@ use crate::tcp::server::{Admission, TcpServerConnectionHandler};
 use crate::tcp::tls::{handshake, handshake_timeout, HandshakeError, MinTlsVersion, TlsError};
 use crate::UnitId;
 
-/// TLS configuration
+/// TLS configuration of a server
+///
+/// The server validates each client's certificate during the handshake, before the handshake's
+/// signature. The handshake fails if either is invalid.
 #[derive(Clone)]
 pub struct TlsServerConfig {
     inner: Arc<rustls::ServerConfig>,
@@ -44,10 +47,11 @@ impl TlsServerConfig {
     /// Create a TLS server configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///
-    /// Every client must present a certificate that the authority issued. The server doesn't check
-    /// the client's name.
+    /// Every client must present a certificate that chains to one of the authorities in
+    /// `peer_cert_path`, directly or through intermediate certificates that the client presents.
+    /// The server doesn't check the client's name.
     ///
-    /// * `peer_cert_path` - Path to the certificate(s) of the authority that verify the clients'
+    /// * `peer_cert_path` - Path to the certificate(s) of the trusted authorities
     /// * `local_cert_path` - Path to the server's certificate, and any intermediate ones
     /// * `private_key_path` - Path to the server's private key
     /// * `password` - Password of the private key, if it is encrypted

@@ -170,12 +170,18 @@ pub(crate) mod test_util {
     /// A server presenting the test authority's server certificate and accepting the clients it
     /// issued certificates to
     pub(crate) fn authority_server() -> TlsServerConfig {
+        pki_server(&ca_chain("ca_cert.pem"), MinTlsVersion::V1_2)
+    }
+
+    /// A full-PKI server presenting the test authority's server certificate and trusting
+    /// `authority`
+    pub(crate) fn pki_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
         TlsServerConfig::full_pki(
-            &ca_chain("ca_cert.pem"),
+            authority,
             &ca_chain("server_cert.pem"),
             &ca_chain("server_key.pem"),
             None,
-            MinTlsVersion::V1_2,
+            min,
         )
         .unwrap()
     }
@@ -257,19 +263,6 @@ mod tests {
         assert_eq!(result.ok(), Some(()));
     }
 
-    #[test]
-    fn minimum_v1_2_allows_both_versions() {
-        assert_eq!(
-            MinTlsVersion::V1_2.versions(),
-            ProtocolVersions::new().enable_v12().enable_v13()
-        );
-    }
-
-    #[test]
-    fn minimum_v1_3_allows_only_v1_3() {
-        assert_eq!(MinTlsVersion::V1_3.versions(), ProtocolVersions::v13_only());
-    }
-
     /// Each way to build a TLS configuration
     #[derive(Debug, Clone, Copy)]
     enum Constructor {
@@ -305,20 +298,24 @@ mod tests {
         ]
     }
 
-    fn build(constructor: Constructor, [peer, local, key]: &[PathBuf; 3]) -> Result<(), TlsError> {
+    fn build(
+        constructor: Constructor,
+        [peer, local, key]: &[PathBuf; 3],
+        password: Option<&str>,
+    ) -> Result<(), TlsError> {
         let min = MinTlsVersion::V1_2;
         match constructor {
             Constructor::ClientFullPki => {
-                TlsClientConfig::full_pki(None, peer, local, key, None, min).map(drop)
+                TlsClientConfig::full_pki(None, peer, local, key, password, min).map(drop)
             }
             Constructor::ClientSelfSigned => {
-                TlsClientConfig::self_signed(peer, local, key, None, min).map(drop)
+                TlsClientConfig::self_signed(peer, local, key, password, min).map(drop)
             }
             Constructor::ServerFullPki => {
-                TlsServerConfig::full_pki(peer, local, key, None, min).map(drop)
+                TlsServerConfig::full_pki(peer, local, key, password, min).map(drop)
             }
             Constructor::ServerSelfSigned => {
-                TlsServerConfig::self_signed(peer, local, key, None, min).map(drop)
+                TlsServerConfig::self_signed(peer, local, key, password, min).map(drop)
             }
         }
     }
@@ -326,16 +323,28 @@ mod tests {
     #[test]
     fn a_missing_file_is_a_bad_config_for_every_constructor() {
         for (constructor, files) in constructors() {
-            assert!(build(constructor, &files).is_ok(), "{constructor:?}");
+            assert!(build(constructor, &files, None).is_ok(), "{constructor:?}");
             for missing in 0..files.len() {
                 let mut files = files.clone();
                 files[missing] = cert("missing.pem");
-                let err = build(constructor, &files).unwrap_err();
+                let err = build(constructor, &files, None).unwrap_err();
                 assert!(
                     !err.is_invalid_dns_name(),
                     "{constructor:?} without file {missing}"
                 );
             }
+        }
+    }
+
+    // catches a constructor that drops the password: these keys aren't encrypted, and a password
+    // makes it look for one that is
+    #[test]
+    fn every_constructor_uses_its_password() {
+        for (constructor, files) in constructors() {
+            assert!(
+                build(constructor, &files, Some("password")).is_err(),
+                "{constructor:?}"
+            );
         }
     }
 

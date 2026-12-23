@@ -28,7 +28,7 @@ use crate::common::test_support::watchdog;
 use crate::server::task::AuthorizationType;
 use crate::tcp::accept::test_util::PIPE;
 use crate::tcp::tls::test_util::{
-    ca_chain, cert, client_config, peer_client_config, server_config,
+    ca_chain, cert, client_config, peer_client_config, pki_server, server_config,
 };
 use crate::tcp::tls::{
     handshake_timeout, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
@@ -75,18 +75,6 @@ fn pki_client(
         authority,
         &ca_chain("client_cert.pem"),
         &ca_chain("client_key.pem"),
-        None,
-        min,
-    )
-    .unwrap()
-}
-
-/// A full-PKI server presenting the authority's server certificate and trusting `authority`
-fn pki_server(authority: &std::path::Path, min: MinTlsVersion) -> TlsServerConfig {
-    TlsServerConfig::full_pki(
-        authority,
-        &ca_chain("server_cert.pem"),
-        &ca_chain("server_key.pem"),
         None,
         min,
     )
