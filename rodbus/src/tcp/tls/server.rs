@@ -425,19 +425,18 @@ fn tbs_roles<'a>(tbs: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
     while !tbs.is_finished() {
         let field = AnyRef::decode(tbs)?;
         if field.tag() == EXTENSIONS {
-            roles.extend(AnyRef::from_der(field.value())?.sequence(extension_roles)?);
+            AnyRef::from_der(field.value())?.sequence(|list| extension_roles(list, &mut roles))?;
         }
     }
     Ok(roles)
 }
 
-/// The Modbus roles in a certificate's list of extensions
-fn extension_roles<'a>(list: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
-    let mut roles = Vec::new();
+/// Add the Modbus roles in a certificate's list of extensions to `roles`
+fn extension_roles<'a>(list: &mut SliceReader<'a>, roles: &mut Vec<&'a str>) -> der::Result<()> {
     while !list.is_finished() {
         roles.extend(list.sequence(extension_role)?);
     }
-    Ok(roles)
+    Ok(())
 }
 
 /// The role in the fields of one Extension, if it is a Modbus role extension
