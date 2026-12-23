@@ -17,8 +17,8 @@ use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange
 use crate::client::requests::read::ReadRequest;
 use crate::client::requests::read_bits::Bits;
 use crate::client::requests::read_registers::Registers;
-use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
-use crate::client::requests::write_single::SingleWrite;
+use crate::client::requests::write::WriteRequest;
+use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
 use crate::decode::AppDecodeLevel;
 use crate::driver::EndReason;
@@ -51,10 +51,10 @@ pub(crate) enum RequestDetails<S: Completions> {
     ReadDiscreteInputs(ReadRequest<Bits, S::Bits>),
     ReadHoldingRegisters(ReadRequest<Registers, S::Registers>),
     ReadInputRegisters(ReadRequest<Registers, S::Registers>),
-    WriteSingleCoil(SingleWrite<Indexed<bool>, S::Sink<Indexed<bool>>>),
-    WriteSingleRegister(SingleWrite<Indexed<u16>, S::Sink<Indexed<u16>>>),
-    WriteMultipleCoils(MultipleWriteRequest<bool, S::Sink<AddressRange>>),
-    WriteMultipleRegisters(MultipleWriteRequest<u16, S::Sink<AddressRange>>),
+    WriteSingleCoil(WriteRequest<Indexed<bool>, S::Sink<Indexed<bool>>>),
+    WriteSingleRegister(WriteRequest<Indexed<u16>, S::Sink<Indexed<u16>>>),
+    WriteMultipleCoils(WriteRequest<LimitedWrite<bool>, S::Sink<AddressRange>>),
+    WriteMultipleRegisters(WriteRequest<LimitedWrite<u16>, S::Sink<AddressRange>>),
 }
 
 impl<S: Completions> Request<S> {
@@ -112,7 +112,7 @@ impl<S: Completions> Request<S> {
         coil: Indexed<bool>,
         sink: S::Sink<Indexed<bool>>,
     ) -> Self {
-        let details = RequestDetails::WriteSingleCoil(SingleWrite::new(coil, sink));
+        let details = RequestDetails::WriteSingleCoil(WriteRequest::new(coil, sink));
         Self::new(unit, timeout, details)
     }
 
@@ -123,7 +123,7 @@ impl<S: Completions> Request<S> {
         register: Indexed<u16>,
         sink: S::Sink<Indexed<u16>>,
     ) -> Self {
-        let details = RequestDetails::WriteSingleRegister(SingleWrite::new(register, sink));
+        let details = RequestDetails::WriteSingleRegister(WriteRequest::new(register, sink));
         Self::new(unit, timeout, details)
     }
 
@@ -134,7 +134,7 @@ impl<S: Completions> Request<S> {
         write: LimitedWrite<bool>,
         sink: S::Sink<AddressRange>,
     ) -> Self {
-        let details = RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(write, sink));
+        let details = RequestDetails::WriteMultipleCoils(WriteRequest::new(write, sink));
         Self::new(unit, timeout, details)
     }
 
@@ -145,8 +145,7 @@ impl<S: Completions> Request<S> {
         write: LimitedWrite<u16>,
         sink: S::Sink<AddressRange>,
     ) -> Self {
-        let details =
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(write, sink));
+        let details = RequestDetails::WriteMultipleRegisters(WriteRequest::new(write, sink));
         Self::new(unit, timeout, details)
     }
 

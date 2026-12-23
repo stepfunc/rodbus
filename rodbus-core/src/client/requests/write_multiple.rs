@@ -6,17 +6,12 @@
 
 use alloc::vec::Vec;
 
-use crate::app::error::{InvalidRange, InvalidRequest, RequestError};
-use crate::app::function::FunctionCode;
-use crate::app::traits::{FormatError, Serialize};
+use crate::app::error::{InvalidRange, InvalidRequest};
 use crate::app::types::{
     write_coils_byte_count, write_registers_byte_count, AddressIterator, AddressRange, Indexed,
     LimitedRange,
 };
-use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
-
-use scursor::{ReadCursor, WriteCursor};
 
 /// Collection of values and starting address
 ///
@@ -150,50 +145,12 @@ impl LimitedWrite<u16> {
     }
 }
 
-/// A write of multiple values, and the sink its response completes
-pub(crate) struct MultipleWriteRequest<T, P> {
-    pub(crate) request: LimitedWrite<T>,
-    sink: P,
-}
-
-impl<T, P> MultipleWriteRequest<T, P>
-where
-    LimitedWrite<T>: Serialize,
-    P: Complete<Result<AddressRange, RequestError>>,
-{
-    pub(crate) fn new(request: LimitedWrite<T>, sink: P) -> Self {
-        Self { request, sink }
-    }
-
-    pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-        self.request.serialize(cursor)
-    }
-
-    pub(crate) fn fail(self, err: RequestError) {
-        self.sink.complete(Err(err));
-    }
-
-    /// Complete a write that nothing answers, a broadcast, with the range it wrote
-    pub(crate) fn complete_unanswered(self) {
-        self.sink.complete(Ok(self.request.range()));
-    }
-
-    /// Complete the request with what its response echoes, or the error in it, which is also
-    /// returned
-    pub(crate) fn handle_response(
-        self,
-        cursor: ReadCursor,
-        function: FunctionCode,
-        decode: AppDecodeLevel,
-    ) -> Result<(), RequestError> {
-        super::complete_echo(self.sink, cursor, self.request.range(), function, decode)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::traits::FormatError;
     use crate::app::types::UnitId;
+    use crate::client::requests::write::WriteRequest;
     use crate::client::{Recorded, RequestDetails, Results};
     use crate::decode::DecodeLevel;
     use crate::frame::{FrameHeader, FrameWriter, FunctionField, TxId};
@@ -213,11 +170,11 @@ mod tests {
         let coils = WriteMultiple::try_new(0, vec![true; 1968]).unwrap();
         let registers = WriteMultiple::try_new(0, vec![0u16; 123]).unwrap();
         [
-            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
+            RequestDetails::WriteMultipleCoils(WriteRequest::new(
                 LimitedWrite::coils(coils).unwrap(),
                 Results::new(),
             )),
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(
+            RequestDetails::WriteMultipleRegisters(WriteRequest::new(
                 LimitedWrite::registers(registers).unwrap(),
                 Results::new(),
             )),
