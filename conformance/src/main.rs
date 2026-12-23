@@ -6,14 +6,12 @@
 
 //! The server that `conformance/run.py` tests
 //!
-//! usage: conformance-server <endpoint>
-//!
 //! Unit 255 has 3,000 points of each type, from address 0. Their values are computed from the
 //! address, differently for each type, whatever was written to them, so the tests know every value.
 //!
-//! It prints a line once it listens, and logs to stderr.
+//! It listens on a free port of localhost, which it prints, and logs to stderr.
 
-use anyhow::Context;
+use tokio::net::TcpListener;
 
 use rodbus::server::*;
 use rodbus::*;
@@ -83,12 +81,11 @@ async fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let endpoint = std::env::args()
-        .nth(1)
-        .context("usage: conformance-server <endpoint>")?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
     let map = ServerHandlerMap::single(UnitId::new(UNIT_ID), Points.wrap());
     // the server runs for as long as its handle lives
-    let (_server, task) = TcpServer::new(endpoint.parse()?)
+    let (_server, task) = TcpServer::from_listener(listener)
         .decode_level(DecodeLevel::new(
             AppDecodeLevel::DataHeaders,
             FrameDecodeLevel::Nothing,
@@ -96,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .bind(map)
         .await?;
-    println!("listening");
+    println!("{port}");
     task.run().await;
     Ok(())
 }

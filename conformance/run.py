@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 
-HOST, PORT = "127.0.0.1", 1502
+HOST = "127.0.0.1"
 # what conformance-server serves
 UNIT, POINTS = 255, 3000
 TIMEOUT = 5
@@ -66,7 +66,7 @@ FUNCTIONS = {
     43: "Encapsulated Interface Transport",
 }
 
-HEADER = f"""\
+HEADER = """\
 rodbus: Modbus TCP conformance checklist
 
 Step Function I/O ran these tests on its own library. They follow the checklist in the Conformance
@@ -86,8 +86,6 @@ The specification leaves some choices to the tester. These tests:
 - write 124 registers, one more than allowed, with the values of only 123. All 124 would make the
   request longer than the 253 bytes Modbus allows, and the server closes a connection that sends one;
 - check that each public function the library doesn't support is refused with exception 01.
-
-To read capture.pcap in Wireshark, choose Analyze > Decode As, and decode TCP port {PORT} as Modbus/TCP.
 """
 
 
@@ -242,14 +240,14 @@ def receive(connection):
     return data
 
 
-def run_cases(out):
+def run_cases(port, out):
     """Run every case, on one connection until a case fails; return each case's frames and result"""
     exchanges = []
     connection = None
     for number, (function, name, request, response) in enumerate(cases(), start=1):
         transaction = FIRST_TRANSACTION + number - 1
         sent, expected = frame(transaction, request), frame(transaction, response)
-        connection = connection or socket.create_connection((HOST, PORT), timeout=TIMEOUT)
+        connection = connection or socket.create_connection((HOST, port), timeout=TIMEOUT)
         connection.sendall(sent)
         received = receive(connection)
         passed = received == expected
@@ -267,9 +265,9 @@ def run_cases(out):
     return exchanges
 
 
-def start_capture(path):
+def start_capture(port, path):
     """Start tcpdump, and wait until it captures"""
-    command = ["tcpdump", "-i", "lo", "-Z", "root", "-U", "--immediate-mode", "-w", str(path), f"tcp port {PORT}"]
+    command = ["tcpdump", "-i", "lo", "-Z", "root", "-U", "--immediate-mode", "-w", str(path), f"tcp port {port}"]
     capture = subprocess.Popen(command, stderr=subprocess.PIPE, text=True)
     for line in capture.stderr:
         if "listening on" in line:
@@ -277,8 +275,8 @@ def start_capture(path):
     sys.exit("tcpdump didn't start")
 
 
-def captured_streams(pcap):
-    """The bytes sent to the server and by it, in order, in a capture of loopback TCP over IPv4
+def captured_streams(port, pcap):
+    """The bytes sent to the server at `port` and by it, in order, in a capture of loopback TCP over IPv4
 
     Loopback doesn't lose or reorder packets, so their payloads in order are the stream."""
     data = pcap.read_bytes()
@@ -292,7 +290,7 @@ def captured_streams(pcap):
         ip = ip[: int.from_bytes(ip[2:4], "big")]
         tcp = ip[(ip[0] & 0x0F) * 4 :]
         payload = tcp[(tcp[12] >> 4) * 4 :]
-        if int.from_bytes(tcp[2:4], "big") == PORT:
+        if int.from_bytes(tcp[2:4], "big") == port:
             to_server += payload
         else:
             from_server += payload
@@ -300,11 +298,12 @@ def captured_streams(pcap):
 
 
 def start_server(path, log):
-    """Start the server, and wait until it says that it's listening"""
-    server = subprocess.Popen([path, f"{HOST}:{PORT}"], stdout=subprocess.PIPE, stderr=log, text=True)
-    if server.stdout.readline() != "listening\n":
+    """Start the server, and return it with the port it listens on, which it prints"""
+    server = subprocess.Popen([path], stdout=subprocess.PIPE, stderr=log, text=True)
+    port = server.stdout.readline()
+    if not port:
         sys.exit("the server didn't start")
-    return server
+    return server, int(port)
 
 
 def commit():
@@ -326,19 +325,23 @@ def main():
     with open(results / "results.txt", "w") as out, open(results / "server.log", "w") as log:
         out.write(f"{HEADER}\ncommit: {commit()}\n")
         out.write(f"started: {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M:%S} UTC\n")
-        capture = start_capture(pcap)
+        server, port = start_server(server_path, log)
         try:
-            server = start_server(server_path, log)
-            exchanges = run_cases(out)
+            out.write(f"\nThe server listened on TCP port {port}. To read capture.pcap in Wireshark, choose\n")
+            out.write("Analyze > Decode As, and decode that port as Modbus/TCP.\n")
+            capture = start_capture(port, pcap)
+            try:
+                exchanges = run_cases(port, out)
+                # let the last packets reach tcpdump
+                time.sleep(1)
+            finally:
+                capture.send_signal(signal.SIGINT)
+                capture_status = capture.wait()
+        finally:
             server.terminate()
             server.wait()
-            # let the last packets reach tcpdump
-            time.sleep(1)
-        finally:
-            capture.send_signal(signal.SIGINT)
-            capture_status = capture.wait()
         sent, received, passed = zip(*exchanges)
-        complete = capture_status == 0 and captured_streams(pcap) == (b"".join(sent), b"".join(received))
+        complete = capture_status == 0 and captured_streams(port, pcap) == (b"".join(sent), b"".join(received))
         out.write(f"\n{sum(passed)} of {len(passed)} cases passed\n")
         holds = "holds exactly" if complete else "DOESN'T HOLD exactly"
         out.write(f"capture.pcap {holds} these requests and responses\n")
