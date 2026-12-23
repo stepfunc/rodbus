@@ -11,7 +11,6 @@ use rodbus::client::{
     RequestParam, TcpClient, WriteMultiple,
 };
 use rodbus::{AddressRange, MaybeAsync, Period, UnitId};
-use sfio_promise::FutureType;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 
