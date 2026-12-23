@@ -7,8 +7,6 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use tracing::Span;
-
 use rodbus_core::decode::DecodeLevel;
 
 use crate::common::phys::PhysLayer;
@@ -115,11 +113,6 @@ impl RtuClient {
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path);
-        self.with_span(span)
-    }
-
-    /// Create the channel and its task, which runs in `span`
-    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
         let (channel, task) = self.build();
         (channel, ClientTask::serial(task, span))
     }

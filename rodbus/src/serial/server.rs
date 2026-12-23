@@ -80,7 +80,7 @@ impl RtuServer {
     }
 
     /// Create the task serving `handlers`, and its handle
-    pub(crate) fn build<T: RequestHandler>(
+    fn build<T: RequestHandler>(
         self,
         handlers: ServerHandlerMap<T>,
     ) -> (ServerHandle, RtuServerTask<T>) {

@@ -6,8 +6,6 @@
 
 use std::num::NonZeroUsize;
 
-use tracing::Span;
-
 use rodbus_core::decode::DecodeLevel;
 
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
@@ -141,11 +139,6 @@ impl TcpClient {
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = self.config.connection.span(&self.connector.host);
-        self.with_span(span)
-    }
-
-    /// Create the channel and its task, which runs in `span`
-    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
         let (channel, task) = self.build();
         (channel, ClientTask::tcp(task, span))
     }
