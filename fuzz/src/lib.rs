@@ -13,6 +13,8 @@
 
 pub mod client;
 mod log;
+// its way into the parser is only there in fuzzing builds
+#[cfg(fuzzing)]
 pub mod role;
 pub mod server;
 mod wire;

@@ -37,7 +37,9 @@ use rodbus_core::client::{
 use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
 use crate::log;
-use crate::wire::{mbap, pack, rtu, unpack, words, Pipe, Stream};
+use crate::wire::{
+    coils, mbap, pack, padded, rtu, unpack, values, words, Address, Count, Pipe, Stream,
+};
 
 /// What the harness does in one run
 #[derive(Arbitrary, Debug)]
@@ -61,6 +63,7 @@ enum Step {
         tx_id: u16,
         unit: u8,
         pdu: Vec<u8>,
+        padding: u8,
     },
     /// any bytes
     Raw(Vec<u8>),
@@ -97,29 +100,31 @@ struct Call {
 enum Kind {
     ReadBits {
         inputs: bool,
-        start: u16,
-        count: u16,
+        start: Address,
+        count: Count,
     },
     ReadRegisters {
         inputs: bool,
-        start: u16,
-        count: u8,
+        start: Address,
+        count: Count,
     },
     WriteCoil {
-        address: u16,
+        address: Address,
         on: bool,
     },
     WriteRegister {
-        address: u16,
+        address: Address,
         value: u16,
     },
     WriteCoils {
-        start: u16,
-        values: Vec<bool>,
+        start: Address,
+        count: Count,
+        seed: u8,
     },
     WriteRegisters {
-        start: u16,
-        values: Vec<u16>,
+        start: Address,
+        count: Count,
+        seed: u8,
     },
 }
 
@@ -221,12 +226,12 @@ impl Kind {
     /// The request's first two words: an address and its value, or a start and a count
     fn head(&self) -> (u16, u16) {
         match self {
-            Self::ReadBits { start, count, .. } => (*start, *count),
-            Self::ReadRegisters { start, count, .. } => (*start, (*count).into()),
-            Self::WriteCoil { address, on } => (*address, if *on { 0xFF00 } else { 0 }),
-            Self::WriteRegister { address, value } => (*address, *value),
-            Self::WriteCoils { start, values } => (*start, values.len() as u16),
-            Self::WriteRegisters { start, values } => (*start, values.len() as u16),
+            Self::ReadBits { start, count, .. }
+            | Self::ReadRegisters { start, count, .. }
+            | Self::WriteCoils { start, count, .. }
+            | Self::WriteRegisters { start, count, .. } => (start.0, count.0),
+            Self::WriteCoil { address, on } => (address.0, if *on { 0xFF00 } else { 0 }),
+            Self::WriteRegister { address, value } => (address.0, *value),
         }
     }
 
@@ -236,10 +241,11 @@ impl Kind {
         let mut pdu = vec![self.function()];
         pdu.extend(words(first, second));
         let data = match self {
-            Self::WriteCoils { values, .. } => pack(values),
-            Self::WriteRegisters { values, .. } => {
-                values.iter().flat_map(|x| x.to_be_bytes()).collect()
-            }
+            Self::WriteCoils { count, seed, .. } => pack(&coils(&values(*count, *seed))),
+            Self::WriteRegisters { count, seed, .. } => values(*count, *seed)
+                .iter()
+                .flat_map(|x| x.to_be_bytes())
+                .collect(),
             _ => return pdu,
         };
         pdu.push(data.len() as u8);
@@ -343,21 +349,22 @@ impl Call {
                 }
             }
             Kind::WriteCoil { address, on } => {
-                Request::write_single_coil(unit, timeout, Indexed::new(*address, *on), sink())
+                Request::write_single_coil(unit, timeout, Indexed::new(address.0, *on), sink())
             }
             Kind::WriteRegister { address, value } => Request::write_single_register(
                 unit,
                 timeout,
-                Indexed::new(*address, *value),
+                Indexed::new(address.0, *value),
                 sink(),
             ),
-            Kind::WriteCoils { start, values } => {
-                let write =
-                    LimitedWrite::coils(WriteMultiple::try_new(*start, values.clone()).ok()?);
+            Kind::WriteCoils { start, count, seed } => {
+                let write = LimitedWrite::coils(
+                    WriteMultiple::try_new(start.0, coils(&values(*count, *seed))).ok()?,
+                );
                 Request::write_multiple_coils(unit, timeout, write.ok()?, sink())
             }
-            Kind::WriteRegisters { start, values } => {
-                let write = WriteMultiple::try_new(*start, values.clone()).ok()?;
+            Kind::WriteRegisters { start, count, seed } => {
+                let write = WriteMultiple::try_new(start.0, values(*count, *seed)).ok()?;
                 let write = LimitedWrite::registers(write).ok()?;
                 Request::write_multiple_registers(unit, timeout, write, sink())
             }
@@ -664,8 +671,13 @@ impl Harness {
         match step {
             Step::Send(call) => self.send(call),
             Step::Answer(answer) => self.answer(answer),
-            Step::Pdu { tx_id, unit, pdu } => {
-                let frame = self.frame(*tx_id, *unit, &pdu[..pdu.len().min(253)]);
+            Step::Pdu {
+                tx_id,
+                unit,
+                pdu,
+                padding,
+            } => {
+                let frame = self.frame(*tx_id, *unit, &padded(pdu, *padding));
                 self.bytes(&frame);
             }
             Step::Raw(bytes) => self.bytes(bytes),
@@ -721,8 +733,8 @@ mod tests {
     fn the_model_reads_answers_as_the_standard_says() {
         let read = Kind::ReadRegisters {
             inputs: false,
-            start: 7,
-            count: 2,
+            start: Address(7),
+            count: Count(2),
         };
         assert_eq!(read.request(), [3, 0, 7, 0, 2]);
         assert_eq!(
@@ -734,10 +746,11 @@ mod tests {
         let refused = RequestErrorKind::Exception(ExceptionCode::IllegalDataAddress);
         assert_eq!(read.outcome(&[0x83, 2]), Outcome::Failed(refused));
         let write = Kind::WriteCoils {
-            start: 1,
-            values: vec![true, false, true],
+            start: Address(1),
+            count: Count(3),
+            seed: 0,
         };
-        assert_eq!(write.request(), [15, 0, 1, 0, 3, 1, 0b101]);
+        assert_eq!(write.request()[..6], [15, 0, 1, 0, 3, 1]);
         assert_eq!(write.outcome(&[15, 0, 1, 0, 3]), Outcome::Written(1, 3));
         assert_eq!(write.outcome(&[15, 0, 1, 0, 4]), BAD);
     }

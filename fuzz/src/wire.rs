@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use arbitrary::{Arbitrary, Result, Unstructured};
 use rodbus_core::driver::{Core, MonotonicTime, Read};
 
 /// How many polls a session may take between two things that happen to it, which only one that is
@@ -190,4 +191,56 @@ pub(crate) fn unpack(bytes: &[u8], count: usize) -> Vec<bool> {
         .iter()
         .flat_map(|byte| (0..8).map(move |i| byte >> i & 1 == 1));
     bits.take(count).collect()
+}
+
+/// How many values a request is for: often next to a limit, where a mistake would be
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Count(pub(crate) u16);
+
+impl<'a> Arbitrary<'a> for Count {
+    fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
+        const LIMITS: [u16; 8] = [0, 8, 123, 125, 1968, 2000, 0x8000, 0xFFFF];
+        let choice: u8 = u.arbitrary()?;
+        Ok(Self(if choice < 192 {
+            let limit = LIMITS[usize::from(choice % 8)];
+            // from two below the limit to two above it
+            limit
+                .wrapping_add(u16::from(choice / 8 % 5))
+                .wrapping_sub(2)
+        } else {
+            u.int_in_range(0..=2100)?
+        }))
+    }
+}
+
+/// The address a request starts at: any, or often one as far from the last as a [`Count`] says
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Address(pub(crate) u16);
+
+impl<'a> Arbitrary<'a> for Address {
+    fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
+        Ok(Self(match u.arbitrary()? {
+            true => u.arbitrary()?,
+            false => 0u16.wrapping_sub(Count::arbitrary(u)?.0),
+        }))
+    }
+}
+
+/// `count` values that `seed` gives, at most a few more than any request may write
+pub(crate) fn values(count: Count, seed: u8) -> Vec<u16> {
+    let value = |i: u16| (i ^ u16::from(seed)).wrapping_mul(0x9E37);
+    (0..count.0.min(2100)).map(value).collect()
+}
+
+/// `values` as coils
+pub(crate) fn coils(values: &[u16]) -> Vec<bool> {
+    values.iter().map(|x| x & 0x100 != 0).collect()
+}
+
+/// `pdu` with `padding` more bytes, as far as the largest PDU goes
+pub(crate) fn padded(pdu: &[u8], padding: u8) -> Vec<u8> {
+    let mut pdu = pdu.to_vec();
+    pdu.resize(pdu.len() + usize::from(padding), padding);
+    pdu.truncate(253);
+    pdu
 }

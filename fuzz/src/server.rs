@@ -29,7 +29,9 @@ use rodbus_core::server::{
 };
 
 use crate::log;
-use crate::wire::{mbap, open_rtu, pack, rtu, unpack, words, Pipe, Stream};
+use crate::wire::{
+    coils, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count, Pipe, Stream,
+};
 
 /// What the harness does in one run
 #[derive(Arbitrary, Debug)]
@@ -39,7 +41,7 @@ pub struct Case {
     /// a function the authorizer denies
     denied: u8,
     /// an address at which every handler fails
-    broken: u16,
+    broken: Address,
     chunks: Vec<u8>,
     steps: Vec<Step>,
 }
@@ -53,7 +55,12 @@ enum Step {
         request: Request,
     },
     /// any PDU in a valid frame
-    Pdu { tx_id: u16, unit: u8, pdu: Vec<u8> },
+    Pdu {
+        tx_id: u16,
+        unit: u8,
+        pdu: Vec<u8>,
+        padding: u8,
+    },
     /// a request with one byte changed
     Damaged {
         unit: u8,
@@ -71,24 +78,26 @@ enum Step {
 enum Request {
     Read {
         function: u8,
-        start: u16,
-        count: u16,
+        start: Address,
+        count: Count,
     },
     WriteCoil {
-        address: u16,
+        address: Address,
         on: bool,
     },
     WriteRegister {
-        address: u16,
+        address: Address,
         value: u16,
     },
     WriteCoils {
-        start: u16,
-        values: Vec<bool>,
+        start: Address,
+        count: Count,
+        seed: u8,
     },
     WriteRegisters {
-        start: u16,
-        values: Vec<u16>,
+        start: Address,
+        count: Count,
+        seed: u8,
     },
 }
 
@@ -99,17 +108,19 @@ impl Request {
                 function,
                 start,
                 count,
-            } => (function % 4 + 1, words(*start, *count).to_vec()),
+            } => (function % 4 + 1, words(start.0, count.0).to_vec()),
             Self::WriteCoil { address, on } => {
-                (5, words(*address, if *on { 0xFF00 } else { 0 }).to_vec())
+                (5, words(address.0, if *on { 0xFF00 } else { 0 }).to_vec())
             }
-            Self::WriteRegister { address, value } => (6, words(*address, *value).to_vec()),
-            Self::WriteCoils { start, values } => {
-                (15, multiple(*start, values.len(), &pack(values)))
+            Self::WriteRegister { address, value } => (6, words(address.0, *value).to_vec()),
+            Self::WriteCoils { start, count, seed } => {
+                let data = pack(&coils(&values(*count, *seed)));
+                (15, multiple(start.0, count.0, &data))
             }
-            Self::WriteRegisters { start, values } => {
-                let bytes: Vec<u8> = values.iter().flat_map(|x| x.to_be_bytes()).collect();
-                (16, multiple(*start, values.len(), &bytes))
+            Self::WriteRegisters { start, count, seed } => {
+                let values = values(*count, *seed);
+                let data: Vec<u8> = values.iter().flat_map(|x| x.to_be_bytes()).collect();
+                (16, multiple(start.0, count.0, &data))
             }
         };
         let mut pdu = vec![function];
@@ -121,8 +132,8 @@ impl Request {
 }
 
 /// The body of a write of `count` values packed in `bytes`
-fn multiple(start: u16, count: usize, bytes: &[u8]) -> Vec<u8> {
-    let mut body = words(start, count as u16).to_vec();
+fn multiple(start: u16, count: u16, bytes: &[u8]) -> Vec<u8> {
+    let mut body = words(start, count).to_vec();
     body.push(bytes.len() as u8);
     body.extend(bytes);
     body
@@ -404,7 +415,9 @@ impl Harness {
             (true, true) => Server::rtu(115_200),
         };
         server.set_decode_level(log::everything());
-        let units: BTreeMap<_, _> = [1, 2, 255].map(|id| (id, Memory::new(case.broken))).into();
+        let units: BTreeMap<_, _> = [1, 2, 255]
+            .map(|id| (id, Memory::new(case.broken.0)))
+            .into();
         Self {
             serial: case.serial,
             server,
@@ -470,8 +483,9 @@ impl Harness {
                 tx_id,
                 unit: id,
                 pdu,
+                padding,
             } => {
-                self.pdu(*tx_id, unit(*id), &pdu[..pdu.len().min(253)]);
+                self.pdu(*tx_id, unit(*id), &padded(pdu, *padding));
             }
             Step::Damaged {
                 unit: id,

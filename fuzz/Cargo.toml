@@ -41,5 +41,8 @@ test = false
 doc = false
 bench = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
 # not a member of the rodbus workspace, so its dependencies stay out of the workspace's lockfile
 [workspace]
