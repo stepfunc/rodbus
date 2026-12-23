@@ -9,7 +9,6 @@
 
 use std::assert_matches;
 use std::future::Future;
-use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
@@ -23,7 +22,6 @@ use tokio_rustls::rustls::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::client::HostAddr;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::watchdog;
 use crate::server::task::AuthorizationType;
@@ -517,20 +515,19 @@ async fn minimum_version_1_2_negotiates_the_highest_version_the_peer_offers() {
 }
 
 #[tokio::test]
-async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
+async fn a_failed_handshake_becomes_an_io_error_of_the_same_kind() {
     watchdog(async {
         let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
         let peer = peer_server(CertificateMode::SelfSigned, ProtocolVersions::v12_only());
-        let endpoint = HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502);
 
         let (client, _) = handshake(
-            |io| client.handle_connection(io, &endpoint),
+            |io| client.handle_connection(io),
             |io| accept_peer(peer, io),
         )
         .await;
 
         assert_eq!(
-            client.err().map(|err| err.kind()),
+            client.err().map(|err| std::io::Error::from(err).kind()),
             Some(std::io::ErrorKind::InvalidData)
         );
     })

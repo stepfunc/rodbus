@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::time::Duration;
@@ -25,14 +24,14 @@ use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 
 /// How a session ends: the channel stopped it, or it failed
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum SessionEnd {
     /// The channel was disabled or shut down. The transport waits to be enabled, or ends
     Stopped(StopReason),
     /// Reading or writing failed, or the stream ended. The transport waits the retry strategy's
     /// `after_disconnect` delay, failing requests meanwhile, before opening the port or connection
     /// again
-    Io(ErrorKind),
+    Io(std::io::Error),
     /// The core closed the session. The transport retries as after [`Self::Io`]
     Fault(Fault),
 }
@@ -50,7 +49,7 @@ impl std::fmt::Display for SessionEnd {
 
 impl From<std::io::Error> for SessionEnd {
     fn from(err: std::io::Error) -> Self {
-        Self::Io(err.kind())
+        Self::Io(err)
     }
 }
 
@@ -60,13 +59,13 @@ impl From<Fault> for SessionEnd {
     }
 }
 
-impl From<SessionEnd> for EndReason {
-    fn from(end: SessionEnd) -> Self {
+impl From<&SessionEnd> for EndReason {
+    fn from(end: &SessionEnd) -> Self {
         match end {
             SessionEnd::Stopped(StopReason::Disable) => Self::Disabled,
             SessionEnd::Stopped(StopReason::Shutdown) => Self::Shutdown,
-            SessionEnd::Io(kind) => Self::Io(kind.into()),
-            SessionEnd::Fault(fault) => Self::Fault(fault),
+            SessionEnd::Io(err) => Self::Io(err.kind().into()),
+            SessionEnd::Fault(fault) => Self::Fault(*fault),
         }
     }
 }
@@ -178,7 +177,7 @@ impl ClientLoop {
         let mut io = io;
         let Err(end) = self.run_client(&mut client, &mut io, clock).await;
         drop(io);
-        client.end(end.into());
+        client.end((&end).into());
         match end {
             // the application asked for it
             SessionEnd::Stopped(_) => tracing::info!("ending session: {end}"),
@@ -701,7 +700,7 @@ mod tests {
             // something to read, and fails when the peer goes away
             session.read::<1>().await;
             let (ended, _) = session.hang_up().await;
-            assert_eq!(ended, SessionEnd::Io(ErrorKind::BrokenPipe));
+            assert_matches!(ended, SessionEnd::Io(err) if err.kind() == ErrorKind::BrokenPipe);
             assert_eq!(
                 request.await.unwrap().map_err(|err| err.kind()),
                 Err(RequestErrorKind::Io)
@@ -710,7 +709,8 @@ mod tests {
         .await;
     }
 
-    // catches a write limited by the request's own timeout, or by nothing, on either transport
+    // catches a write limited by the request's own timeout, or by nothing, on either transport, and
+    // an end that keeps only the error's kind
     #[tokio::test(start_paused = true)]
     async fn a_request_that_cant_be_written_ends_the_session_at_the_write_timeout() {
         let setups = [
@@ -729,7 +729,11 @@ mod tests {
 
                 assert_eq!(request.await.unwrap(), Err(io_error(ErrorKind::TimedOut)));
                 assert_eq!(writing_since.elapsed(), Duration::from_secs(30));
-                assert_eq!(session.ended().await, SessionEnd::Io(ErrorKind::TimedOut));
+                assert_matches!(
+                    session.ended().await,
+                    SessionEnd::Io(err)
+                        if err.kind() == ErrorKind::TimedOut && err.get_ref().is_some()
+                );
             }
         })
         .await;
@@ -779,7 +783,7 @@ mod tests {
             first.send(&mbap(2, 1, &COILS_ON_OFF)[..8]).await;
             // the client reads what was written before it sees the end of the connection
             let (ended, client_loop) = first.hang_up().await;
-            assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
+            assert_matches!(ended, SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof);
             assert_eq!(
                 request.await.unwrap(),
                 Err(io_error(ErrorKind::UnexpectedEof))
@@ -895,7 +899,7 @@ mod tests {
         };
         assert_eq!(request.await.unwrap().map_err(|err| err.kind()), Err(error));
         let (ended, _) = session.task.await.unwrap();
-        assert_eq!(ended, SessionEnd::Stopped(reason));
+        assert_matches!(ended, SessionEnd::Stopped(stopped) if stopped == reason);
         assert_eq!(stopped_at.elapsed(), Duration::ZERO);
         let mut unread = Vec::new();
         session.peer.read_to_end(&mut unread).await.unwrap();
@@ -942,7 +946,7 @@ mod tests {
 
             channel.disable();
             let (ended, client_loop) = session.task.await.unwrap();
-            assert_eq!(ended, SessionEnd::Stopped(StopReason::Disable));
+            assert_matches!(ended, SessionEnd::Stopped(StopReason::Disable));
             assert_eq!(client_loop.decode, level);
         })
         .await;
@@ -962,7 +966,7 @@ mod tests {
             // the peer closes the connection while the session is idle
             let (ended, client_loop) = session.hang_up().await;
             assert_eq!(client_loop.decode, level);
-            assert_eq!(ended, SessionEnd::Io(ErrorKind::UnexpectedEof));
+            assert_matches!(ended, SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof);
         })
         .await;
     }
@@ -1033,7 +1037,7 @@ mod tests {
                     StopReason::Shutdown => drop(channel),
                 }
                 let (ended, _) = task.await.unwrap();
-                assert_eq!(ended, SessionEnd::Stopped(reason));
+                assert_matches!(ended, SessionEnd::Stopped(stopped) if stopped == reason);
                 // the session ended before it read the flood, which fails to write the rest
                 assert!(flood.await.unwrap().is_err(), "{reason:?}");
             }
@@ -1136,9 +1140,9 @@ mod tests {
                 request.await.unwrap(),
                 Err(io_error(ErrorKind::ConnectionReset))
             );
-            assert_eq!(
+            assert_matches!(
                 task.await.unwrap(),
-                SessionEnd::Io(ErrorKind::ConnectionReset)
+                SessionEnd::Io(err) if err.kind() == ErrorKind::ConnectionReset
             );
         })
         .await;

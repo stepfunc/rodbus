@@ -8,9 +8,10 @@
 
 use std::assert_matches;
 use std::future::Future;
+use std::io::ErrorKind;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_test::{assert_pending, assert_ready_eq};
+use tokio_test::{assert_pending, assert_ready};
 
 use rodbus_core::decode::DecodeLevel;
 use rodbus_core::server::Server;
@@ -75,7 +76,7 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
 
     handle.set_decode_level(decode_every_layer());
     assert!(step.is_woken());
-    assert_ready_eq!(step.poll(), Ok(()));
+    assert_ready!(step.poll()).unwrap();
     drop(step);
     let mut running_step = running.step(clock);
     assert_pending!(running_step.poll());
@@ -86,8 +87,8 @@ fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it(
     assert_pending!(started_step.poll());
 
     handle.set_decode_level(DecodeLevel::nothing());
-    assert_ready_eq!(running_step.poll(), Ok(()));
-    assert_ready_eq!(started_step.poll(), Ok(()));
+    assert_ready!(running_step.poll()).unwrap();
+    assert_ready!(started_step.poll()).unwrap();
 }
 
 // catches a failed reply write that ends the session as anything but a write error, or that
@@ -104,9 +105,9 @@ async fn a_reply_that_cant_be_written_ends_the_session_before_the_next_request_r
             .unwrap();
         drop(peer);
 
-        assert_eq!(
+        assert_matches!(
             task.await.unwrap(),
-            SessionEnd::Write(std::io::ErrorKind::BrokenPipe)
+            SessionEnd::Io(err) if err.kind() == ErrorKind::BrokenPipe
         );
         assert_eq!(*writes.lock().unwrap(), [(1, 1)]);
     })
@@ -162,14 +163,14 @@ async fn a_stop_ends_a_session_whose_reply_cant_be_written() {
 
             let _handle = stop.apply(handle);
             let ended = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
-            assert_eq!(ended.unwrap().unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_matches!(ended.unwrap().unwrap(), SessionEnd::Shutdown, "{stop:?}");
         }
     })
     .await;
 }
 
 // catches a reply written without the write timeout, so a client that stops reading holds its
-// session for as long as the connection lasts
+// session for as long as the connection lasts, and an end that keeps only the error's kind
 #[tokio::test(start_paused = true)]
 async fn a_reply_the_peer_never_reads_ends_the_session_at_the_write_timeout() {
     watchdog(async {
@@ -177,9 +178,9 @@ async fn a_reply_the_peer_never_reads_ends_the_session_at_the_write_timeout() {
         let started = tokio::time::Instant::now();
         let (_peer, task) = session_writing_a_reply(control).await;
 
-        assert_eq!(
+        assert_matches!(
             task.await.unwrap(),
-            SessionEnd::Write(std::io::ErrorKind::TimedOut)
+            SessionEnd::Io(err) if err.kind() == ErrorKind::TimedOut && err.get_ref().is_some()
         );
         assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
     })
@@ -200,7 +201,7 @@ async fn a_stop_wins_over_room_to_write_the_rest_of_a_reply() {
             let mut written = Vec::new();
             peer.read_to_end(&mut written).await.unwrap();
             assert_eq!(written, mbap(1, 1, &REGISTER_0X10)[..8], "{stop:?}");
-            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
         }
     })
     .await;

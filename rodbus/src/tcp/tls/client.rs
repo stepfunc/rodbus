@@ -16,9 +16,7 @@ use tokio_rustls::rustls;
 use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::TcpTaskConnectionHandler;
-use crate::tcp::tls::{
-    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TLS_HANDSHAKE_TIMEOUT,
-};
+use crate::tcp::tls::{handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError};
 
 /// TLS configuration of a client
 ///
@@ -149,22 +147,9 @@ impl TlsClientConfig {
     pub(crate) async fn handle_connection<S: Socket>(
         &self,
         socket: S,
-        endpoint: &impl std::fmt::Display,
-    ) -> std::io::Result<PhysLayer> {
-        match self.connect(socket).await {
-            Err(HandshakeError::Timeout) => {
-                let msg = format!(
-                    "TLS handshake with {endpoint} didn't complete within {} seconds",
-                    TLS_HANDSHAKE_TIMEOUT.as_secs()
-                );
-                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg))
-            }
-            Err(HandshakeError::Failed(err)) => {
-                let msg = format!("TLS error ({endpoint}): {err}");
-                Err(std::io::Error::new(err.kind(), msg))
-            }
-            Ok(stream) => Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream))),
-        }
+    ) -> Result<PhysLayer, HandshakeError> {
+        let stream = self.connect(socket).await?;
+        Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
     }
 
     /// Run the client side of the TLS handshake over a connected socket

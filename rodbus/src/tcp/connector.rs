@@ -21,12 +21,6 @@ pub(crate) struct TcpConnector {
     pub(crate) timeout: Option<Period>,
 }
 
-impl std::fmt::Display for TcpConnector {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        self.host.fmt(f)
-    }
-}
-
 impl Connect for TcpConnector {
     type Stream = TcpStream;
 

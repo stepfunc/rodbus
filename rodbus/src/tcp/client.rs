@@ -73,7 +73,7 @@ impl TcpClientConfig {
 }
 
 /// Where a channel connects to: a host in production, an in-memory peer in tests
-pub(crate) trait Connect: std::fmt::Display + Send + Sync + 'static {
+pub(crate) trait Connect: Send + Sync + 'static {
     type Stream: Socket;
 
     fn connect(&self) -> impl Future<Output = std::io::Result<Self::Stream>> + Send;
@@ -104,15 +104,11 @@ impl TcpTaskConnectionHandler {
         }
     }
 
-    async fn handle<S: Socket>(
-        &self,
-        socket: S,
-        _endpoint: &impl std::fmt::Display,
-    ) -> std::io::Result<PhysLayer> {
+    async fn handle<S: Socket>(&self, socket: S) -> std::io::Result<PhysLayer> {
         match self {
             Self::Tcp => Ok(socket.into_phys()),
             #[cfg(feature = "tls")]
-            Self::Tls(config) => config.handle_connection(socket, _endpoint).await,
+            Self::Tls(config) => Ok(config.handle_connection(socket).await?),
         }
     }
 }
@@ -142,7 +138,7 @@ impl<C: Connect> TcpChannelTask<C> {
         let stream = connector.connect().await?;
         let peer = stream.peer_addr();
         stream.set_nodelay();
-        let phys = connection_handler.handle(stream, connector).await?;
+        let phys = connection_handler.handle(stream).await?;
         if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
@@ -258,12 +254,6 @@ pub(crate) mod test_util {
                 Ok(()) => Ok(local),
                 Err(_) => Err(std::io::ErrorKind::ConnectionRefused.into()),
             }
-        }
-    }
-
-    impl std::fmt::Display for MemoryConnector {
-        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("memory")
         }
     }
 
