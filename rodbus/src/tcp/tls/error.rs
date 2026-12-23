@@ -9,10 +9,10 @@ use thiserror::Error;
 /// Why a TLS configuration couldn't be created, which its text says
 #[derive(Debug, Error)]
 #[error(transparent)]
-pub struct TlsError(pub(super) TlsErrorKind);
+pub struct TlsError(TlsErrorKind);
 
 #[derive(Debug, Error)]
-pub(super) enum TlsErrorKind {
+enum TlsErrorKind {
     #[error("invalid DNS name")]
     InvalidDnsName,
     #[error("bad config: {0}")]
@@ -29,7 +29,7 @@ impl TlsError {
     }
 
     /// Whether the server name isn't a DNS name, which the bindings report as an error of its own
-    #[cfg(feature = "ffi")]
+    #[cfg(any(test, feature = "ffi"))]
     #[doc(hidden)]
     pub fn is_invalid_dns_name(&self) -> bool {
         matches!(self.0, TlsErrorKind::InvalidDnsName)

@@ -16,7 +16,7 @@ mod handshake_tests;
 pub(crate) mod server;
 
 pub(crate) use client::*;
-pub use error::TlsError;
+pub use error::*;
 pub(crate) use server::*;
 
 /// Determines how the certificate(s) presented by the peer are validated
@@ -249,7 +249,6 @@ mod tests {
 
     use sfio_rustls_config::ProtocolVersions;
 
-    use super::error::TlsErrorKind;
     use super::test_util::{ca_chain, cert};
     use super::*;
 
@@ -365,11 +364,9 @@ mod tests {
             for missing in 0..files.len() {
                 let mut files = files.clone();
                 files[missing] = cert("missing.pem");
+                let err = build(constructor, &files).unwrap_err();
                 assert!(
-                    matches!(
-                        build(constructor, &files),
-                        Err(TlsError(TlsErrorKind::Config(_)))
-                    ),
+                    !err.is_invalid_dns_name(),
                     "{constructor:?} without file {missing}"
                 );
             }
@@ -386,9 +383,6 @@ mod tests {
             None,
             MinTlsVersion::V1_2,
         );
-        assert!(matches!(
-            result,
-            Err(TlsError(TlsErrorKind::InvalidDnsName))
-        ));
+        assert!(result.unwrap_err().is_invalid_dns_name());
     }
 }
