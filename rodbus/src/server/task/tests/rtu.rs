@@ -6,6 +6,8 @@
 
 //! Server sessions over RTU framing
 
+use std::assert_matches;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,13 +82,10 @@ async fn a_request_begun_on_a_closed_port_isnt_completed_on_the_reopened_one() {
 
         assert_nothing_more_was_sent(second_peer).await;
         let (first_ended, second_ended) = task.await.unwrap();
-        assert_eq!(
-            first_ended,
-            SessionEnd::Read(std::io::ErrorKind::UnexpectedEof)
-        );
-        assert_eq!(
+        assert_matches!(first_ended, SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof);
+        assert_matches!(
             second_ended,
-            SessionEnd::Read(std::io::ErrorKind::UnexpectedEof)
+            SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof
         );
     })
     .await;
@@ -255,7 +254,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
             let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
             peer.write_all(&broadcast.repeat(8)).await.unwrap();
 
-            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
             assert_eq!(*writes.lock().unwrap(), [], "{stop:?}");
         }
     })
@@ -283,7 +282,7 @@ async fn a_stop_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() 
             let stopped = Instant::now();
 
             let _handle = stop.apply(handle);
-            assert_eq!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
+            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
             assert_eq!(stopped.elapsed(), Duration::ZERO, "{stop:?}");
             let mut written = Vec::new();
             peer.read_to_end(&mut written).await.unwrap();

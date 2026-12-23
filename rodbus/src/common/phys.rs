@@ -182,10 +182,10 @@ impl PhysLayer {
         // connection lasts, since nothing else is done meanwhile
         match tokio::time::timeout(WRITE_TIMEOUT, self.write_all(data)).await {
             Ok(result) => result,
-            Err(_) => {
-                tracing::warn!("a write didn't complete within {WRITE_TIMEOUT:?}");
-                Err(ErrorKind::TimedOut.into())
-            }
+            Err(_) => Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                format!("a write didn't complete within {WRITE_TIMEOUT:?}"),
+            )),
         }
     }
 

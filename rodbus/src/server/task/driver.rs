@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use thiserror::Error;
 use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
@@ -106,7 +107,7 @@ where
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
         let Err(end) = self.serve(io).await;
         // a stop isn't an error
-        if end != SessionEnd::Shutdown {
+        if !matches!(end, SessionEnd::Shutdown) {
             tracing::warn!("session error: {}", end);
         }
         end
@@ -166,7 +167,7 @@ where
             .until_stopped(write_from(io, level, clock, tx))
             .await
             .ok_or(SessionEnd::Shutdown)?
-            .map_err(|err| SessionEnd::Write(err.kind()))
+            .map_err(SessionEnd::Io)
     }
 
     /// Wait for the first of a stop, a new level from the handle, bytes to read into `read`, and
@@ -187,7 +188,7 @@ where
             biased;
             changed = self.control.changed() => changed.map_err(SessionEnd::from),
             result = read_into(io, decode.physical, clock, read) => {
-                result.map_err(|err| SessionEnd::Read(err.kind()))
+                result.map_err(SessionEnd::Io)
             }
             () = clock.wait(deadline) => Ok(()),
         }
@@ -209,35 +210,26 @@ where
 }
 
 /// Why a session ended
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, Error)]
 pub(crate) enum SessionEnd {
     /// The session was stopped: by the server's handle, or by the server, which evicted it or
     /// ended
+    #[error("channel shutdown")]
     Shutdown,
     /// The core closed the session
+    #[error(transparent)]
     Fault(Fault),
-    /// Reading from the I/O failed, or the I/O reached its end
-    Read(std::io::ErrorKind),
-    /// Writing a reply failed
-    Write(std::io::ErrorKind),
+    /// Reading or writing failed, or the I/O reached its end
+    #[error(transparent)]
+    Io(std::io::Error),
     /// A reply couldn't be formatted
+    #[error(transparent)]
     Reply(ReplyError),
 }
 
 impl From<Shutdown> for SessionEnd {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
-    }
-}
-
-impl std::fmt::Display for SessionEnd {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Fault(fault) => fault.fmt(f),
-            Self::Read(kind) | Self::Write(kind) => kind.fmt(f),
-            Self::Reply(err) => err.fmt(f),
-        }
     }
 }
 

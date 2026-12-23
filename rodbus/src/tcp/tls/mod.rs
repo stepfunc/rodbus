@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::io::ErrorKind;
+
 use sfio_rustls_config::ProtocolVersions;
 use thiserror::Error;
 use tokio::time::{sleep, sleep_until, Instant};
@@ -54,6 +56,17 @@ pub(crate) enum HandshakeError {
     /// The handshake failed
     #[error("failed to establish TLS session: {0}")]
     Failed(std::io::Error),
+}
+
+/// A client's failed attempt to connect, which keeps why the handshake failed
+impl From<HandshakeError> for std::io::Error {
+    fn from(err: HandshakeError) -> Self {
+        let kind = match &err {
+            HandshakeError::Timeout => ErrorKind::TimedOut,
+            HandshakeError::Failed(err) => err.kind(),
+        };
+        Self::new(kind, err)
+    }
 }
 
 /// The deadline of a handshake that starts now, made before the handshake first runs so that a
@@ -237,6 +250,15 @@ mod tests {
         .await;
         assert_matches!(result, Err(HandshakeError::Timeout));
         assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
+    }
+
+    // catches a conversion that gives every failure one kind
+    #[test]
+    fn a_handshake_error_becomes_an_io_error_of_its_own_kind() {
+        let kind = |err: HandshakeError| std::io::Error::from(err).kind();
+        let reset = HandshakeError::Failed(ErrorKind::ConnectionReset.into());
+        assert_eq!(kind(HandshakeError::Timeout), ErrorKind::TimedOut);
+        assert_eq!(kind(reset), ErrorKind::ConnectionReset);
     }
 
     #[tokio::test(start_paused = true)]

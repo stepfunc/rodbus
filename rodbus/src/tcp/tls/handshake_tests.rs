@@ -9,11 +9,10 @@
 
 use std::assert_matches;
 use std::future::Future;
-use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::client::ResolvesClientCert;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -23,10 +22,13 @@ use tokio_rustls::rustls::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::client::HostAddr;
+use crate::client::task::{ClientFraming, ClientLoop, SessionEnd as ClientEnd};
+use crate::client::test_support::channel;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::watchdog;
-use crate::server::task::AuthorizationType;
+use crate::server::control::pair;
+use crate::server::task::{AuthorizationType, SessionEnd as ServerEnd, SessionTask};
+use crate::server::{RequestHandler, ServerHandlerMap};
 use crate::tcp::accept::test_util::PIPE;
 use crate::tcp::tls::test_util::{
     ca_chain, cert, client_config, peer_client_config, pki_server, server_config,
@@ -34,6 +36,7 @@ use crate::tcp::tls::test_util::{
 use crate::tcp::tls::{
     handshake_deadline, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
 };
+use crate::{DecodeLevel, UnitId};
 
 /// The subject name of the server certificate the authority issued
 const NAME: &str = "test.com";
@@ -521,10 +524,9 @@ async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
     watchdog(async {
         let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
         let peer = peer_server(CertificateMode::SelfSigned, ProtocolVersions::v12_only());
-        let endpoint = HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502);
 
         let (client, _) = handshake(
-            |io| client.handle_connection(io, &endpoint),
+            |io| client.handle_connection(io),
             |io| accept_peer(peer, io),
         )
         .await;
@@ -533,6 +535,70 @@ async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
             client.err().map(|err| err.kind()),
             Some(std::io::ErrorKind::InvalidData)
         );
+    })
+    .await;
+}
+
+// catches a client whose session ends with less than the I/O error a read gave. With TLS 1.3, a
+// client learns from its first read that the server refused its certificate
+#[tokio::test]
+async fn a_client_session_ends_with_the_alert_that_refuses_its_certificate() {
+    watchdog(async {
+        let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
+        // expects the server's own certificate instead of the client's
+        let server = TlsServerConfig::self_signed(
+            &cert("entity1_cert.pem"),
+            &cert("entity1_cert.pem"),
+            &cert("entity1_key.pem"),
+            None,
+            MinTlsVersion::V1_3,
+        )
+        .unwrap();
+        let (phys, _) =
+            handshake(|io| client.handle_connection(io), |io| accept(&server, io)).await;
+
+        let (channel, mut rx) = channel(1);
+        channel.enable();
+        assert!(rx.run.begin());
+        let framing = ClientFraming::Tcp { max_timeouts: None };
+        let mut client_loop = ClientLoop::new(rx, framing, DecodeLevel::nothing());
+
+        match client_loop.run(phys.unwrap()).await {
+            ClientEnd::Io(err) => {
+                assert_matches!(rustls_error(err), rustls::Error::AlertReceived(_));
+            }
+            end => panic!("{end:?}"),
+        }
+    })
+    .await;
+}
+
+// catches a server whose session ends with less than the I/O error a read gave
+#[tokio::test]
+async fn a_server_session_ends_with_the_tls_error_of_a_read() {
+    struct NoPoints;
+    impl RequestHandler for NoPoints {}
+
+    watchdog(async {
+        let server = server(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
+        let peer = peer_client(CertificateMode::SelfSigned, ProtocolVersions::v13_only());
+        let (peer, accepted) =
+            handshake(|io| connect_peer(peer, io), |io| accept(&server, io)).await;
+        let (mut phys, authorization) = accepted.unwrap();
+        // not a TLS record
+        let mut peer = peer.unwrap();
+        peer.get_mut().0.write_all(&[0xFF; 16]).await.unwrap();
+
+        let handlers = ServerHandlerMap::single(UnitId::new(1), NoPoints.wrap());
+        let (_handle, control) = pair(DecodeLevel::nothing());
+        let mut session = SessionTask::tcp(Arc::new(handlers), authorization, control);
+
+        match session.run(&mut phys).await {
+            ServerEnd::Io(err) => {
+                assert_matches!(rustls_error(err), rustls::Error::InvalidMessage(_));
+            }
+            end => panic!("{end:?}"),
+        }
     })
     .await;
 }
