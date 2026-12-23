@@ -36,6 +36,7 @@ use crate::tcp::server::{ServerTask as TcpServerTask, TcpOptions};
 /// it, as a child of the span that is current in that call. To log the server under a span of
 /// your own, call `task` or await `bind` inside that span: one that instruments
 /// [`run`](ServerTask::run) isn't its parent.
+#[must_use = "a ServerTask does nothing unless you call .run()"]
 pub struct ServerTask<T: RequestHandler> {
     inner: ServerTaskInner<T>,
     span: Span,

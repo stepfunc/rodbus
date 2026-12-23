@@ -14,9 +14,7 @@ pub trait Listener<T>: Send {
     /// that never completes stalls that task, even once it is asked to shut down. This includes
     /// the terminal update delivered while shutting down, which the task awaits before it finishes:
     /// a listener that never completes an update keeps the task alive indefinitely.
-    fn update(&mut self, _value: T) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
-    }
+    fn update(&mut self, value: T) -> MaybeAsync<()>;
 }
 
 /// Listener that does nothing

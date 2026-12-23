@@ -19,13 +19,13 @@ workspace = true
 
 [dependencies]
 rodbus-core = { path = "../rodbus-core", version = "=1.0.0-M1", features = ["std", "tracing"] }
+thiserror = { version = "2", default-features = false }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 
 # TLS dependencies
 der = { version = "0.8", default-features = false, optional = true }
-thiserror = { version = "2", default-features = false, optional = true }
 sfio-rustls-config = { version = "0.4", default-features = false, optional = true }
 tokio-rustls = { version = "0.26", features = ["tls12"], default-features = false, optional = true }
 
@@ -42,7 +42,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 default = ["tls", "serial"]
 ffi = []
-enable-tls = ["dep:der", "dep:thiserror", "tokio-rustls"]
+enable-tls = ["dep:der", "tokio-rustls"]
 tls = ["enable-tls", "sfio-rustls-config/crypto-ring"]
 tls-aws-lc = ["enable-tls", "sfio-rustls-config/crypto-aws-lc"]
 serial = ["crc", "tokio-serial"]
