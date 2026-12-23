@@ -11,6 +11,7 @@ use rodbus::client::{
     RequestParam, TcpClient, WriteMultiple,
 };
 use rodbus::{AddressRange, MaybeAsync, Period, UnitId};
+use sfio_promise::FutureType;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 
@@ -168,10 +169,9 @@ pub(crate) unsafe fn client_channel_read_coils(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
-    channel.inner.read_coils(param.into(), range, || {
-        let promise = sfio_promise::wrap(callback);
-        |res| promise.complete(res)
-    })?;
+    channel
+        .inner
+        .read_coils(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -185,10 +185,7 @@ pub(crate) unsafe fn client_channel_read_discrete_inputs(
     let range = AddressRange::try_new(range.start, range.count)?;
     channel
         .inner
-        .read_discrete_inputs(param.into(), range, || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .read_discrete_inputs(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -202,10 +199,7 @@ pub(crate) unsafe fn client_channel_read_holding_registers(
     let range = AddressRange::try_new(range.start, range.count)?;
     channel
         .inner
-        .read_holding_registers(param.into(), range, || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .read_holding_registers(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -219,10 +213,7 @@ pub(crate) unsafe fn client_channel_read_input_registers(
     let range = AddressRange::try_new(range.start, range.count)?;
     channel
         .inner
-        .read_input_registers(param.into(), range, || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .read_input_registers(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -235,10 +226,7 @@ pub(crate) unsafe fn client_channel_write_single_coil(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     channel
         .inner
-        .write_single_coil(param.into(), bit.into(), || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .write_single_coil(param.into(), bit.into(), |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -251,10 +239,7 @@ pub(crate) unsafe fn client_channel_write_single_register(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     channel
         .inner
-        .write_single_register(param.into(), register.into(), || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .write_single_register(param.into(), register.into(), |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -268,10 +253,9 @@ pub(crate) unsafe fn client_channel_write_multiple_coils(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
-    channel.inner.write_multiple_coils(param.into(), args, || {
-        let promise = sfio_promise::wrap(callback);
-        |res| promise.complete(res)
-    })?;
+    channel
+        .inner
+        .write_multiple_coils(param.into(), args, |res| callback.complete(res))?;
     Ok(())
 }
 
@@ -287,10 +271,7 @@ pub(crate) unsafe fn client_channel_write_multiple_registers(
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
     channel
         .inner
-        .write_multiple_registers(param.into(), args, || {
-            let promise = sfio_promise::wrap(callback);
-            |res| promise.complete(res)
-        })?;
+        .write_multiple_registers(param.into(), args, |res| callback.complete(res))?;
     Ok(())
 }
 

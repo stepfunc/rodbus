@@ -19,10 +19,6 @@ use crate::{
 
 /// Callback-based, non-async session used only in combination with the FFI library.
 ///
-/// A request is refused with an error if its range is too large for its function, the queue is full
-/// or the channel is closed. It calls `make_callback` only once there is room for the request, so a
-/// callback that reports being dropped isn't made for a refused one.
-///
 /// No semver guarantees are applied to this type.
 #[derive(Debug, Clone)]
 pub struct FfiChannel {
@@ -72,19 +68,18 @@ impl FfiChannel {
     ///
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
-    pub fn read_coils<M, C>(
+    pub fn read_coils<C>(
         &self,
         param: RequestParam,
         range: AddressRange,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
         let range = ReadBitsRange::new(range)?;
         self.queue(param, |unit, timeout| {
-            Request::read_coils(unit, timeout, range, BitsPromise::new(make_callback()))
+            Request::read_coils(unit, timeout, range, BitsPromise::new(callback))
         })
     }
 
@@ -92,19 +87,18 @@ impl FfiChannel {
     ///
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
-    pub fn read_discrete_inputs<M, C>(
+    pub fn read_discrete_inputs<C>(
         &self,
         param: RequestParam,
         range: AddressRange,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
     {
         let range = ReadBitsRange::new(range)?;
         self.queue(param, |unit, timeout| {
-            Request::read_discrete_inputs(unit, timeout, range, BitsPromise::new(make_callback()))
+            Request::read_discrete_inputs(unit, timeout, range, BitsPromise::new(callback))
         })
     }
 
@@ -112,24 +106,18 @@ impl FfiChannel {
     ///
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
-    pub fn read_holding_registers<M, C>(
+    pub fn read_holding_registers<C>(
         &self,
         param: RequestParam,
         range: AddressRange,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
         let range = ReadRegistersRange::new(range)?;
         self.queue(param, |unit, timeout| {
-            Request::read_holding_registers(
-                unit,
-                timeout,
-                range,
-                RegistersPromise::new(make_callback()),
-            )
+            Request::read_holding_registers(unit, timeout, range, RegistersPromise::new(callback))
         })
     }
 
@@ -137,90 +125,80 @@ impl FfiChannel {
     ///
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
-    pub fn read_input_registers<M, C>(
+    pub fn read_input_registers<C>(
         &self,
         param: RequestParam,
         range: AddressRange,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
     {
         let range = ReadRegistersRange::new(range)?;
         self.queue(param, |unit, timeout| {
-            Request::read_input_registers(
-                unit,
-                timeout,
-                range,
-                RegistersPromise::new(make_callback()),
-            )
+            Request::read_input_registers(unit, timeout, range, RegistersPromise::new(callback))
         })
     }
 
     /// Write a single coil to the server
-    pub fn write_single_coil<M, C>(
+    pub fn write_single_coil<C>(
         &self,
         param: RequestParam,
         value: Indexed<bool>,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
     {
         self.queue(param, |unit, timeout| {
-            Request::write_single_coil(unit, timeout, value, Promise::new(make_callback()))
+            Request::write_single_coil(unit, timeout, value, Promise::new(callback))
         })
     }
 
     /// Write a single register to the server
-    pub fn write_single_register<M, C>(
+    pub fn write_single_register<C>(
         &self,
         param: RequestParam,
         value: Indexed<u16>,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
     {
         self.queue(param, |unit, timeout| {
-            Request::write_single_register(unit, timeout, value, Promise::new(make_callback()))
+            Request::write_single_register(unit, timeout, value, Promise::new(callback))
         })
     }
 
     /// Write multiple contiguous registers to the server
-    pub fn write_multiple_registers<M, C>(
+    pub fn write_multiple_registers<C>(
         &self,
         param: RequestParam,
         value: WriteMultiple<u16>,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
         let value = LimitedWrite::registers(value)?;
         self.queue(param, |unit, timeout| {
-            Request::write_multiple_registers(unit, timeout, value, Promise::new(make_callback()))
+            Request::write_multiple_registers(unit, timeout, value, Promise::new(callback))
         })
     }
 
     /// Write multiple contiguous coils to the server
-    pub fn write_multiple_coils<M, C>(
+    pub fn write_multiple_coils<C>(
         &self,
         param: RequestParam,
         value: WriteMultiple<bool>,
-        make_callback: M,
+        callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        M: FnOnce() -> C,
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
         let value = LimitedWrite::coils(value)?;
         self.queue(param, |unit, timeout| {
-            Request::write_multiple_coils(unit, timeout, value, Promise::new(make_callback()))
+            Request::write_multiple_coils(unit, timeout, value, Promise::new(callback))
         })
     }
 
@@ -233,8 +211,8 @@ impl FfiChannel {
         self.send(|| Command::Request(make(param.id, param.response_timeout)))
     }
 
-    /// Queue the command `build` makes. A callback is only made, and becomes a promise that completes
-    /// it however the request ends, inside `build`, so a refused request never calls it.
+    /// Queue the command `build` makes. A callback only becomes a promise, which completes it
+    /// however the request ends, inside `build`, so a refused request never calls it.
     fn send<F: FnOnce() -> Command>(&self, build: F) -> Result<(), FfiChannelError> {
         self.tx.try_send_with(build).map_err(|err| match err {
             TrySendError::Full(()) => FfiChannelError::ChannelFull,
@@ -266,7 +244,7 @@ mod tests {
     use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare
-    #[derive(Debug, PartialEq)]
+    #[derive(Copy, Clone, Debug, PartialEq)]
     enum Rejected {
         ChannelFull,
         ChannelClosed,
@@ -306,7 +284,7 @@ mod tests {
     fn fill(channel: &mut FfiChannel) -> Completions<Vec<Indexed<bool>>> {
         let queued = Completions::new();
         assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 1), || queued.bits())),
+            outcome(channel.read_coils(param(), range(0, 1), queued.bits())),
             Ok(())
         );
         queued
@@ -315,53 +293,48 @@ mod tests {
     /// A request made by a method of [`FfiChannel`]
     type Call = fn(&mut FfiChannel) -> Result<(), FfiChannelError>;
 
-    /// The callback of a refused request, which must not even be made: the bindings' callback
-    /// reports a failure when it's dropped
-    fn not_made<T>() -> fn(Result<T, RequestError>) {
-        panic!("made the callback of a refused request")
+    /// What the callback of a refused request does
+    fn refused_but_called() {
+        panic!("called the callback of a refused request")
     }
 
-    /// As [`not_made`], for a read of bits
-    fn no_bits() -> fn(Result<BitIterator, RequestError>) {
-        panic!("made the callback of a refused read")
-    }
-
-    /// As [`not_made`], for a read of registers
-    fn no_registers() -> fn(Result<RegisterIterator, RequestError>) {
-        panic!("made the callback of a refused read")
-    }
-
-    /// Check that `channel` refuses every kind of request, and doesn't make its callback
-    fn assert_refuses_every_request(channel: &mut FfiChannel, expected: fn() -> Rejected) {
+    /// Check that `channel` refuses every kind of request, and never calls its callback
+    fn assert_refuses_every_request(channel: &mut FfiChannel, expected: Rejected) {
         let calls: [Call; 8] = [
-            |channel| channel.read_coils(param(), range(0, 1), no_bits),
-            |channel| channel.read_discrete_inputs(param(), range(0, 1), no_bits),
-            |channel| channel.read_holding_registers(param(), range(0, 1), no_registers),
-            |channel| channel.read_input_registers(param(), range(0, 1), no_registers),
-            |channel| channel.write_single_coil(param(), Indexed::new(0, true), not_made),
-            |channel| channel.write_single_register(param(), Indexed::new(0, 7), not_made),
+            |channel| channel.read_coils(param(), range(0, 1), |_| refused_but_called()),
+            |channel| channel.read_discrete_inputs(param(), range(0, 1), |_| refused_but_called()),
+            |channel| {
+                channel.read_holding_registers(param(), range(0, 1), |_| refused_but_called())
+            },
+            |channel| channel.read_input_registers(param(), range(0, 1), |_| refused_but_called()),
+            |channel| {
+                channel.write_single_coil(param(), Indexed::new(0, true), |_| refused_but_called())
+            },
+            |channel| {
+                channel.write_single_register(param(), Indexed::new(0, 7), |_| refused_but_called())
+            },
             |channel| {
                 let coils = WriteMultiple::try_new(0, vec![true]).unwrap();
-                channel.write_multiple_coils(param(), coils, not_made)
+                channel.write_multiple_coils(param(), coils, |_| refused_but_called())
             },
             |channel| {
                 let registers = WriteMultiple::try_new(0, vec![7]).unwrap();
-                channel.write_multiple_registers(param(), registers, not_made)
+                channel.write_multiple_registers(param(), registers, |_| refused_but_called())
             },
         ];
         for call in calls {
-            assert_eq!(outcome(call(channel)), Err(expected()));
+            assert_eq!(outcome(call(channel)), Err(expected));
         }
     }
 
-    // catches a request whose callback is made before there is room for it, which then completes it
-    // as well as refusing the call
+    // catches a request whose callback becomes a promise before there is room for it, which then
+    // completes it as well as refusing the call
     #[test]
-    fn a_full_queue_refuses_every_request_without_making_its_callback() {
+    fn a_full_queue_refuses_every_request_and_never_calls_its_callback() {
         let (mut channel, mut rx) = channel(1);
         let queued = fill(&mut channel);
 
-        assert_refuses_every_request(&mut channel, || Rejected::ChannelFull);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelFull);
 
         // the queued request is untouched and is the only thing queued
         assert_eq!(queued.take(), []);
@@ -394,14 +367,14 @@ mod tests {
         assert_eq!(queued, level);
     }
 
-    // catches a refused request whose callback is made, and an enable or a disable that fails
+    // catches a refused request that calls its callback too, and an enable or a disable that fails
     // where they no longer can
     #[test]
-    fn requests_after_the_receiver_is_dropped_are_refused_without_making_their_callbacks() {
+    fn requests_after_the_receiver_is_dropped_are_refused_and_never_call_their_callbacks() {
         let (mut channel, rx) = channel(1);
         drop(rx);
 
-        assert_refuses_every_request(&mut channel, || Rejected::ChannelClosed);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
         assert_eq!(outcome(channel.enable()), Ok(()));
         assert_eq!(outcome(channel.disable()), Ok(()));
     }
@@ -412,7 +385,7 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         channel.clone().shutdown();
 
-        assert_refuses_every_request(&mut channel, || Rejected::ChannelClosed);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
@@ -431,29 +404,27 @@ mod tests {
     fn each_method_sends_its_function_and_pdu() {
         let cases: [(Call, &[u8]); 8] = [
             (
-                |channel| channel.read_coils(param(), range(0x13, 0x13), || |_| {}),
+                |channel| channel.read_coils(param(), range(0x13, 0x13), |_| {}),
                 &[0x01, 0x00, 0x13, 0x00, 0x13],
             ),
             (
-                |channel| channel.read_discrete_inputs(param(), range(0xC4, 0x16), || |_| {}),
+                |channel| channel.read_discrete_inputs(param(), range(0xC4, 0x16), |_| {}),
                 &[0x02, 0x00, 0xC4, 0x00, 0x16],
             ),
             (
-                |channel| channel.read_holding_registers(param(), range(0x6B, 0x03), || |_| {}),
+                |channel| channel.read_holding_registers(param(), range(0x6B, 0x03), |_| {}),
                 &[0x03, 0x00, 0x6B, 0x00, 0x03],
             ),
             (
-                |channel| channel.read_input_registers(param(), range(0x08, 0x01), || |_| {}),
+                |channel| channel.read_input_registers(param(), range(0x08, 0x01), |_| {}),
                 &[0x04, 0x00, 0x08, 0x00, 0x01],
             ),
             (
-                |channel| channel.write_single_coil(param(), Indexed::new(0xAC, true), || |_| {}),
+                |channel| channel.write_single_coil(param(), Indexed::new(0xAC, true), |_| {}),
                 &[0x05, 0x00, 0xAC, 0xFF, 0x00],
             ),
             (
-                |channel| {
-                    channel.write_single_register(param(), Indexed::new(0x01, 0x03), || |_| {})
-                },
+                |channel| channel.write_single_register(param(), Indexed::new(0x01, 0x03), |_| {}),
                 &[0x06, 0x00, 0x01, 0x00, 0x03],
             ),
             (
@@ -464,7 +435,7 @@ mod tests {
                     channel.write_multiple_coils(
                         param(),
                         WriteMultiple::try_new(0x13, coils).unwrap(),
-                        || |_| {},
+                        |_| {},
                     )
                 },
                 &[0x0F, 0x00, 0x13, 0x00, 0x0A, 0x02, 0xCD, 0x01],
@@ -474,7 +445,7 @@ mod tests {
                     channel.write_multiple_registers(
                         param(),
                         WriteMultiple::try_new(0x01, vec![0x000A, 0x0102]).unwrap(),
-                        || |_| {},
+                        |_| {},
                     )
                 },
                 &[0x10, 0x00, 0x01, 0x00, 0x02, 0x04, 0x00, 0x0A, 0x01, 0x02],
@@ -496,7 +467,7 @@ mod tests {
         let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
         let (channel, mut rx) = channel(1);
         assert_eq!(
-            outcome(channel.read_coils(param, range(0, 1), || |_| {})),
+            outcome(channel.read_coils(param, range(0, 1), |_| {})),
             Ok(())
         );
         let sent = test_support::unit_and_timeout(next_request(&mut rx));
@@ -509,21 +480,27 @@ mod tests {
 
         let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
         assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 2001), no_bits)),
+            outcome(channel.read_coils(param(), range(0, 2001), |_| refused_but_called())),
             Err(Rejected::BadRange(too_many_bits))
         );
         assert_eq!(
-            outcome(channel.read_discrete_inputs(param(), range(0, 2001), no_bits)),
+            outcome(
+                channel.read_discrete_inputs(param(), range(0, 2001), |_| refused_but_called())
+            ),
             Err(Rejected::BadRange(too_many_bits))
         );
 
         let too_many_registers = InvalidRange::CountTooLargeForType(126, 125);
         assert_eq!(
-            outcome(channel.read_holding_registers(param(), range(0, 126), no_registers)),
+            outcome(channel.read_holding_registers(
+                param(),
+                range(0, 126),
+                |_| refused_but_called()
+            )),
             Err(Rejected::BadRange(too_many_registers))
         );
         assert_eq!(
-            outcome(channel.read_input_registers(param(), range(0, 126), no_registers)),
+            outcome(channel.read_input_registers(param(), range(0, 126), |_| refused_but_called())),
             Err(Rejected::BadRange(too_many_registers))
         );
 
@@ -539,7 +516,7 @@ mod tests {
             outcome(channel.write_multiple_coils(
                 param(),
                 WriteMultiple::try_new(0, vec![true; 1969]).unwrap(),
-                not_made
+                |_| refused_but_called()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
                 1969, 1968
@@ -550,7 +527,7 @@ mod tests {
             outcome(channel.write_multiple_registers(
                 param(),
                 WriteMultiple::try_new(0, vec![0; 124]).unwrap(),
-                not_made
+                |_| refused_but_called()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
                 124, 123
@@ -565,7 +542,7 @@ mod tests {
             outcome(channel.write_multiple_coils(
                 param(),
                 WriteMultiple::try_new(0, vec![true; 1968]).unwrap(),
-                || coils.callback()
+                coils.callback()
             )),
             Ok(())
         );
@@ -573,7 +550,7 @@ mod tests {
             outcome(channel.write_multiple_registers(
                 param(),
                 WriteMultiple::try_new(0, vec![0; 123]).unwrap(),
-                || registers.callback()
+                registers.callback()
             )),
             Ok(())
         );
