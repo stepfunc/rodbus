@@ -561,7 +561,7 @@ async fn a_client_session_ends_with_the_alert_that_refuses_its_certificate() {
         channel.enable();
         assert!(rx.run.begin());
         let framing = ClientFraming::Tcp { max_timeouts: None };
-        let mut client_loop = ClientLoop::new(rx, framing, DecodeLevel::nothing());
+        let mut client_loop = ClientLoop::new(rx, framing);
 
         match client_loop.run(phys.unwrap()).await {
             ClientEnd::Io(err) => {

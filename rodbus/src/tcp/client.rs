@@ -56,7 +56,7 @@ impl TcpClientConfig {
 
     /// Create a channel, and the task that serves it by connecting through `connector`
     pub(crate) fn build<C: Connect>(self, connector: C) -> (Channel, TcpChannelTask<C>) {
-        let (tx, rx) = bounded(self.max_queued_requests);
+        let (tx, rx) = bounded(self.max_queued_requests, self.decode_level);
         let framing = ClientFraming::Tcp {
             max_timeouts: self.max_timeouts,
         };
@@ -64,7 +64,7 @@ impl TcpClientConfig {
             connector,
             connect_retry: self.retry,
             connection_handler: self.connection,
-            client_loop: ClientLoop::new(rx, framing, self.decode_level),
+            client_loop: ClientLoop::new(rx, framing),
             listener: self.listener,
             channel_logging: self.channel_logging,
         };
@@ -350,7 +350,7 @@ pub(crate) mod test_util {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::message::{Command, Promise, Request};
+    use crate::client::message::{Promise, Request};
     use crate::client::test_support::{read_coils, stop, Completions};
     use crate::client::TcpClient;
     use crate::common::test_support::{assert_default_retry, decode_every_layer};
@@ -754,7 +754,7 @@ mod tests {
 
         assert_eq!(task.client_loop.max_queued_requests(), 16);
         assert_eq!(max_timeouts(&task.client_loop), None);
-        assert_eq!(task.client_loop.decode, DecodeLevel::default());
+        assert_eq!(task.client_loop.decode_level(), DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
         assert_eq!(task.connector.timeout, None);
         assert_eq!(task.connection_handler.mode(), "plain");
@@ -797,7 +797,7 @@ mod tests {
             assert_eq!(task.connection_handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
             assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
-            assert_eq!(task.client_loop.decode, decode_every_layer());
+            assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             assert_eq!(task.channel_logging, ChannelLoggingMode::StateChanges);
             assert_eq!(
                 task.connect_retry.after_failed_connect(),
@@ -1153,12 +1153,7 @@ mod tests {
                     coil,
                     promise,
                 );
-                client
-                    .channel
-                    .tx
-                    .send(Command::Request(request))
-                    .await
-                    .unwrap();
+                client.channel.tx.send(request).await.unwrap();
                 peer.read_exact(&mut [0u8; 12]).await.unwrap();
 
                 drop(peer);
@@ -1253,7 +1248,7 @@ mod tests {
                 coil,
                 promise,
             );
-            channel.tx.send(Command::Request(request)).await.unwrap();
+            channel.tx.send(request).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();

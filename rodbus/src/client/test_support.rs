@@ -18,12 +18,14 @@ use rodbus_core::app::ReadBitsRange;
 use rodbus_core::client::{Action, Client};
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
-use crate::client::message::{BitsPromise, Command, Promises, Request};
+use crate::client::message::{BitsPromise, Promises, Request};
 use crate::client::queue::{bounded, Receiver, Sender};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
 use crate::common::test_support::mbap;
-use crate::{AddressRange, BitIterator, Indexed, Period, RegisterIterator, RequestError, UnitId};
+use crate::{
+    AddressRange, BitIterator, DecodeLevel, Indexed, Period, RegisterIterator, RequestError, UnitId,
+};
 
 /// Records every completion of the callbacks it hands out
 pub(crate) struct Completions<T> {
@@ -75,11 +77,11 @@ impl Completions<Vec<Indexed<u16>>> {
 
 /// A [`bounded`] queue of `capacity`, which isn't zero
 pub(crate) fn queue<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
-    bounded(NonZeroUsize::new(capacity).unwrap())
+    bounded(NonZeroUsize::new(capacity).unwrap(), DecodeLevel::nothing())
 }
 
 /// A [`Channel`] with no task and a queue of `capacity`: the test is the receiving end
-pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Command>) {
+pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Request>) {
     let (tx, rx) = queue(capacity);
     (Channel { tx }, rx)
 }

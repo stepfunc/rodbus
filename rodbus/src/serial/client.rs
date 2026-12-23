@@ -119,7 +119,7 @@ impl RtuClient {
 
     /// Create a channel and the task that serves it
     fn build(self) -> (Channel, SerialChannelTask) {
-        let (tx, rx) = bounded(self.max_queued_requests);
+        let (tx, rx) = bounded(self.max_queued_requests, self.decode);
         let framing = ClientFraming::Rtu {
             baud_rate: self.settings.baud_rate,
         };
@@ -127,7 +127,7 @@ impl RtuClient {
             path: self.path,
             serial_settings: self.settings,
             retry: self.retry,
-            client_loop: ClientLoop::new(rx, framing, self.decode),
+            client_loop: ClientLoop::new(rx, framing),
             listener: self.listener,
         };
         (Channel { tx }, task)
@@ -269,7 +269,7 @@ mod tests {
         let (_channel, task) = RtuClient::new("unused", SerialSettings::default()).build();
 
         assert_eq!(task.client_loop.max_queued_requests(), 16);
-        assert_eq!(task.client_loop.decode, DecodeLevel::default());
+        assert_eq!(task.client_loop.decode_level(), DecodeLevel::default());
         assert_default_retry(task.retry);
     }
 
@@ -302,7 +302,7 @@ mod tests {
             assert_eq!(task.path, PATH);
             assert_eq!(task.serial_settings, other_settings());
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
-            assert_eq!(task.client_loop.decode, decode_every_layer());
+            assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             task.retry.reset();
             assert_eq!(retry_calls.try_recv(), Ok(RetryCall::Reset));
             task.listener.update(PortState::Open).get().await;

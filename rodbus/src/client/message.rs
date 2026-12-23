@@ -9,14 +9,6 @@ use std::mem::DropGuard;
 use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
 use rodbus_core::app::{RequestError, Shutdown};
 use rodbus_core::client::{Complete, Completions};
-use rodbus_core::decode::DecodeLevel;
-
-pub(crate) enum Command {
-    /// Execute a Modbus request
-    Request(Request),
-    /// Change the decode level
-    DecodeLevel(DecodeLevel),
-}
 
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
 /// `FfiChannel`), whose results go to their promises
