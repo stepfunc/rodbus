@@ -34,8 +34,8 @@ The library supports four read requests:
 | `read_input_registers`   | 16-bit registers |
 
 Each read request takes an `AddressRange`: a 16-bit `start` address and a `count` of values to read. One request can read up to
-2000 coils or discrete inputs, or 125 registers. The library fails a request whose range is empty, runs past address 65535, or
-exceeds that limit, without sending it; split larger reads into several requests.
+2000 coils or discrete inputs, or 125 registers. The library refuses a range that is empty, runs past address 65535, or exceeds
+that limit, and sends nothing; split larger reads into several requests.
 
 The response contains exactly the values you asked for, in address order, each paired with its address. The library fails the
 request if the server's response doesn't match it.

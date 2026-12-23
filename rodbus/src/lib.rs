@@ -87,7 +87,7 @@
 //!
 //!    // try to poll for some coils every 3 seconds
 //!    loop {
-//!        match channel.read_coils(param, AddressRange::try_from(0, 5).unwrap()).await {
+//!        match channel.read_coils(param, AddressRange::try_new(0, 5).unwrap()).await {
 //!            Ok(values) => {
 //!                for x in values {
 //!                    println!("index: {} value: {}", x.index, x.value)

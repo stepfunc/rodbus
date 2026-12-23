@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Err(err) = channel
                         .read_holding_registers(
                             params,
-                            AddressRange::try_from(0, MAX_READ_REGISTERS_COUNT).unwrap(),
+                            AddressRange::try_new(0, MAX_READ_REGISTERS_COUNT).unwrap(),
                         )
                         .await
                     {

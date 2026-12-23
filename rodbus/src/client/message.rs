@@ -226,12 +226,12 @@ mod tests {
     const TIMEOUT: Period = Period::from_secs(1);
 
     fn read_coils(promise: BitsPromise) -> Request {
-        let range = AddressRange::try_from(7, 2).unwrap();
+        let range = AddressRange::try_new(7, 2).unwrap();
         Request::read_coils(UNIT, TIMEOUT, ReadBitsRange::new(range).unwrap(), promise)
     }
 
     fn read_registers(promise: RegistersPromise) -> Request {
-        let range = AddressRange::try_from(7, 2).unwrap();
+        let range = AddressRange::try_new(7, 2).unwrap();
         let range = ReadRegistersRange::new(range).unwrap();
         Request::read_holding_registers(UNIT, TIMEOUT, range, promise)
     }

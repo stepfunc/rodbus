@@ -4,6 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::bits::num_bytes_for_bits;
+use crate::app::constants::limits::{
+    MAX_READ_COILS_COUNT, MAX_READ_REGISTERS_COUNT, MAX_WRITE_COILS_COUNT,
+    MAX_WRITE_REGISTERS_COUNT,
+};
 use crate::app::error::{AduParseError, InvalidRange};
 use crate::decode::AppDecodeLevel;
 
@@ -16,16 +21,11 @@ pub struct UnitId {
     pub value: u8,
 }
 
-/// Start and count tuple used when making various requests
-///
-/// [`AddressRange::try_from`] refuses a count of zero and a range past address 0xFFFF. A range
-/// built from its fields is checked the same way when a request is made with it.
+/// The contiguous addresses a request reads or writes: at least one, and none past 0xFFFF
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddressRange {
-    /// Starting address of the range
-    pub start: u16,
-    /// Count of elements in the range
-    pub count: u16,
+    start: u16,
+    count: u16,
 }
 
 /// A range within the limit of a function that carries its values in a counted block, and the
@@ -37,6 +37,27 @@ pub(crate) struct LimitedRange {
 }
 
 impl LimitedRange {
+    /// The range of a request a client makes, once `byte_count` allows its count
+    #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
+    pub(crate) fn new<F>(range: AddressRange, byte_count: F) -> Result<Self, InvalidRange>
+    where
+        F: FnOnce(u16) -> Result<u8, InvalidRange>,
+    {
+        let byte_count = byte_count(range.count)?;
+        Ok(Self { range, byte_count })
+    }
+
+    /// The range of a request a server received, whose count `byte_count` checks before its
+    /// addresses are checked, so [`InvalidRange::AddressOverflow`] means the count was allowed
+    pub(crate) fn received<F>(start: u16, count: u16, byte_count: F) -> Result<Self, InvalidRange>
+    where
+        F: FnOnce(u16) -> Result<u8, InvalidRange>,
+    {
+        let byte_count = byte_count(count)?;
+        let range = AddressRange::try_new(start, count)?;
+        Ok(Self { range, byte_count })
+    }
+
     /// The range
     pub(crate) fn get(self) -> AddressRange {
         self.range
@@ -56,11 +77,16 @@ pub struct ReadBitsRange {
 }
 
 impl ReadBitsRange {
-    /// The range of a read of coils or discrete inputs: its count is checked against the limit
-    /// before its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    /// The range of a read of coils or discrete inputs, of at most 2000
+    // MODBUS Application Protocol Specification V1.1b3 6.1, 6.2
     pub fn new(range: AddressRange) -> Result<Self, InvalidRange> {
-        let limit = crate::app::constants::limits::MAX_READ_COILS_COUNT;
-        let inner = range.limited(limit, crate::app::bits::num_bytes_for_bits)?;
+        let inner = LimitedRange::new(range, read_bits_byte_count)?;
+        Ok(Self { inner })
+    }
+
+    /// The range of a read of coils or discrete inputs a server received
+    pub(crate) fn received(start: u16, count: u16) -> Result<Self, InvalidRange> {
+        let inner = LimitedRange::received(start, count, read_bits_byte_count)?;
         Ok(Self { inner })
     }
 
@@ -83,11 +109,16 @@ pub struct ReadRegistersRange {
 }
 
 impl ReadRegistersRange {
-    /// The range of a read of registers: its count is checked against the limit before its
-    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
+    /// The range of a read of registers, of at most 125
+    // MODBUS Application Protocol Specification V1.1b3 6.3, 6.4
     pub fn new(range: AddressRange) -> Result<Self, InvalidRange> {
-        let limit = crate::app::constants::limits::MAX_READ_REGISTERS_COUNT;
-        let inner = range.limited(limit, num_bytes_for_registers)?;
+        let inner = LimitedRange::new(range, read_registers_byte_count)?;
+        Ok(Self { inner })
+    }
+
+    /// The range of a read of registers a server received
+    pub(crate) fn received(start: u16, count: u16) -> Result<Self, InvalidRange> {
+        let inner = LimitedRange::received(start, count, read_registers_byte_count)?;
         Ok(Self { inner })
     }
 
@@ -103,8 +134,41 @@ impl ReadRegistersRange {
 }
 
 /// The number of bytes `count` registers take, two each
-fn num_bytes_for_registers(count: u16) -> usize {
+pub(crate) fn num_bytes_for_registers(count: u16) -> usize {
     usize::from(count).saturating_mul(2)
+}
+
+/// The count of the bytes `count` coils or discrete inputs take, if one read may carry them
+fn read_bits_byte_count(count: u16) -> Result<u8, InvalidRange> {
+    limited_byte_count(count, MAX_READ_COILS_COUNT, num_bytes_for_bits(count))
+}
+
+/// The count of the bytes `count` registers take, if one read may carry them
+fn read_registers_byte_count(count: u16) -> Result<u8, InvalidRange> {
+    let num_bytes = num_bytes_for_registers(count);
+    limited_byte_count(count, MAX_READ_REGISTERS_COUNT, num_bytes)
+}
+
+/// The count of the bytes `count` coils take, if one write may carry them
+pub(crate) fn write_coils_byte_count(count: u16) -> Result<u8, InvalidRange> {
+    limited_byte_count(count, MAX_WRITE_COILS_COUNT, num_bytes_for_bits(count))
+}
+
+/// The count of the bytes `count` registers take, if one write may carry them
+pub(crate) fn write_registers_byte_count(count: u16) -> Result<u8, InvalidRange> {
+    let num_bytes = num_bytes_for_registers(count);
+    limited_byte_count(count, MAX_WRITE_REGISTERS_COUNT, num_bytes)
+}
+
+/// The byte count of `count` values that take `num_bytes`, for a function that carries at most
+/// `limit` of them. Every limit keeps that within a byte, so a byte count that isn't is refused
+/// for the quantity, as one past the limit is
+fn limited_byte_count(count: u16, limit: u16, num_bytes: usize) -> Result<u8, InvalidRange> {
+    let too_large = InvalidRange::CountTooLargeForType(count, limit);
+    if count > limit {
+        return Err(too_large);
+    }
+    u8::try_from(num_bytes).map_err(|_| too_large)
 }
 
 /// Value and its address
@@ -115,7 +179,7 @@ fn num_bytes_for_registers(count: u16) -> usize {
 /// as a convenience.
 ///
 /// The values of a successful read are always in ascending, contiguous address order,
-/// and contain exactly `range.count` values starting at `range.start`. A response
+/// and contain exactly `range.count()` values starting at `range.start()`. A response
 /// containing too few or too many values fails the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Indexed<T> {
@@ -164,13 +228,16 @@ impl core::fmt::Display for UnitId {
     }
 }
 
-/// Reads the byte count that precedes a block of values and checks it against the bytes that
-/// follow it, which must be exactly the block
+/// The `len` bytes a block of values needs, after the byte count that precedes them (read
+/// responses and writes of multiple values)
 ///
-/// Only the count is checked here, not whether the block is the length its quantity needs, so that
-/// [`AduParseError::InsufficientBytesForByteCount`] keeps its meaning: the count and the bytes
-/// actually present disagree.
-fn read_byte_count(cursor: &mut ReadCursor) -> Result<(), AduParseError> {
+/// The count must match the bytes that follow it, then those bytes must be the length needed.
+/// They are checked apart, so that [`AduParseError::InsufficientBytesForByteCount`] keeps its
+/// meaning: the count and the bytes actually present disagree.
+pub(crate) fn read_counted<'a>(
+    cursor: &mut ReadCursor<'a>,
+    len: usize,
+) -> Result<&'a [u8], AduParseError> {
     let advertised = usize::from(cursor.read_u8()?);
     let remaining = cursor.remaining();
     if advertised != remaining {
@@ -178,40 +245,29 @@ fn read_byte_count(cursor: &mut ReadCursor) -> Result<(), AduParseError> {
             advertised, remaining,
         ));
     }
-    Ok(())
-}
-
-/// The `len` bytes left in `cursor`, which must be all of them
-fn read_exactly<'a>(cursor: &mut ReadCursor<'a>, len: usize) -> Result<&'a [u8], AduParseError> {
     let bytes = cursor.read_bytes(len)?;
     cursor.expect_empty()?;
     Ok(bytes)
 }
 
 impl<'a> BitIterator<'a> {
-    /// The bits of `range` from a block preceded by its byte count (read responses and Write
-    /// Multiple Coils): the count must match the bytes that follow it, then those bytes must be
-    /// the length the quantity needs
-    pub(crate) fn parse_counted(
-        range: AddressRange,
-        cursor: &'a mut ReadCursor,
-    ) -> Result<Self, AduParseError> {
-        read_byte_count(cursor)?;
-        Self::parse_all(range, cursor)
-    }
-
-    /// The bits of `range` from exactly the bytes they need
-    pub(crate) fn parse_all(
-        range: AddressRange,
-        cursor: &'a mut ReadCursor,
-    ) -> Result<Self, AduParseError> {
-        let bytes = read_exactly(cursor, crate::app::bits::num_bytes_for_bits(range.count))?;
-        Ok(Self {
+    /// The bits of `range` from `bytes`, which are exactly the ones they need
+    pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
+        Self {
             bytes,
             range,
             addresses: range.iter(),
             pos: 0,
-        })
+        }
+    }
+
+    /// The bits of `range` from a block preceded by its byte count, as [`read_counted`] checks it
+    pub(crate) fn parse_counted(
+        range: AddressRange,
+        cursor: &'a mut ReadCursor,
+    ) -> Result<Self, AduParseError> {
+        let bytes = read_counted(cursor, num_bytes_for_bits(range.count))?;
+        Ok(Self::new(range, bytes))
     }
 }
 
@@ -236,28 +292,23 @@ impl core::fmt::Display for BitIteratorDisplay<'_> {
 }
 
 impl<'a> RegisterIterator<'a> {
-    /// The registers of `range` from a block preceded by its byte count (read responses and Write
-    /// Multiple Registers): the count must match the bytes that follow it, then those bytes must
-    /// be the length the quantity needs
+    /// The registers of `range` from `bytes`, which are exactly the ones they need
+    pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            range,
+            addresses: range.iter(),
+        }
+    }
+
+    /// The registers of `range` from a block preceded by its byte count, as [`read_counted`]
+    /// checks it
     pub(crate) fn parse_counted(
         range: AddressRange,
         cursor: &'a mut ReadCursor,
     ) -> Result<Self, AduParseError> {
-        read_byte_count(cursor)?;
-        Self::parse_all(range, cursor)
-    }
-
-    /// The registers of `range` from exactly the bytes they need
-    pub(crate) fn parse_all(
-        range: AddressRange,
-        cursor: &'a mut ReadCursor,
-    ) -> Result<Self, AduParseError> {
-        let bytes = read_exactly(cursor, num_bytes_for_registers(range.count))?;
-        Ok(Self {
-            bytes,
-            range,
-            addresses: range.iter(),
-        })
+        let bytes = read_counted(cursor, num_bytes_for_registers(range.count))?;
+        Ok(Self::new(range, bytes))
     }
 }
 
@@ -343,9 +394,12 @@ pub(crate) fn coil_to_u16(value: bool) -> u16 {
 }
 
 impl AddressRange {
-    /// Create a new address range
-    #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
-    pub fn try_from(start: u16, count: u16) -> Result<Self, InvalidRange> {
+    /// The range of `count` addresses from `start`
+    ///
+    /// Fails with [`InvalidRange::CountOfZero`] if `count` is zero, or with
+    /// [`InvalidRange::AddressOverflow`] if the range runs past address 0xFFFF.
+    // no_panic can't mark a `const fn`: its proof is in the harnesses that call this
+    pub const fn try_new(start: u16, count: u16) -> Result<Self, InvalidRange> {
         // the last address of the range
         let Some(last) = count.checked_sub(1) else {
             return Err(InvalidRange::CountOfZero);
@@ -358,6 +412,16 @@ impl AddressRange {
         Ok(Self { start, count })
     }
 
+    /// The first address
+    pub const fn start(self) -> u16 {
+        self.start
+    }
+
+    /// How many addresses the range holds, at least one
+    pub const fn count(self) -> u16 {
+        self.count
+    }
+
     /// Converts to std::ops::Range
     pub fn to_std_range(self) -> core::ops::Range<usize> {
         let start = usize::from(self.start);
@@ -365,45 +429,10 @@ impl AddressRange {
     }
 
     pub(crate) fn iter(&self) -> AddressIterator {
-        AddressIterator::new(self.start, self.count)
-    }
-
-    /// The range of a write of multiple coils: its count is checked against the limit before its
-    /// addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_write_coils(self) -> Result<LimitedRange, InvalidRange> {
-        self.limited(
-            crate::app::constants::limits::MAX_WRITE_COILS_COUNT,
-            crate::app::bits::num_bytes_for_bits,
-        )
-    }
-
-    /// The range of a write of multiple registers: its count is checked against the limit before
-    /// its addresses, so [`InvalidRange::AddressOverflow`] means the count was valid
-    pub(crate) fn of_write_registers(self) -> Result<LimitedRange, InvalidRange> {
-        self.limited(
-            crate::app::constants::limits::MAX_WRITE_REGISTERS_COUNT,
-            num_bytes_for_registers,
-        )
-    }
-
-    /// The range of a function that carries at most `limit` values: the count against the
-    /// limit, then as [`AddressRange::try_from`] checks it, with the count of the bytes
-    /// `num_bytes` says its values take. Every limit keeps that within a byte, so a byte count
-    /// that isn't is refused for the quantity, as one past the limit is
-    fn limited(
-        self,
-        limit: u16,
-        num_bytes: impl FnOnce(u16) -> usize,
-    ) -> Result<LimitedRange, InvalidRange> {
-        if self.count > limit {
-            return Err(InvalidRange::CountTooLargeForType(self.count, limit));
+        AddressIterator {
+            next: self.start,
+            left: self.count,
         }
-        // checked as if it had been made with `try_from`, since its fields are public: a count of
-        // zero, then a range past address 0xFFFF
-        let range = Self::try_from(self.start, self.count)?;
-        let byte_count = u8::try_from(num_bytes(range.count))
-            .map_err(|_| InvalidRange::CountTooLargeForType(range.count, limit))?;
-        Ok(LimitedRange { range, byte_count })
     }
 }
 
@@ -414,23 +443,11 @@ impl core::fmt::Display for AddressRange {
 }
 
 /// The addresses of a range not yet yielded
-///
-/// A range whose public fields were set past 0xFFFF ends at 0xFFFF.
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct AddressIterator {
     next: u16,
     /// How many are left, never more than there are from `next` through 0xFFFF
     left: u16,
-}
-
-impl AddressIterator {
-    pub(crate) fn new(start: u16, count: u16) -> Self {
-        let available = u16::MAX.saturating_sub(start).saturating_add(1);
-        Self {
-            next: start,
-            left: count.min(available),
-        }
-    }
 }
 
 impl Iterator for AddressIterator {
@@ -524,7 +541,7 @@ pub(crate) mod strategies {
             // the start of the range that ends at 0xFFFF, counted in u32
             let highest = 0x1_0000u32.checked_sub(u32::from(count)).unwrap();
             let start = u16::try_from(highest).unwrap().saturating_sub(gap);
-            AddressRange::try_from(start, count).unwrap()
+            AddressRange::try_new(start, count).unwrap()
         })
     }
 
@@ -573,21 +590,36 @@ mod tests {
 
     use super::*;
 
-    /// What a range built from its fields gives: checked, checked for each function that limits
-    /// its count with the byte count of its values, parsed from its four bytes, as a `std` range,
-    /// and its addresses with the next two calls after the last
+    /// What checking a range for each function that limits its count gives, with the byte count of
+    /// its values
     #[derive(Debug, PartialEq)]
-    struct Outcome {
-        checked: Result<AddressRange, InvalidRange>,
+    struct Limited {
         read_bits: Result<(AddressRange, u8), InvalidRange>,
         read_registers: Result<(AddressRange, u8), InvalidRange>,
         write_coils: Result<(AddressRange, u8), InvalidRange>,
         write_registers: Result<(AddressRange, u8), InvalidRange>,
-        parsed: Result<AddressRange, AduParseError>,
-        unparsed_bytes: usize,
+    }
+
+    /// What a range gives: its start and count, a client's request for each function, as a `std`
+    /// range, and its addresses with the next two calls after the last
+    #[derive(Debug, PartialEq)]
+    struct Made {
+        start: u16,
+        count: u16,
+        requested: Limited,
         std_range: core::ops::Range<usize>,
         addresses: Vec<u16>,
         after_the_last: [Option<u16>; 2],
+    }
+
+    /// What a start and count give: a range, a server's check of a request for each function that
+    /// carries them, and a write's echo parsed from their four bytes
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        made: Result<Made, InvalidRange>,
+        received: Limited,
+        echoed: Result<AddressRange, AduParseError>,
+        unparsed_bytes: usize,
     }
 
     /// The model of a range checked: its last address is counted in `u32`, so it can't wrap
@@ -633,80 +665,103 @@ mod tests {
 
     // MODBUS Application Protocol Specification V1.1b3 6.1, 6.3, 6.11, 6.12 for the limits and
     // byte counts
-    fn model(start: u16, count: u16) -> Outcome {
-        let first = u32::from(start);
-        let end = first.checked_add(u32::from(count)).unwrap();
-        let std_end = usize::from(start).checked_add(usize::from(count)).unwrap();
-        Outcome {
-            checked: model_checked(start, count),
+    fn model_every_limit(start: u16, count: u16) -> Limited {
+        Limited {
             read_bits: model_bits(start, count, 2000),
             read_registers: model_registers(start, count, 125),
             write_coils: model_bits(start, count, 1968),
             write_registers: model_registers(start, count, 123),
-            // decoded big-endian, not validated: a response's range is compared with the request's
-            parsed: Ok(AddressRange { start, count }),
-            unparsed_bytes: 0,
-            std_range: usize::from(start)..std_end,
-            addresses: (first..end.min(0x1_0000))
-                .map(|address| u16::try_from(address).unwrap())
-                .collect(),
-            after_the_last: [None, None],
         }
     }
 
-    fn outcome(start: u16, count: u16) -> Outcome {
-        let range = AddressRange { start, count };
-        let [start_hi, start_lo] = start.to_be_bytes();
-        let [count_hi, count_lo] = count.to_be_bytes();
-        let bytes = [start_hi, start_lo, count_hi, count_lo];
-        let mut cursor = ReadCursor::new(&bytes);
-        let parsed = AddressRange::parse(&mut cursor);
-        let mut iterator = AddressIterator::new(start, count);
-        let addresses = iterator.by_ref().collect();
+    fn model(start: u16, count: u16) -> Outcome {
+        let first = u32::from(start);
+        let end = first.checked_add(u32::from(count)).unwrap();
+        let std_end = usize::from(start).checked_add(usize::from(count)).unwrap();
+        let checked = model_checked(start, count);
         Outcome {
-            checked: AddressRange::try_from(start, count),
-            read_bits: ReadBitsRange::new(range).map(|read| (read.get(), read.byte_count())),
-            read_registers: ReadRegistersRange::new(range)
-                .map(|read| (read.get(), read.byte_count())),
-            write_coils: range
-                .of_write_coils()
-                .map(|write| (write.get(), write.byte_count())),
-            write_registers: range
-                .of_write_registers()
-                .map(|write| (write.get(), write.byte_count())),
-            parsed,
-            unparsed_bytes: cursor.remaining(),
+            made: checked.map(|_| Made {
+                start,
+                count,
+                requested: model_every_limit(start, count),
+                std_range: usize::from(start)..std_end,
+                addresses: (first..end)
+                    .map(|address| u16::try_from(address).unwrap())
+                    .collect(),
+                after_the_last: [None, None],
+            }),
+            received: model_every_limit(start, count),
+            // decoded big-endian; one that isn't valid can't equal the request's
+            echoed: checked.map_err(|_| AduParseError::ReplyEchoMismatch),
+            unparsed_bytes: 0,
+        }
+    }
+
+    fn made(range: AddressRange) -> Made {
+        let limited = |x: LimitedRange| (x.get(), x.byte_count());
+        let mut iterator = range.iter();
+        let addresses = iterator.by_ref().collect();
+        Made {
+            start: range.start(),
+            count: range.count(),
+            requested: Limited {
+                read_bits: ReadBitsRange::new(range).map(|x| limited(x.inner)),
+                read_registers: ReadRegistersRange::new(range).map(|x| limited(x.inner)),
+                write_coils: LimitedRange::new(range, write_coils_byte_count).map(limited),
+                write_registers: LimitedRange::new(range, write_registers_byte_count).map(limited),
+            },
             std_range: range.to_std_range(),
             addresses,
             after_the_last: [iterator.next(), iterator.next()],
         }
     }
 
-    /// The range built from `start` and `count` behaves as the model says; returns what it gave
-    fn check(start: u16, count: u16) -> Outcome {
-        let outcome = outcome(start, count);
-        assert_eq!(outcome, model(start, count));
-        outcome
+    fn received(start: u16, count: u16) -> Limited {
+        let limited = |x: LimitedRange| (x.get(), x.byte_count());
+        Limited {
+            read_bits: ReadBitsRange::received(start, count).map(|x| limited(x.inner)),
+            read_registers: ReadRegistersRange::received(start, count).map(|x| limited(x.inner)),
+            write_coils: LimitedRange::received(start, count, write_coils_byte_count).map(limited),
+            write_registers: LimitedRange::received(start, count, write_registers_byte_count)
+                .map(limited),
+        }
+    }
+
+    fn outcome(start: u16, count: u16) -> Outcome {
+        let [start_hi, start_lo] = start.to_be_bytes();
+        let [count_hi, count_lo] = count.to_be_bytes();
+        let bytes = [start_hi, start_lo, count_hi, count_lo];
+        let mut cursor = ReadCursor::new(&bytes);
+        let echoed = AddressRange::parse(&mut cursor);
+        Outcome {
+            made: AddressRange::try_new(start, count).map(made),
+            received: received(start, count),
+            echoed,
+            unparsed_bytes: cursor.remaining(),
+        }
+    }
+
+    /// `start` and `count` give what the model says
+    fn check(start: u16, count: u16) {
+        assert_eq!(outcome(start, count), model(start, count));
     }
 
     #[test]
     fn ranges_at_the_edges_behave_as_modelled() {
         for (start, count) in [
-            // addresses in order, to the last address, none, and stopping at 0xFFFF; past it,
-            // refused when checked, read or written
+            // addresses in order, to the last address; none, and past the last, refused
             (0, 3),
             (0xFFFF, 1),
             (0xFFFE, 2),
             (7, 0),
             (0xFFFF, 2),
-            // the whole address space; a count of zero, refused when checked, read or written;
-            // parsed from its four bytes
+            // the largest count; a count of zero from the first address; a start and count whose
+            // bytes all differ
             (0, 0xFFFF),
             (0, 0),
             (0x1234, 0x0056),
-            // a `std` range past the end of the address space, and an empty one
+            // the largest count from the last address
             (0xFFFF, 0xFFFF),
-            (5, 0),
             // MODBUS Application Protocol Specification V1.1b3 6.1-6.4, 6.11, 6.12: each limit
             // and one past it; past its limit and past 0xFFFF, refused for its count
             (0, 2000),
@@ -728,23 +783,20 @@ mod tests {
 
     #[test]
     fn the_count_of_addresses_left_is_exact() {
-        for (start, count, addresses) in [(0xFFFE, 2, 2), (0xFFFF, 2, 1), (0x8000, 0xFFFF, 0x8000)]
-        {
-            let mut iterator = AddressIterator::new(start, count);
-            for remaining in (1..=addresses).rev() {
-                assert_eq!(iterator.size_hint(), (remaining, Some(remaining)));
-                assert!(iterator.next().is_some());
-            }
-            assert_eq!(iterator.size_hint(), (0, Some(0)));
-            assert_eq!(iterator.next(), None);
-            assert_eq!(iterator.size_hint(), (0, Some(0)));
-        }
+        let mut iterator = AddressRange::try_new(0xFFFE, 2).unwrap().iter();
+        assert_eq!(iterator.size_hint(), (2, Some(2)));
+        assert_eq!(iterator.next(), Some(0xFFFE));
+        assert_eq!(iterator.size_hint(), (1, Some(1)));
+        assert_eq!(iterator.next(), Some(0xFFFF));
+        assert_eq!(iterator.size_hint(), (0, Some(0)));
+        assert_eq!(iterator.next(), None);
+        assert_eq!(iterator.size_hint(), (0, Some(0)));
     }
 
     #[test]
     fn correctly_iterates_over_low_order_bits() {
         check_bits(
-            AddressRange::try_from(1, 3).unwrap(),
+            AddressRange::try_new(1, 3).unwrap(),
             &[0x03],
             &[
                 Indexed::new(1, true),
@@ -757,7 +809,7 @@ mod tests {
     #[test]
     fn correctly_iterates_over_registers() {
         check_registers(
-            AddressRange::try_from(1, 2).unwrap(),
+            AddressRange::try_new(1, 2).unwrap(),
             &[0xFF, 0xFF, 0x01, 0xCC],
             &[Indexed::new(1, 0xFFFF), Indexed::new(2, 0x01CC)],
         );
@@ -786,7 +838,7 @@ mod tests {
         .map(|(value, address)| Indexed::new(address, value))
         .collect();
         check_bits(
-            AddressRange::try_from(0xFFF0, 10).unwrap(),
+            AddressRange::try_new(0xFFF0, 10).unwrap(),
             &[0b1000_0001, 0b1111_1110],
             &expected,
         );
@@ -810,82 +862,54 @@ mod tests {
         assert_eq!(values.size_hint(), (0, Some(0)));
     }
 
-    /// `parse` fails on `bytes` without their last byte, and with a byte added
+    /// The byte count of `bytes`, then `bytes`
+    fn counted(bytes: &[u8]) -> Vec<u8> {
+        let count = u8::try_from(bytes.len()).unwrap();
+        [&[count], bytes].concat()
+    }
+
+    /// `parse` fails on `bytes` without their last byte, and with a byte added, with a byte count
+    /// that matches
     fn check_length_errors(
         bytes: &[u8],
         parse: impl Fn(&mut ReadCursor) -> Result<(), AduParseError>,
     ) {
         let (_, short) = bytes.split_last().unwrap();
         assert_eq!(
-            parse(&mut ReadCursor::new(short)),
+            parse(&mut ReadCursor::new(&counted(short))),
             Err(AduParseError::InsufficientBytes)
         );
         let long: Vec<u8> = bytes.iter().copied().chain([0xFF]).collect();
         assert_eq!(
-            parse(&mut ReadCursor::new(&long)),
+            parse(&mut ReadCursor::new(&counted(&long))),
             Err(AduParseError::TrailingBytes(1))
         );
     }
 
     /// The bits of `range` parsed from exactly the `bytes` they need are `expected`
     fn check_bits(range: AddressRange, bytes: &[u8], expected: &[Indexed<bool>]) {
-        let mut cursor = ReadCursor::new(bytes);
+        let block = counted(bytes);
+        let mut cursor = ReadCursor::new(&block);
         check_iteration(
-            BitIterator::parse_all(range, &mut cursor).unwrap(),
+            BitIterator::parse_counted(range, &mut cursor).unwrap(),
             expected,
         );
         check_length_errors(bytes, |cursor| {
-            BitIterator::parse_all(range, cursor).map(|_| ())
+            BitIterator::parse_counted(range, cursor).map(|_| ())
         });
     }
 
     /// The registers of `range` parsed from exactly the `bytes` they need are `expected`
     fn check_registers(range: AddressRange, bytes: &[u8], expected: &[Indexed<u16>]) {
-        check_register_values(range, bytes, expected);
+        let block = counted(bytes);
+        let mut cursor = ReadCursor::new(&block);
+        check_iteration(
+            RegisterIterator::parse_counted(range, &mut cursor).unwrap(),
+            expected,
+        );
         check_length_errors(bytes, |cursor| {
-            RegisterIterator::parse_all(range, cursor).map(|_| ())
+            RegisterIterator::parse_counted(range, cursor).map(|_| ())
         });
-    }
-
-    /// The registers of `range` parsed from `bytes` are `expected`
-    fn check_register_values(range: AddressRange, bytes: &[u8], expected: &[Indexed<u16>]) {
-        let mut cursor = ReadCursor::new(bytes);
-        let registers = RegisterIterator::parse_all(range, &mut cursor).unwrap();
-        check_iteration(registers, expected);
-    }
-
-    #[test]
-    fn an_empty_range_has_no_registers() {
-        check_register_values(AddressRange { start: 7, count: 0 }, &[], &[]);
-        check_register_values(
-            AddressRange {
-                start: 0xFFFF,
-                count: 0,
-            },
-            &[],
-            &[],
-        );
-    }
-
-    #[test]
-    fn registers_of_a_range_built_past_0xffff_stop_at_0xffff() {
-        // from its fields: the bytes of two values, but only one address
-        check_register_values(
-            AddressRange {
-                start: 0xFFFF,
-                count: 2,
-            },
-            &[0x12, 0x34, 0x56, 0x78],
-            &[Indexed::new(0xFFFF, 0x1234)],
-        );
-        check_register_values(
-            AddressRange {
-                start: 0xFFFE,
-                count: 0xFFFF,
-            },
-            &vec![0xAB; 0x1FFFE],
-            &[Indexed::new(0xFFFE, 0xABAB), Indexed::new(0xFFFF, 0xABAB)],
-        );
     }
 
     mod properties {
@@ -950,7 +974,7 @@ mod tests {
 
             // starts biased to the top of the address space, counts to the limits and around them
             #[test]
-            fn a_range_built_from_any_fields_behaves_as_modelled(
+            fn any_start_and_count_behave_as_modelled(
                 start in prop_oneof![any::<u16>(), 0xFF00..=u16::MAX, Just(0)],
                 count in prop_oneof![
                     any::<u16>(),

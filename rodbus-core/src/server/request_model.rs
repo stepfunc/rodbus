@@ -138,10 +138,12 @@ fn range(start: u16, quantity: u16) -> Result<AddressRange, Fault> {
     if end > 0x1_0000 {
         return Err(Fault::PastTheEnd);
     }
-    Ok(AddressRange {
-        start,
-        count: quantity,
-    })
+    Ok(valid_range(start, quantity))
+}
+
+/// The range of `count` values from `start`, which the model has found valid
+fn valid_range(start: u16, count: u16) -> AddressRange {
+    AddressRange::try_new(start, count).unwrap()
 }
 
 /// How the model decodes `body` for `function`, or why it refuses it: the values it
@@ -519,7 +521,7 @@ fn the_values_are_checked_before_the_address_they_reach() {
         (
             FunctionCode::WriteMultipleCoils,
             write_coils(0, 1968),
-            Accepted(AddressRange::try_from(0, 1968).unwrap()),
+            Accepted(AddressRange::try_new(0, 1968).unwrap()),
         ),
         (
             FunctionCode::WriteMultipleCoils,
@@ -534,7 +536,7 @@ fn the_values_are_checked_before_the_address_they_reach() {
         (
             FunctionCode::WriteMultipleRegisters,
             write_registers(0, 123),
-            Accepted(AddressRange::try_from(0, 123).unwrap()),
+            Accepted(AddressRange::try_new(0, 123).unwrap()),
         ),
         (
             FunctionCode::WriteMultipleRegisters,

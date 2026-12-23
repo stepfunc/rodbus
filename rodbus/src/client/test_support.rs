@@ -88,7 +88,7 @@ pub(crate) fn read_coils(
         channel
             .read_coils(
                 RequestParam::new(UnitId::new(1), Period::saturating(timeout)),
-                AddressRange::try_from(7, 2).unwrap(),
+                AddressRange::try_new(7, 2).unwrap(),
             )
             .await
     })
@@ -97,7 +97,7 @@ pub(crate) fn read_coils(
 /// What a request fails with when its session ends with an I/O error of `kind`
 pub(crate) fn io_error(kind: ErrorKind) -> RequestError {
     let (tx, mut rx) = oneshot::channel();
-    let range = ReadBitsRange::new(AddressRange::try_from(7, 2).unwrap()).unwrap();
+    let range = ReadBitsRange::new(AddressRange::try_new(7, 2).unwrap()).unwrap();
     let request = Request::read_coils(
         UnitId::new(1),
         Period::from_secs(1),

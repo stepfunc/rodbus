@@ -33,8 +33,8 @@ fn log_parsed<T: Parse + core::fmt::Display>(
 
 impl Serialize for AddressRange {
     fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
-        cur.write_u16_be(self.start)?;
-        cur.write_u16_be(self.count)?;
+        cur.write_u16_be(self.start())?;
+        cur.write_u16_be(self.count())?;
         Ok(())
     }
 }
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn serializes_address_range() {
-        let range = AddressRange::try_from(3, 512).unwrap();
+        let range = AddressRange::try_new(3, 512).unwrap();
         assert_eq!(bytes_of(&range), [0x00, 0x03, 0x02, 0x00]);
     }
 
@@ -414,12 +414,12 @@ mod tests {
     /// The client requests a write of `values` from `start` as `expected`, a server echoes its
     /// first four bytes, and the server's parser decodes them back to that range and values
     fn check_multiple_write<T: Written>(start: u16, values: Vec<T>, expected: &[u8]) {
-        let range = AddressRange::try_from(start, u16::try_from(values.len()).unwrap()).unwrap();
+        let range = AddressRange::try_new(start, u16::try_from(values.len()).unwrap()).unwrap();
         let written: Vec<Indexed<T>> = (0u16..)
             .zip(&values)
             .map(|(offset, value)| Indexed::new(start.checked_add(offset).unwrap(), *value))
             .collect();
-        let request = T::multiple(WriteMultiple::from(start, values).unwrap());
+        let request = T::multiple(WriteMultiple::try_new(start, values).unwrap());
         assert_eq!(bytes_of(&request), expected);
         assert_eq!(bytes_of(&range), expected[..4]);
         assert_eq!(
@@ -444,7 +444,8 @@ mod tests {
     fn check_write_of_several<T: Written>(start: u16, values: Vec<T>, byte_count: u8) {
         let quantity = u16::try_from(values.len()).unwrap();
         let layout = multiple_layout(start, quantity, &values);
-        let function = T::multiple(WriteMultiple::from(start, values.clone()).unwrap()).function();
+        let function =
+            T::multiple(WriteMultiple::try_new(start, values.clone()).unwrap()).function();
         check_multiple_write(start, values.clone(), &layout);
 
         // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12: the byte count must be
@@ -515,7 +516,7 @@ mod tests {
 
     /// The bits of `count` addresses from `start`, odd addresses on
     fn odd_addresses_on(start: u16, count: u16) -> Vec<bool> {
-        AddressRange::try_from(start, count)
+        AddressRange::try_new(start, count)
             .unwrap()
             .iter()
             .map(|address| address % 2 == 1)
@@ -551,7 +552,7 @@ mod tests {
     /// A read of `bits` from `start` serializes to `expected`
     fn check_packed_bits(start: u16, bits: &[bool], expected: &[u8]) {
         let range = ReadBitsRange::new(
-            AddressRange::try_from(start, u16::try_from(bits.len()).unwrap()).unwrap(),
+            AddressRange::try_new(start, u16::try_from(bits.len()).unwrap()).unwrap(),
         )
         .unwrap();
         let writer = BitWriter::new(range, |address| {
@@ -563,7 +564,7 @@ mod tests {
     /// A read of `values` from `start` serializes to `expected`
     fn check_packed_registers(start: u16, values: &[u16], expected: &[u8]) {
         let range = ReadRegistersRange::new(
-            AddressRange::try_from(start, u16::try_from(values.len()).unwrap()).unwrap(),
+            AddressRange::try_new(start, u16::try_from(values.len()).unwrap()).unwrap(),
         )
         .unwrap();
         let writer = RegisterWriter::new(range, |address| {
@@ -657,7 +658,7 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = ReadBitsRange::new(AddressRange::try_from(START, count).unwrap()).unwrap();
+        let range = ReadBitsRange::new(AddressRange::try_new(START, count).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
         let writer = BitWriter::new(range, |address| {
             let mut log = asked.take();
@@ -717,7 +718,7 @@ mod tests {
         failing: Option<u16>,
         capacity: usize,
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
-        let range = ReadRegistersRange::new(AddressRange::try_from(START, 3).unwrap()).unwrap();
+        let range = ReadRegistersRange::new(AddressRange::try_new(START, 3).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
         let writer = RegisterWriter::new(range, |address| {
             let mut log = asked.take();

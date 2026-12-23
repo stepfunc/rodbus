@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::bits::num_bytes_for_bits;
 use crate::app::error::{AduParseError, InvalidRange};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
@@ -154,18 +155,14 @@ impl<'a> Request<'a> {
         cursor: &'a mut ReadCursor,
     ) -> Result<Self, Rejection> {
         match function {
-            FunctionCode::ReadCoils => {
-                Ok(Request::ReadCoils(ReadBitsRange::new(read_range(cursor)?)?))
+            FunctionCode::ReadCoils => Ok(Request::ReadCoils(read_bits(cursor)?)),
+            FunctionCode::ReadDiscreteInputs => Ok(Request::ReadDiscreteInputs(read_bits(cursor)?)),
+            FunctionCode::ReadHoldingRegisters => {
+                Ok(Request::ReadHoldingRegisters(read_registers(cursor)?))
             }
-            FunctionCode::ReadDiscreteInputs => Ok(Request::ReadDiscreteInputs(
-                ReadBitsRange::new(read_range(cursor)?)?,
-            )),
-            FunctionCode::ReadHoldingRegisters => Ok(Request::ReadHoldingRegisters(
-                ReadRegistersRange::new(read_range(cursor)?)?,
-            )),
-            FunctionCode::ReadInputRegisters => Ok(Request::ReadInputRegisters(
-                ReadRegistersRange::new(read_range(cursor)?)?,
-            )),
+            FunctionCode::ReadInputRegisters => {
+                Ok(Request::ReadInputRegisters(read_registers(cursor)?))
+            }
             FunctionCode::WriteSingleCoil => {
                 let index = cursor.read_u16_be()?;
                 let value = cursor.read_u16_be()?;
@@ -184,21 +181,23 @@ impl<'a> Request<'a> {
                 ))))
             }
             FunctionCode::WriteMultipleCoils => {
-                let unchecked = decode_range(cursor)?;
-                // reading the values checks only the byte count and their length, then their
-                // quantity is checked
-                let values = BitIterator::parse_counted(unchecked, cursor)?;
+                let (start, count) = decode_range(cursor)?;
+                // the byte count and the length of the values, then their quantity
+                let bytes = read_counted(cursor, num_bytes_for_bits(count))?;
+                let range = LimitedRange::received(start, count, write_coils_byte_count)?.get();
+                let values = BitIterator::new(range, bytes);
                 Ok(Request::Write(WriteRequest::MultipleCoils(
-                    WriteCoils::new(unchecked.of_write_coils()?.get(), values),
+                    WriteCoils::new(range, values),
                 )))
             }
             FunctionCode::WriteMultipleRegisters => {
-                let unchecked = decode_range(cursor)?;
-                // reading the values checks only the byte count and their length, then their
-                // quantity is checked
-                let values = RegisterIterator::parse_counted(unchecked, cursor)?;
+                let (start, count) = decode_range(cursor)?;
+                // the byte count and the length of the values, then their quantity
+                let bytes = read_counted(cursor, num_bytes_for_registers(count))?;
+                let range = LimitedRange::received(start, count, write_registers_byte_count)?.get();
+                let values = RegisterIterator::new(range, bytes);
                 Ok(Request::Write(WriteRequest::MultipleRegisters(
-                    WriteRegisters::new(unchecked.of_write_registers()?.get(), values),
+                    WriteRegisters::new(range, values),
                 )))
             }
         }
@@ -206,17 +205,24 @@ impl<'a> Request<'a> {
 }
 
 /// A starting address and quantity as a request carries them, not yet checked
-fn decode_range(cursor: &mut ReadCursor) -> Result<AddressRange, Rejection> {
+fn decode_range(cursor: &mut ReadCursor) -> Result<(u16, u16), Rejection> {
     let start = cursor.read_u16_be()?;
     let count = cursor.read_u16_be()?;
-    Ok(AddressRange { start, count })
+    Ok((start, count))
 }
 
-/// The range of a read, once the request's length is checked, but not its quantity or addresses
-fn read_range(cursor: &mut ReadCursor) -> Result<AddressRange, Rejection> {
-    let range = decode_range(cursor)?;
+/// The range of a read of coils or discrete inputs, which is all the request carries
+fn read_bits(cursor: &mut ReadCursor) -> Result<ReadBitsRange, Rejection> {
+    let (start, count) = decode_range(cursor)?;
     cursor.expect_empty()?;
-    Ok(range)
+    Ok(ReadBitsRange::received(start, count)?)
+}
+
+/// The range of a read of registers, which is all the request carries
+fn read_registers(cursor: &mut ReadCursor) -> Result<ReadRegistersRange, Rejection> {
+    let (start, count) = decode_range(cursor)?;
+    cursor.expect_empty()?;
+    Ok(ReadRegistersRange::received(start, count)?)
 }
 
 /// Why [`Request::parse`] refused a request, which decides the exception it's answered with

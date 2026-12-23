@@ -22,9 +22,9 @@ use crate::tcp::tls::test_util::ROLE;
 const UNIT: UnitId = UnitId { value: 0x87 };
 
 /// A range whose address and count both have two bytes that differ
-const RANGE: AddressRange = AddressRange {
-    start: 0x1234,
-    count: 0x0156,
+const RANGE: AddressRange = match AddressRange::try_new(0x1234, 0x0156) {
+    Ok(range) => range,
+    Err(_) => panic!("the range isn't valid"),
 };
 
 const INDEX: u16 = 0x5678;

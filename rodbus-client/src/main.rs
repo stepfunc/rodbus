@@ -374,25 +374,25 @@ async fn run_command(
 ) -> Result<(), Error> {
     match command {
         Command::ReadCoils(args) => {
-            let range = AddressRange::try_from(args.start, args.quantity)?;
+            let range = AddressRange::try_new(args.start, args.quantity)?;
             for x in channel.read_coils(params, range).await? {
                 println!("index: {} value: {}", x.index, x.value)
             }
         }
         Command::ReadDiscreteInputs(args) => {
-            let range = AddressRange::try_from(args.start, args.quantity)?;
+            let range = AddressRange::try_new(args.start, args.quantity)?;
             for x in channel.read_discrete_inputs(params, range).await? {
                 println!("index: {} value: {}", x.index, x.value)
             }
         }
         Command::ReadHoldingRegisters(args) => {
-            let range = AddressRange::try_from(args.start, args.quantity)?;
+            let range = AddressRange::try_new(args.start, args.quantity)?;
             for x in channel.read_holding_registers(params, range).await? {
                 println!("index: {} value: {}", x.index, x.value)
             }
         }
         Command::ReadInputRegisters(args) => {
-            let range = AddressRange::try_from(args.start, args.quantity)?;
+            let range = AddressRange::try_new(args.start, args.quantity)?;
             for x in channel.read_input_registers(params, range).await? {
                 println!("index: {} value: {}", x.index, x.value)
             }
@@ -407,12 +407,12 @@ async fn run_command(
         }
         Command::WriteMultipleCoils(args) => {
             let values = parse_bit_values(&args.values)?;
-            let write_multiple = WriteMultiple::from(args.start, values)?;
+            let write_multiple = WriteMultiple::try_new(args.start, values)?;
             channel.write_multiple_coils(params, write_multiple).await?;
         }
         Command::WriteMultipleRegisters(args) => {
             let values = parse_register_values(&args.values)?;
-            let write_multiple = WriteMultiple::from(args.start, values)?;
+            let write_multiple = WriteMultiple::try_new(args.start, values)?;
             channel
                 .write_multiple_registers(params, write_multiple)
                 .await?;

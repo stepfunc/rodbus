@@ -78,11 +78,11 @@ where
 }
 
 fn read_bits_range(start: u16, count: u16) -> ReadBitsRange {
-    ReadBitsRange::new(AddressRange::try_from(start, count).unwrap()).unwrap()
+    ReadBitsRange::new(AddressRange::try_new(start, count).unwrap()).unwrap()
 }
 
 fn read_registers_range(start: u16, count: u16) -> ReadRegistersRange {
-    ReadRegistersRange::new(AddressRange::try_from(start, count).unwrap()).unwrap()
+    ReadRegistersRange::new(AddressRange::try_new(start, count).unwrap()).unwrap()
 }
 
 fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
@@ -130,7 +130,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             payload,
         ),
         Sent::WriteMultipleCoils { start, values } => {
-            let write = WriteMultiple::from(*start, values.to_vec()).unwrap();
+            let write = WriteMultiple::try_new(*start, values.to_vec()).unwrap();
             let write = LimitedWrite::coils(write).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, write, sink),
@@ -139,7 +139,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             )
         }
         Sent::WriteMultipleRegisters { start, values } => {
-            let write = WriteMultiple::from(*start, values.to_vec()).unwrap();
+            let write = WriteMultiple::try_new(*start, values.to_vec()).unwrap();
             let write = LimitedWrite::registers(write).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, write, sink),
@@ -155,7 +155,7 @@ fn rejected(err: AduParseError) -> Outcome {
 }
 
 fn range(start: u16, count: u16) -> Outcome {
-    Outcome::Range(AddressRange::try_from(start, count).unwrap())
+    Outcome::Range(AddressRange::try_new(start, count).unwrap())
 }
 
 const WRITE_COIL: Sent = Sent::WriteSingleCoil(Indexed {

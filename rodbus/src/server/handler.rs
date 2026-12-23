@@ -406,7 +406,7 @@ mod tests {
     /// single writes, then the two multiple writes
     fn decisions(handler: &dyn AuthorizationHandler) -> [Authorization; 8] {
         let unit = UnitId::new(1);
-        let range = AddressRange::try_from(0, 1).unwrap();
+        let range = AddressRange::try_new(0, 1).unwrap();
         let role = "operator";
         [
             handler.read_coils(unit, range, role),

@@ -10,15 +10,13 @@ use crate::app::types::{coil_from_u16, AddressRange, Indexed};
 
 use scursor::ReadCursor;
 
-/// A range as a response carries it, decoded but not validated: only responses are parsed with
-/// [`Parse`], and a range in a response is a write's echo, which is valid only if it equals the
-/// request's (validated) range, so an invalid one is an echo mismatch, not a bad request
+/// A range as a response carries it: only responses are parsed with [`Parse`], and a range in a
+/// response is a write's echo, so one that isn't valid can't equal the request's and is a mismatch
 impl Parse for AddressRange {
     fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError> {
-        Ok(AddressRange {
-            start: cursor.read_u16_be()?,
-            count: cursor.read_u16_be()?,
-        })
+        let start = cursor.read_u16_be()?;
+        let count = cursor.read_u16_be()?;
+        AddressRange::try_new(start, count).map_err(|_| AduParseError::ReplyEchoMismatch)
     }
 }
 

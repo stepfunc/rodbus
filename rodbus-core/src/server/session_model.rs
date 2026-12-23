@@ -341,7 +341,7 @@ impl Op {
 
     /// What the session must ask authorization for
     fn kind(&self) -> RequestKind {
-        let range = |start, count| AddressRange { start, count };
+        let range = |start, count| AddressRange::try_new(start, count).unwrap();
         match self {
             Op::Read {
                 table,
@@ -1731,7 +1731,10 @@ mod authorized_cases {
     }
 
     const fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange { start, count }
+        match AddressRange::try_new(start, count) {
+            Ok(range) => range,
+            Err(_) => panic!("the range isn't valid"),
+        }
     }
 
     /// One request of each function to unit 1, each to its own addresses

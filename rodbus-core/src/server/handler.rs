@@ -120,20 +120,13 @@ mod tests {
             handler.write_single_register(Indexed::new(0, 0)),
             Err(ExceptionCode::IllegalFunction)
         );
-        let range = AddressRange::try_from(0, 1).unwrap();
-        let coil = [0x01];
-        let mut cursor = scursor::ReadCursor::new(&coil);
-        let coils = WriteCoils::new(range, BitIterator::parse_all(range, &mut cursor).unwrap());
+        let range = AddressRange::try_new(0, 1).unwrap();
+        let coils = WriteCoils::new(range, BitIterator::new(range, &[0x01]));
         assert_eq!(
             handler.write_multiple_coils(coils),
             Err(ExceptionCode::IllegalFunction)
         );
-        let register = [0x12, 0x34];
-        let mut cursor = scursor::ReadCursor::new(&register);
-        let registers = WriteRegisters::new(
-            range,
-            RegisterIterator::parse_all(range, &mut cursor).unwrap(),
-        );
+        let registers = WriteRegisters::new(range, RegisterIterator::new(range, &[0x12, 0x34]));
         assert_eq!(
             handler.write_multiple_registers(registers),
             Err(ExceptionCode::IllegalFunction)

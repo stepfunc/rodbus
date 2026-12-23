@@ -66,8 +66,8 @@ impl FfiChannel {
 
     /// Read coils from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_coils<C>(
         &mut self,
         param: RequestParam,
@@ -85,8 +85,8 @@ impl FfiChannel {
 
     /// Read discrete inputs from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_discrete_inputs<C>(
         &mut self,
         param: RequestParam,
@@ -104,8 +104,8 @@ impl FfiChannel {
 
     /// Read holding registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_holding_registers<C>(
         &mut self,
         param: RequestParam,
@@ -123,8 +123,8 @@ impl FfiChannel {
 
     /// Read input registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_input_registers<C>(
         &mut self,
         param: RequestParam,
@@ -262,7 +262,7 @@ mod tests {
     }
 
     fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange { start, count }
+        AddressRange::try_new(start, count).unwrap()
     }
 
     /// An [`FfiChannel`] with no task: the test is the receiving end of its queue
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true]).unwrap(),
+                WriteMultiple::try_new(0, vec![true]).unwrap(),
                 multiple.callback()
             )),
             Err(Rejected::ChannelFull)
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![7]).unwrap(),
+                WriteMultiple::try_new(0, vec![7]).unwrap(),
                 multiple.callback()
             )),
             Err(Rejected::ChannelFull)
@@ -475,7 +475,7 @@ mod tests {
                     ];
                     channel.write_multiple_coils(
                         param(),
-                        WriteMultiple::from(0x13, coils).unwrap(),
+                        WriteMultiple::try_new(0x13, coils).unwrap(),
                         |_| {},
                     )
                 },
@@ -485,7 +485,7 @@ mod tests {
                 |channel| {
                     channel.write_multiple_registers(
                         param(),
-                        WriteMultiple::from(0x01, vec![0x000A, 0x0102]).unwrap(),
+                        WriteMultiple::try_new(0x01, vec![0x000A, 0x0102]).unwrap(),
                         |_| {},
                     )
                 },
@@ -516,47 +516,32 @@ mod tests {
     }
 
     #[test]
-    fn bad_read_ranges_are_rejected_before_queueing_without_a_callback() {
+    fn reads_past_their_limit_are_rejected_before_queueing_without_a_callback() {
         let (mut channel, mut rx) = channel(1);
 
-        let bit_cases = [
-            (range(0, 0), InvalidRange::CountOfZero),
-            (range(0xFFFF, 2), InvalidRange::AddressOverflow(0xFFFF, 2)),
-            (
-                range(0, 2001),
-                InvalidRange::CountTooLargeForType(2001, 2000),
-            ),
-        ];
-        for (range, err) in bit_cases {
-            let bits = Completions::new();
-            assert_eq!(
-                outcome(channel.read_coils(param(), range, bits.bits())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(
-                outcome(channel.read_discrete_inputs(param(), range, bits.bits())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(bits.take(), []);
-        }
+        let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
+        let bits = Completions::new();
+        assert_eq!(
+            outcome(channel.read_coils(param(), range(0, 2001), bits.bits())),
+            Err(Rejected::BadRange(too_many_bits))
+        );
+        assert_eq!(
+            outcome(channel.read_discrete_inputs(param(), range(0, 2001), bits.bits())),
+            Err(Rejected::BadRange(too_many_bits))
+        );
+        assert_eq!(bits.take(), []);
 
-        let register_cases = [
-            (range(0, 0), InvalidRange::CountOfZero),
-            (range(0xFFFF, 2), InvalidRange::AddressOverflow(0xFFFF, 2)),
-            (range(0, 126), InvalidRange::CountTooLargeForType(126, 125)),
-        ];
-        for (range, err) in register_cases {
-            let registers = Completions::new();
-            assert_eq!(
-                outcome(channel.read_holding_registers(param(), range, registers.registers())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(
-                outcome(channel.read_input_registers(param(), range, registers.registers())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(registers.take(), []);
-        }
+        let too_many_registers = InvalidRange::CountTooLargeForType(126, 125);
+        let registers = Completions::new();
+        assert_eq!(
+            outcome(channel.read_holding_registers(param(), range(0, 126), registers.registers())),
+            Err(Rejected::BadRange(too_many_registers))
+        );
+        assert_eq!(
+            outcome(channel.read_input_registers(param(), range(0, 126), registers.registers())),
+            Err(Rejected::BadRange(too_many_registers))
+        );
+        assert_eq!(registers.take(), []);
 
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
@@ -570,7 +555,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true; 1969]).unwrap(),
+                WriteMultiple::try_new(0, vec![true; 1969]).unwrap(),
                 coils.callback()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
@@ -583,7 +568,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![0; 124]).unwrap(),
+                WriteMultiple::try_new(0, vec![0; 124]).unwrap(),
                 registers.callback()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
@@ -597,7 +582,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true; 1968]).unwrap(),
+                WriteMultiple::try_new(0, vec![true; 1968]).unwrap(),
                 coils.callback()
             )),
             Ok(())
@@ -605,17 +590,17 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![0; 123]).unwrap(),
+                WriteMultiple::try_new(0, vec![0; 123]).unwrap(),
                 registers.callback()
             )),
             Ok(())
         );
         test_support::answer(next_request(&mut rx), &[0x0F, 0x00, 0x00, 0x07, 0xB0]);
-        assert_eq!(coils.take(), [Ok(AddressRange::try_from(0, 1968).unwrap())]);
+        assert_eq!(coils.take(), [Ok(AddressRange::try_new(0, 1968).unwrap())]);
         test_support::answer(next_request(&mut rx), &[0x10, 0x00, 0x00, 0x00, 0x7B]);
         assert_eq!(
             registers.take(),
-            [Ok(AddressRange::try_from(0, 123).unwrap())]
+            [Ok(AddressRange::try_new(0, 123).unwrap())]
         );
     }
 }

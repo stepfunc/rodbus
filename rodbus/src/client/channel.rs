@@ -164,8 +164,8 @@ impl Channel {
 
     /// Read coils from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_coils(
         &self,
         param: RequestParam,
@@ -177,8 +177,8 @@ impl Channel {
 
     /// Read discrete inputs from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_discrete_inputs(
         &self,
         param: RequestParam,
@@ -194,8 +194,8 @@ impl Channel {
 
     /// Read holding registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_holding_registers(
         &self,
         param: RequestParam,
@@ -211,8 +211,8 @@ impl Channel {
 
     /// Read input registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_input_registers(
         &self,
         param: RequestParam,
@@ -317,7 +317,7 @@ mod tests {
     }
 
     fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange::try_from(start, count).unwrap()
+        AddressRange::try_new(start, count).unwrap()
     }
 
     /// A [`Channel`] with no task: the test is the receiving end of its queue
@@ -369,11 +369,11 @@ mod tests {
         let coils = vec![
             true, false, true, true, false, false, true, true, true, false,
         ];
-        WriteMultiple::from(0x13, coils).unwrap()
+        WriteMultiple::try_new(0x13, coils).unwrap()
     }
 
     fn example_registers() -> WriteMultiple<u16> {
-        WriteMultiple::from(0x01, vec![0x000A, 0x0102]).unwrap()
+        WriteMultiple::try_new(0x01, vec![0x000A, 0x0102]).unwrap()
     }
 
     #[tokio::test(start_paused = true)]
@@ -468,12 +468,12 @@ mod tests {
     async fn writes_past_their_limit_are_refused_and_not_queued() {
         watchdog(async {
             let (channel, mut rx) = channel();
-            let coils = WriteMultiple::from(0, vec![true; 1969]).unwrap();
+            let coils = WriteMultiple::try_new(0, vec![true; 1969]).unwrap();
             assert_eq!(
                 channel.write_multiple_coils(param(), coils).await,
                 Err(too_many(1969, 1968))
             );
-            let registers = WriteMultiple::from(0, vec![0u16; 124]).unwrap();
+            let registers = WriteMultiple::try_new(0, vec![0u16; 124]).unwrap();
             assert_eq!(
                 channel.write_multiple_registers(param(), registers).await,
                 Err(too_many(124, 123))
@@ -510,19 +510,19 @@ mod tests {
     async fn writes_at_their_limit_are_made() {
         watchdog(async {
             let (channel, mut rx) = channel();
-            let coils = WriteMultiple::from(0, vec![true; 1968]).unwrap();
+            let coils = WriteMultiple::try_new(0, vec![true; 1968]).unwrap();
             let (result, ()) = tokio::join!(
                 channel.write_multiple_coils(param(), coils),
                 answer(&mut rx, &[0x0F, 0x00, 0x00, 0x07, 0xB0])
             );
-            assert_eq!(result, Ok(AddressRange::try_from(0, 1968).unwrap()));
+            assert_eq!(result, Ok(AddressRange::try_new(0, 1968).unwrap()));
 
-            let registers = WriteMultiple::from(0, vec![0u16; 123]).unwrap();
+            let registers = WriteMultiple::try_new(0, vec![0u16; 123]).unwrap();
             let (result, ()) = tokio::join!(
                 channel.write_multiple_registers(param(), registers),
                 answer(&mut rx, &[0x10, 0x00, 0x00, 0x00, 0x7B])
             );
-            assert_eq!(result, Ok(AddressRange::try_from(0, 123).unwrap()));
+            assert_eq!(result, Ok(AddressRange::try_new(0, 123).unwrap()));
         })
         .await;
     }

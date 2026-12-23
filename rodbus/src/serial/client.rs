@@ -379,7 +379,7 @@ mod tests {
 
             let request = port.channel.read_coils(
                 RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
-                AddressRange::try_from(0, 1).unwrap(),
+                AddressRange::try_new(0, 1).unwrap(),
             );
             // bounded by the retry delay, so a request left queued fails here rather than hanging
             let result = tokio::time::timeout(DELAY, request).await;
@@ -482,7 +482,7 @@ mod tests {
             let (result, ()) = tokio::join!(
                 channel.read_holding_registers(
                     RequestParam::new(UnitId::new(1), Period::from_secs(1)),
-                    AddressRange::try_from(0x10, 1).unwrap(),
+                    AddressRange::try_new(0x10, 1).unwrap(),
                 ),
                 async {
                     peer.read_exact(&mut [0; 8]).await.unwrap();
@@ -537,7 +537,7 @@ mod tests {
                 .map(|_| {
                     tokio_test::task::spawn(channel.read_coils(
                         RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
-                        AddressRange::try_from(0, 1).unwrap(),
+                        AddressRange::try_new(0, 1).unwrap(),
                     ))
                 })
                 .collect();

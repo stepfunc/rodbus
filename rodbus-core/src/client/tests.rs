@@ -669,19 +669,19 @@ mod rtu {
             &[0x06, 0x00, 0x10, 0x12, 0x34],
             register,
         );
-        let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
+        let coils = WriteMultiple::try_new(0x10, vec![true, false]).unwrap();
         let coils = LimitedWrite::coils(coils).unwrap();
         assert_broadcast_completes(
             |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, coils, sink),
             &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01],
-            AddressRange::try_from(0x10, 2).unwrap(),
+            AddressRange::try_new(0x10, 2).unwrap(),
         );
-        let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
+        let registers = WriteMultiple::try_new(0x10, vec![0x1234]).unwrap();
         let registers = LimitedWrite::registers(registers).unwrap();
         assert_broadcast_completes(
             |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, registers, sink),
             &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34],
-            AddressRange::try_from(0x10, 1).unwrap(),
+            AddressRange::try_new(0x10, 1).unwrap(),
         );
     }
 
@@ -717,12 +717,12 @@ mod rtu {
             Request::write_single_register(unit, timeout, register, sink)
         });
         assert_times_out(|unit, timeout, sink| {
-            let coils = WriteMultiple::from(0x10, vec![true, false]).unwrap();
+            let coils = WriteMultiple::try_new(0x10, vec![true, false]).unwrap();
             let coils = LimitedWrite::coils(coils).unwrap();
             Request::write_multiple_coils(unit, timeout, coils, sink)
         });
         assert_times_out(|unit, timeout, sink| {
-            let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
+            let registers = WriteMultiple::try_new(0x10, vec![0x1234]).unwrap();
             let registers = LimitedWrite::registers(registers).unwrap();
             Request::write_multiple_registers(unit, timeout, registers, sink)
         });

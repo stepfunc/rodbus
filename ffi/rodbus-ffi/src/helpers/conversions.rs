@@ -100,8 +100,8 @@ impl std::convert::From<ffi::RegisterValue> for rodbus::Indexed<u16> {
 impl From<AddressRange> for ffi::AddressRange {
     fn from(x: AddressRange) -> Self {
         ffi::AddressRange {
-            start: x.start,
-            count: x.count,
+            start: x.start(),
+            count: x.count(),
         }
     }
 }
