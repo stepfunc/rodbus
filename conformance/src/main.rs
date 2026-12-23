@@ -8,11 +8,12 @@
 //!
 //! usage: conformance-server <endpoint>
 //!
-//! Unit 255 has 3,000 points of each type, from address 0. A register reads as its address, and a
-//! coil or a discrete input as whether its address is odd, whatever was written to them, so the
-//! tests know every value.
+//! Unit 255 has 3,000 points of each type, from address 0. Their values are computed from the
+//! address, differently for each type, whatever was written to them, so the tests know every value.
+//!
+//! It prints a line once it listens, and logs to stderr.
 
-use std::error::Error;
+use anyhow::Context;
 
 use rodbus::server::*;
 use rodbus::*;
@@ -42,11 +43,11 @@ fn check(range: AddressRange) -> Result<(), ExceptionCode> {
 
 impl RequestHandler for Points {
     fn read_coil(&self, address: u16) -> Result<bool, ExceptionCode> {
-        at(address, address % 2 == 1)
+        at(address, address.is_multiple_of(3))
     }
 
     fn read_discrete_input(&self, address: u16) -> Result<bool, ExceptionCode> {
-        at(address, address % 2 == 1)
+        at(address, address.is_multiple_of(5))
     }
 
     fn read_holding_register(&self, address: u16) -> Result<u16, ExceptionCode> {
@@ -54,7 +55,7 @@ impl RequestHandler for Points {
     }
 
     fn read_input_register(&self, address: u16) -> Result<u16, ExceptionCode> {
-        at(address, address)
+        at(address, u16::MAX - address)
     }
 
     fn write_single_coil(&mut self, value: Indexed<bool>) -> Result<(), ExceptionCode> {
@@ -75,15 +76,16 @@ impl RequestHandler for Points {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_ansi(false)
+        .with_writer(std::io::stderr)
         .init();
 
     let endpoint = std::env::args()
         .nth(1)
-        .ok_or("usage: conformance-server <endpoint>")?;
+        .context("usage: conformance-server <endpoint>")?;
     let map = ServerHandlerMap::single(UnitId::new(UNIT_ID), Points.wrap());
     // the server runs for as long as its handle lives
     let (_server, task) = TcpServer::new(endpoint.parse()?)
@@ -94,6 +96,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ))
         .bind(map)
         .await?;
+    println!("listening");
     task.run().await;
     Ok(())
 }

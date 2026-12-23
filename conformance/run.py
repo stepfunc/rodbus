@@ -16,7 +16,8 @@ The results directory, which must not exist, gets:
 - capture.pcap: the packets of the whole run
 - server.log: the server's log
 
-It fails unless every case passes and the capture holds every request and response in results.txt.
+It fails unless every case passes and the capture holds exactly the requests and responses in
+results.txt.
 
 The requests and the expected responses are built here from the Modbus specifications, without any
 code of rodbus.
@@ -24,6 +25,7 @@ code of rodbus.
 
 import datetime
 import pathlib
+import signal
 import socket
 import struct
 import subprocess
@@ -34,6 +36,8 @@ HOST, PORT = "127.0.0.1", 502
 # what conformance-server serves
 UNIT, POINTS = 255, 3000
 TIMEOUT = 5
+# of the first request: the ones that follow use both bytes
+FIRST_TRANSACTION = 0x12F0
 
 # what a write of multiple points has left for their values, of the 253 bytes a PDU can have
 MAX_VALUE_BYTES = 247
@@ -68,6 +72,12 @@ rodbus: Modbus TCP conformance checklist
 Step Function I/O ran these tests on its own library. They follow the checklist in the Conformance
 Test Specification for Modbus TCP, version 3.0 (Modbus Organization, December 15, 2009). They are not
 a certification by the Modbus Organization, and don't use its test tool.
+
+The server under test, conformance/src/main.rs, serves unit 255 with 3000 coils, 3000 discrete inputs,
+3000 holding registers and 3000 input registers, at addresses 0 to 2999, with functions 1 to 6, 15 and
+16. It computes the values it returns from their address, and accepts writes without storing them:
+- a coil is on if its address is a multiple of 3, and a discrete input if it's a multiple of 5;
+- a holding register holds its address, and an input register 65535 minus its address.
 
 The specification leaves some choices to the tester. These tests:
 - expect exception 03 for a quantity, byte count or coil value that isn't allowed, and 02 for an
@@ -121,17 +131,18 @@ def read_cases(function, limit, encode, value):
     ]
 
 
-def single_write_cases(function, value):
-    def request(address):
+def single_write_cases(function, *values):
+    def request(address, value):
         return struct.pack(">BHH", function, address, value)
 
     # a write that succeeds is answered with the same bytes
-    return [
-        (function, "the first point", request(0), request(0)),
-        (function, "the last point", request(POINTS - 1), request(POINTS - 1)),
-        (function, "a point between them", request(POINTS // 2), request(POINTS // 2)),
-        (function, "the address after the last point", request(POINTS), exception(function, ILLEGAL_DATA_ADDRESS)),
+    names = {"the first point": 0, "the last point": POINTS - 1, "a point between them": POINTS // 2}
+    valid = [
+        (function, name, request(address, value), request(address, value))
+        for (name, address), value in zip(names.items(), values)
     ]
+    past = request(POINTS, values[0])
+    return [*valid, (function, "the address after the last point", past, exception(function, ILLEGAL_DATA_ADDRESS))]
 
 
 def multiple_write_cases(function, limit, encode, value):
@@ -184,40 +195,35 @@ def unsupported_cases():
 
 
 def cases():
-    def odd(address):
-        return address % 2
+    # as the server computes them
+    def coil(address):
+        return address % 3 == 0
 
-    def same(address):
+    def discrete_input(address):
+        return address % 5 == 0
+
+    def holding_register(address):
         return address
 
+    def input_register(address):
+        return 0xFFFF - address
+
     return [
-        *read_cases(1, 2000, bits, odd),
-        *read_cases(2, 2000, bits, odd),
-        *read_cases(3, 125, registers, same),
-        *read_cases(4, 125, registers, same),
-        *single_write_cases(5, 0xFF00),
+        *read_cases(1, 2000, bits, coil),
+        *read_cases(2, 2000, bits, discrete_input),
+        *read_cases(3, 125, registers, holding_register),
+        *read_cases(4, 125, registers, input_register),
+        *single_write_cases(5, 0xFF00, 0x0000, 0xFF00),
         (5, "a value that is neither on nor off", bytes.fromhex("05 0000 1234"), exception(5, ILLEGAL_DATA_VALUE)),
-        *single_write_cases(6, 0x1234),
-        *multiple_write_cases(15, 1968, bits, odd),
-        *multiple_write_cases(16, 123, registers, same),
+        *single_write_cases(6, 0x1234, 0xFFFF, 0x0000),
+        *multiple_write_cases(15, 1968, bits, coil),
+        *multiple_write_cases(16, 123, registers, holding_register),
         *unsupported_cases(),
     ]
 
 
 def frame(transaction, pdu):
     return struct.pack(">HHHB", transaction, 0, len(pdu) + 1, UNIT) + pdu
-
-
-def connect():
-    """Connect to the server, which may still be starting"""
-    deadline = time.monotonic() + TIMEOUT
-    while True:
-        try:
-            return socket.create_connection((HOST, PORT), timeout=TIMEOUT)
-        except ConnectionRefusedError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
 
 
 def receive(connection):
@@ -235,28 +241,28 @@ def receive(connection):
 
 
 def run_cases(out):
-    """Run every case, on one connection until a case fails; return the frames exchanged and the failures"""
-    frames, failures = [], 0
-    connection = connect()
+    """Run every case, on one connection until a case fails; return each case's frames and result"""
+    exchanges = []
+    connection = None
     for number, (function, name, request, response) in enumerate(cases(), start=1):
-        sent, expected = frame(number, request), frame(number, response)
+        transaction = FIRST_TRANSACTION + number - 1
+        sent, expected = frame(transaction, request), frame(transaction, response)
+        connection = connection or socket.create_connection((HOST, PORT), timeout=TIMEOUT)
         connection.sendall(sent)
         received = receive(connection)
         passed = received == expected
-        if not passed:
-            failures += 1
-            # the server may have closed it, or may still answer
-            connection.close()
-            connection = connect()
-        frames += [sent, received]
+        exchanges.append((sent, received, passed))
         out.write(
             f"\n{'PASS' if passed else 'FAIL'} {number}: function {function}, {FUNCTIONS[function]}: {name}\n"
             f"  sent     {sent.hex(' ')}\n"
             f"  expected {expected.hex(' ')}\n"
             f"  received {received.hex(' ') or 'nothing'}\n"
         )
-    connection.close()
-    return frames, failures
+        if not passed:
+            # the server may have closed it, or may still answer
+            connection.close()
+            connection = None
+    return exchanges
 
 
 def start_capture(path):
@@ -267,6 +273,36 @@ def start_capture(path):
         if "listening on" in line:
             return capture
     sys.exit("tcpdump didn't start")
+
+
+def captured_streams(pcap):
+    """The bytes sent to the server and by it, in order, in a capture of loopback TCP over IPv4
+
+    Loopback doesn't lose or reorder packets, so their payloads in order are the stream."""
+    data = pcap.read_bytes()
+    to_server, from_server = b"", b""
+    position = 24
+    while position < len(data):
+        length = struct.unpack_from("=I", data, position + 8)[0]
+        packet = data[position + 16 : position + 16 + length]
+        position += 16 + length
+        ip = packet[14:]
+        ip = ip[: int.from_bytes(ip[2:4], "big")]
+        tcp = ip[(ip[0] & 0x0F) * 4 :]
+        payload = tcp[(tcp[12] >> 4) * 4 :]
+        if int.from_bytes(tcp[2:4], "big") == PORT:
+            to_server += payload
+        else:
+            from_server += payload
+    return to_server, from_server
+
+
+def start_server(path, log):
+    """Start the server, and wait until it says that it's listening"""
+    server = subprocess.Popen([path, f"{HOST}:{PORT}"], stdout=subprocess.PIPE, stderr=log, text=True)
+    if server.stdout.readline() != "listening\n":
+        sys.exit("the server didn't start")
+    return server
 
 
 def commit():
@@ -289,24 +325,24 @@ def main():
         out.write(f"{HEADER}\ncommit: {commit()}\n")
         out.write(f"started: {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M:%S} UTC\n")
         capture = start_capture(pcap)
-        server = subprocess.Popen([server_path, f"{HOST}:{PORT}"], stdout=log, stderr=log)
         try:
-            frames, failures = run_cases(out)
-        finally:
+            server = start_server(server_path, log)
+            exchanges = run_cases(out)
             server.terminate()
             server.wait()
-            # let the last packets reach tcpdump, which writes them out when it's interrupted
+            # let the last packets reach tcpdump
             time.sleep(1)
-            capture.send_signal(2)
-            capture.wait()
-        captured = pcap.read_bytes()
-        missing = sum(sent_or_received not in captured for sent_or_received in frames)
-        count = len(frames) // 2
-        out.write(f"\n{count - failures} of {count} cases passed\n")
-        out.write(f"{len(frames) - missing} of {len(frames)} requests and responses are in capture.pcap\n")
+        finally:
+            capture.send_signal(signal.SIGINT)
+            capture_status = capture.wait()
+        sent, received, passed = zip(*exchanges)
+        complete = capture_status == 0 and captured_streams(pcap) == (b"".join(sent), b"".join(received))
+        out.write(f"\n{sum(passed)} of {len(passed)} cases passed\n")
+        holds = "holds exactly" if complete else "DOESN'T HOLD exactly"
+        out.write(f"capture.pcap {holds} these requests and responses\n")
 
     print((results / "results.txt").read_text())
-    if failures or missing:
+    if not (all(passed) and complete):
         sys.exit(1)
 
 
