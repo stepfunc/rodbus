@@ -6,12 +6,6 @@
 
 //! The settings of a client
 
-use std::num::NonZeroUsize;
-
-use rodbus_core::decode::DecodeLevel;
-
-use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
-
 /// How verbose to make the event logging of the communication channel itself
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChannelLoggingMode {
@@ -29,24 +23,4 @@ pub enum ChannelLoggingMode {
     /// greatly reduce verbosity of logging during disrupted communication, but comes with a loss
     /// of visibility
     StateChanges,
-}
-
-/// The options of a TCP or TLS client
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct ClientOptions {
-    pub(crate) channel_logging: ChannelLoggingMode,
-    pub(crate) max_queued_requests: usize,
-    pub(crate) decode_level: DecodeLevel,
-    pub(crate) max_timeouts: Option<NonZeroUsize>,
-}
-
-impl Default for ClientOptions {
-    fn default() -> Self {
-        Self {
-            channel_logging: ChannelLoggingMode::default(),
-            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
-            decode_level: DecodeLevel::default(),
-            max_timeouts: None,
-        }
-    }
 }

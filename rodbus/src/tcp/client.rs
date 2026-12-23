@@ -7,17 +7,18 @@
 use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
 use crate::common::phys::{PhysLayer, Socket};
 
+use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::connection::{Connection, OpenError};
-use crate::client::options::ClientOptions;
 use crate::client::queue::bounded;
 use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
 use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
 use crate::tcp::connector::TcpConnector;
-use crate::ChannelLoggingMode;
+use crate::{ChannelLoggingMode, DecodeLevel};
 
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -33,7 +34,10 @@ pub(crate) struct TcpClientConfig {
     pub(crate) connection: TcpTaskConnectionHandler,
     pub(crate) retry: Box<dyn RetryStrategy>,
     pub(crate) listener: Box<dyn Listener<ClientState>>,
-    pub(crate) options: ClientOptions,
+    pub(crate) channel_logging: ChannelLoggingMode,
+    pub(crate) max_queued_requests: usize,
+    pub(crate) decode_level: DecodeLevel,
+    pub(crate) max_timeouts: Option<NonZeroUsize>,
 }
 
 impl TcpClientConfig {
@@ -43,23 +47,26 @@ impl TcpClientConfig {
             connection: TcpTaskConnectionHandler::Tcp,
             retry: default_retry_strategy(),
             listener: NullListener::create(),
-            options: ClientOptions::default(),
+            channel_logging: ChannelLoggingMode::default(),
+            max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
+            decode_level: DecodeLevel::default(),
+            max_timeouts: None,
         }
     }
 
     /// Create a channel, and the task that serves it by connecting through `connector`
     pub(crate) fn build<C: Connect>(self, connector: C) -> (Channel, TcpChannelTask<C>) {
-        let (tx, rx) = bounded(self.options.max_queued_requests);
+        let (tx, rx) = bounded(self.max_queued_requests);
         let framing = ClientFraming::Tcp {
-            max_timeouts: self.options.max_timeouts,
+            max_timeouts: self.max_timeouts,
         };
         let task = TcpChannelTask {
             connector,
             connect_retry: self.retry,
             connection_handler: self.connection,
-            client_loop: ClientLoop::new(rx, framing, self.options.decode_level),
+            client_loop: ClientLoop::new(rx, framing, self.decode_level),
             listener: self.listener,
-            channel_logging: self.options.channel_logging,
+            channel_logging: self.channel_logging,
         };
         (Channel { tx }, task)
     }
@@ -212,11 +219,9 @@ pub(crate) mod test_util {
     use super::*;
     use crate::client::connection::run_connection;
     use crate::client::TcpClient;
-    use crate::common::test_support::decode_every_layer;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::{Fault, PIPE};
     use crate::Period;
-    use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
@@ -278,45 +283,6 @@ pub(crate) mod test_util {
     /// A client to build over an in-memory connector, which never dials its host
     pub(crate) fn in_memory() -> TcpClient {
         TcpClient::new(host())
-    }
-
-    /// Options that all differ from their defaults
-    pub(crate) fn every_option() -> ClientOptions {
-        ClientOptions {
-            channel_logging: ChannelLoggingMode::StateChanges,
-            max_queued_requests: 3,
-            decode_level: decode_every_layer(),
-            max_timeouts: NonZeroUsize::new(5),
-        }
-    }
-
-    /// Check that `client`, a client of [`host`], builds a task with `options` and `connect_timeout`
-    /// that connects as `mode` says, and whose retry strategy and listener are the [`Recorder`] of `events`
-    pub(crate) async fn assert_built_with(
-        client: TcpClient,
-        mut events: mpsc::UnboundedReceiver<Event>,
-        options: ClientOptions,
-        connect_timeout: Option<Period>,
-        mode: &str,
-    ) {
-        let (_channel, mut task) = client.build();
-        assert_eq!(task.connector.host, host());
-        assert_eq!(task.connector.timeout, connect_timeout);
-        assert_eq!(task.connection_handler.mode(), mode);
-        assert_eq!(
-            task.client_loop.max_queued_requests(),
-            options.max_queued_requests
-        );
-        assert_eq!(max_timeouts(&task.client_loop), options.max_timeouts);
-        assert_eq!(task.client_loop.decode, options.decode_level);
-        assert_eq!(task.channel_logging, options.channel_logging);
-        assert_eq!(
-            task.connect_retry.after_failed_connect(),
-            Period::saturating(FAILED)
-        );
-        assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
-        task.listener.update(ClientState::Connected).get().await;
-        assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
     }
 
     /// The limit on consecutive response timeouts of the sessions `client_loop` runs
@@ -397,18 +363,14 @@ mod tests {
     use crate::client::message::{Command, Promise, Request};
     use crate::client::test_support::{read_coils, stop, Completions};
     use crate::client::TcpClient;
-    use crate::common::test_support::assert_default_retry;
+    use crate::common::test_support::{assert_default_retry, decode_every_layer};
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
-    use crate::{DecodeLevel, Period, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
+    use crate::{Period, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
-    use std::num::NonZeroUsize;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    use super::test_util::{
-        assert_built_with, every_option, in_memory, max_timeouts, Event, Recorder, DISCONNECT,
-        FAILED,
-    };
+    use super::test_util::{host, in_memory, max_timeouts, Event, Recorder, DISCONNECT, FAILED};
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -825,7 +787,7 @@ mod tests {
         let mut setters: Vec<Setter> = vec![
             |client, recorder| client.retry(Box::new(recorder.clone())),
             |client, recorder| client.listener(Box::new(recorder.clone())),
-            |client, _| client.decode_level(every_option().decode_level),
+            |client, _| client.decode_level(decode_every_layer()),
             |client, _| client.connect_timeout(CONNECT),
             |client, _| client.max_queued_requests(QUEUED),
             |client, _| client.max_response_timeouts(TIMEOUTS),
@@ -834,11 +796,26 @@ mod tests {
             |client, _| Transport::Tls.select(client),
         ];
         for _ in 0..2 {
-            let (recorder, events) = Recorder::new();
+            let (recorder, mut events) = Recorder::new();
             let client = setters
                 .iter()
                 .fold(in_memory(), |client, set| set(client, &recorder));
-            assert_built_with(client, events, every_option(), Some(CONNECT), mode).await;
+
+            let (_channel, mut task) = client.build();
+            assert_eq!(task.connector.host, host());
+            assert_eq!(task.connector.timeout, Some(CONNECT));
+            assert_eq!(task.connection_handler.mode(), mode);
+            assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
+            assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
+            assert_eq!(task.client_loop.decode, decode_every_layer());
+            assert_eq!(task.channel_logging, ChannelLoggingMode::StateChanges);
+            assert_eq!(
+                task.connect_retry.after_failed_connect(),
+                Period::saturating(FAILED)
+            );
+            assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
+            task.listener.update(ClientState::Connected).get().await;
+            assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
             setters.reverse();
         }
     }
