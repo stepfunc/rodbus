@@ -1,0 +1,45 @@
+[package]
+name = "rodbus-fuzz"
+version = "0.0.0"
+publish = false
+authors = ["Step Function I/O LLC <info@stepfunc.io>"]
+description = "Fuzz targets for rodbus"
+edition = "2021"
+rust-version = "1.100"
+license-file = "../LICENSE.txt"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+# the configuration the rodbus crate ships
+rodbus-core = { path = "../rodbus-core", features = ["std", "tracing"] }
+rodbus = { path = "../rodbus", default-features = false, features = ["tls"] }
+# the version rodbus-core uses, for a subscriber that formats what it logs
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "server"
+path = "fuzz_targets/server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client"
+path = "fuzz_targets/client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "role"
+path = "fuzz_targets/role.rs"
+test = false
+doc = false
+bench = false
+
+# not a member of the rodbus workspace, so its dependencies stay out of the workspace's lockfile
+[workspace]
