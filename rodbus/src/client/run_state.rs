@@ -10,6 +10,7 @@
 //! disable or a shutdown ends a session, a connection attempt or a retry delay without having to
 //! reach the front of the handles' queue.
 
+use thiserror::Error;
 use tokio::sync::watch;
 
 use rodbus_core::app::Shutdown;
@@ -29,11 +30,13 @@ pub(crate) fn run_state() -> (RunControl, RunObserver) {
 }
 
 /// What stops a channel's session, or its waiting to open the next one
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum StopReason {
     /// the channel was disabled, and can be enabled again
+    #[error("Channel was disabled")]
     Disable,
     /// the channel was shut down, or every handle was dropped
+    #[error("Shutdown was requested")]
     Shutdown,
 }
 

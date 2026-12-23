@@ -252,6 +252,15 @@ mod tests {
         assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
     }
 
+    // catches a conversion that gives every failure one kind
+    #[test]
+    fn a_handshake_error_becomes_an_io_error_of_its_own_kind() {
+        let kind = |err: HandshakeError| std::io::Error::from(err).kind();
+        let reset = HandshakeError::Failed(ErrorKind::ConnectionReset.into());
+        assert_eq!(kind(HandshakeError::Timeout), ErrorKind::TimedOut);
+        assert_eq!(kind(reset), ErrorKind::ConnectionReset);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_failed_handshake_is_reported_at_once() {
         let start = tokio::time::Instant::now();

@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use thiserror::Error;
 use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
@@ -209,33 +210,26 @@ where
 }
 
 /// Why a session ended
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum SessionEnd {
     /// The session was stopped: by the server's handle, or by the server, which evicted it or
     /// ended
+    #[error("channel shutdown")]
     Shutdown,
     /// The core closed the session
+    #[error(transparent)]
     Fault(Fault),
     /// Reading or writing failed, or the I/O reached its end
+    #[error(transparent)]
     Io(std::io::Error),
     /// A reply couldn't be formatted
+    #[error(transparent)]
     Reply(ReplyError),
 }
 
 impl From<Shutdown> for SessionEnd {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
-    }
-}
-
-impl std::fmt::Display for SessionEnd {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Self::Shutdown => f.write_str("channel shutdown"),
-            Self::Fault(fault) => fault.fmt(f),
-            Self::Io(err) => err.fmt(f),
-            Self::Reply(err) => err.fmt(f),
-        }
     }
 }
 

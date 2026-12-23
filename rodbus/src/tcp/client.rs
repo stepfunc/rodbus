@@ -108,7 +108,7 @@ impl TcpTaskConnectionHandler {
         match self {
             Self::Tcp => Ok(socket.into_phys()),
             #[cfg(feature = "tls")]
-            Self::Tls(config) => Ok(config.handle_connection(socket).await?),
+            Self::Tls(config) => config.handle_connection(socket).await,
         }
     }
 }

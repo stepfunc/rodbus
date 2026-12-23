@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::time::Duration;
 
+use thiserror::Error;
 use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
@@ -24,39 +25,19 @@ use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 
 /// How a session ends: the channel stopped it, or it failed
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(crate) enum SessionEnd {
     /// The channel was disabled or shut down. The transport waits to be enabled, or ends
+    #[error(transparent)]
     Stopped(StopReason),
     /// Reading or writing failed, or the stream ended. The transport waits the retry strategy's
     /// `after_disconnect` delay, failing requests meanwhile, before opening the port or connection
     /// again
-    Io(std::io::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
     /// The core closed the session. The transport retries as after [`Self::Io`]
-    Fault(Fault),
-}
-
-impl std::fmt::Display for SessionEnd {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            SessionEnd::Stopped(StopReason::Disable) => f.write_str("Channel was disabled"),
-            SessionEnd::Stopped(StopReason::Shutdown) => f.write_str("Shutdown was requested"),
-            SessionEnd::Io(err) => write!(f, "I/O error: {err}"),
-            SessionEnd::Fault(fault) => write!(f, "{fault}"),
-        }
-    }
-}
-
-impl From<std::io::Error> for SessionEnd {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-impl From<Fault> for SessionEnd {
-    fn from(fault: Fault) -> Self {
-        Self::Fault(fault)
-    }
+    #[error(transparent)]
+    Fault(#[from] Fault),
 }
 
 impl From<&SessionEnd> for EndReason {

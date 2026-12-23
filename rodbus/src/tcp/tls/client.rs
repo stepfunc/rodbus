@@ -147,7 +147,7 @@ impl TlsClientConfig {
     pub(crate) async fn handle_connection<S: Socket>(
         &self,
         socket: S,
-    ) -> Result<PhysLayer, HandshakeError> {
+    ) -> std::io::Result<PhysLayer> {
         let stream = self.connect(socket).await?;
         Ok(S::into_tls_phys(tokio_rustls::TlsStream::from(stream)))
     }
