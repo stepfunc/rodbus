@@ -5,8 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 #[cfg(feature = "std")]
-use std::boxed::Box;
-#[cfg(feature = "std")]
 use std::sync::{Arc, Mutex};
 
 use crate::app::exception::ExceptionCode;
@@ -29,14 +27,14 @@ use crate::server::{WriteCoils, WriteRegisters};
 /// A method that an implementation doesn't override answers with
 /// [`ExceptionCode::IllegalFunction`].
 pub trait RequestHandler {
-    /// Moves a server handler implementation into an `Arc<Mutex<Box<Self>>>`
+    /// Moves a server handler implementation into an `Arc<Mutex<Self>>`
     /// suitable for passing to the server
     #[cfg(feature = "std")]
-    fn wrap(self) -> Arc<Mutex<Box<Self>>>
+    fn wrap(self) -> Arc<Mutex<Self>>
     where
         Self: Sized,
     {
-        Arc::new(Mutex::new(Box::new(self)))
+        Arc::new(Mutex::new(self))
     }
 
     /// Read single coil or return an ExceptionCode
