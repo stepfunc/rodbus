@@ -208,8 +208,7 @@ mod tests {
         assert_eq!(coil.take(), [Err(Shutdown.into())]);
     }
 
-    // catches a promise that delivers other values through a oneshot than through a callback, or
-    // that delivers again when it drops
+    // catches a promise that delivers other values through a oneshot than through a callback
     #[test]
     fn an_answer_is_delivered_once_through_a_oneshot_or_a_callback() {
         let response = [0x01, 0x01, 0b0000_0010];
