@@ -104,8 +104,8 @@ where
     }
 
     /// Every handler, in the order of their unit ids
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Mutex<T>> {
-        self.handlers.values().map(Arc::as_ref)
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ServerHandlerType<T>> {
+        self.handlers.values()
     }
 }
 
