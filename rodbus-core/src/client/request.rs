@@ -8,7 +8,7 @@ use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
 
-use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
+use crate::app::error::{AduParseError, RequestError, RequestErrorDetail, RequestErrorKind};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
@@ -22,6 +22,7 @@ use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
 use crate::decode::AppDecodeLevel;
 use crate::driver::EndReason;
+use crate::frame::FunctionField;
 
 /// One request, and where its result goes
 ///
@@ -165,6 +166,9 @@ impl<S: Completions> Request<S> {
         match Self::body(payload, function) {
             Ok(body) => self.details.handle_response(body, function, decode),
             Err(err) => {
+                if let (true, RequestErrorKind::Exception(ex)) = (decode.enabled(), err.kind()) {
+                    info!("PDU RX - {} {:?}", FunctionField::Exception(function), ex);
+                }
                 self.details.fail(err);
                 Err(err)
             }
@@ -242,11 +246,6 @@ impl<S: Completions> Request<S> {
             debug!("invalid modbus exception");
             return AduParseError::TrailingBytes(cursor.remaining()).into();
         }
-        debug!(
-            "PDU RX - Modbus exception {:?} ({:#04X})",
-            exception,
-            u8::from(exception)
-        );
         exception.into()
     }
 }
@@ -323,9 +322,6 @@ impl<S: Completions> Loggable for RequestDetails<S> {
         level: AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        if !level.data_headers() {
-            return Ok(());
-        }
         match self {
             RequestDetails::ReadCoils(details) | RequestDetails::ReadDiscreteInputs(details) => {
                 write!(f, "{}", details.request.get())

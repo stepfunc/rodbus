@@ -16,7 +16,6 @@ impl From<ffi::DecodeLevel> for rodbus::DecodeLevel {
         rodbus::DecodeLevel {
             application: match level.application() {
                 ffi::AppDecodeLevel::Nothing => rodbus::AppDecodeLevel::Nothing,
-                ffi::AppDecodeLevel::FunctionCode => rodbus::AppDecodeLevel::FunctionCode,
                 ffi::AppDecodeLevel::DataHeaders => rodbus::AppDecodeLevel::DataHeaders,
                 ffi::AppDecodeLevel::DataValues => rodbus::AppDecodeLevel::DataValues,
             },

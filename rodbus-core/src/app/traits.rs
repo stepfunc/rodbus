@@ -51,6 +51,8 @@ impl From<FormatError> for RequestError {
 }
 
 pub(crate) trait Loggable {
+    /// Write what follows the function in the log of a message with this body, whose bytes are
+    /// `bytes`. It isn't called when `level` shows nothing
     fn log(
         &self,
         bytes: &[u8],

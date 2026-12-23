@@ -90,12 +90,8 @@ where
         let sent = self.request.echo();
         let checked = check_echo(cursor, &sent).map_err(RequestError::from);
 
-        if checked.is_ok() {
-            if decode.data_headers() {
-                info!("PDU RX - {} {}", function, sent);
-            } else if decode.enabled() {
-                info!("PDU RX - {}", function);
-            }
+        if checked.is_ok() && decode.enabled() {
+            info!("PDU RX - {} {}", function, sent);
         }
 
         self.sink.complete(checked.map(|()| sent));

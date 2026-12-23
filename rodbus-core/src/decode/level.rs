@@ -23,11 +23,11 @@ pub enum AppDecodeLevel {
     /// Decode nothing
     #[default]
     Nothing,
-    /// Decode the function code only
-    FunctionCode,
-    /// Decode the function code and the general description of the data
+    /// Decode a message to one line: its function, and the addresses it's for, the value of a
+    /// single write or the exception code
     DataHeaders,
-    /// Decode the function code, the general description of the data and the actual data values
+    /// Decode a message as `DataHeaders` does, and each value of a read or of a write of multiple
+    /// values on a line of its own
     DataValues,
 }
 
@@ -108,24 +108,13 @@ impl AppDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
         match self {
             AppDecodeLevel::Nothing => false,
-            AppDecodeLevel::FunctionCode
-            | AppDecodeLevel::DataHeaders
-            | AppDecodeLevel::DataValues => true,
-        }
-    }
-
-    pub(crate) fn data_headers(&self) -> bool {
-        match self {
-            AppDecodeLevel::Nothing | AppDecodeLevel::FunctionCode => false,
             AppDecodeLevel::DataHeaders | AppDecodeLevel::DataValues => true,
         }
     }
 
     pub(crate) fn data_values(&self) -> bool {
         match self {
-            AppDecodeLevel::Nothing
-            | AppDecodeLevel::FunctionCode
-            | AppDecodeLevel::DataHeaders => false,
+            AppDecodeLevel::Nothing | AppDecodeLevel::DataHeaders => false,
             AppDecodeLevel::DataValues => true,
         }
     }
@@ -159,8 +148,8 @@ mod tests {
 
         let level = DecodeLevel::new(DataValues, Payload, Data);
         assert_eq!(
-            level.application(FunctionCode),
-            DecodeLevel::new(FunctionCode, Payload, Data)
+            level.application(DataHeaders),
+            DecodeLevel::new(DataHeaders, Payload, Data)
         );
         assert_eq!(
             level.frame(Header),
