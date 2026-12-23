@@ -6,6 +6,7 @@
 
 use std::future::Future;
 
+use sfio_rustls_config::ProtocolVersions;
 use thiserror::Error;
 use tokio::time::Sleep;
 
@@ -19,30 +20,6 @@ pub(crate) use client::*;
 pub use error::*;
 pub(crate) use server::*;
 
-/// Determines how the certificate(s) presented by the peer are validated
-///
-/// The certificate is validated when the peer presents it during the handshake, before the peer's
-/// handshake signature is verified. The handshake fails if either check fails.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CertificateMode {
-    /// Validates the peer certificate against one or more configured trust anchors
-    ///
-    /// This mode uses the default certificate verifier in `rustls` to ensure that
-    /// the chain of certificates presented by the peer is valid against one of
-    /// the configured trust anchors.
-    ///
-    /// A client configured with a server name checks it against the SAN extension of the server's
-    /// certificate or, if the certificate has no SAN extension, against its Common Name. A client
-    /// configured without one skips the name check. A server doesn't check the client's name.
-    AuthorityBased,
-    /// Validates that the peer presents a single certificate which is a byte-for-byte match
-    /// against the configured peer certificate.
-    ///
-    /// The certificate is parsed only to ensure that the `NotBefore` and `NotAfter`
-    /// are valid for the current system time.
-    SelfSigned,
-}
-
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinTlsVersion {
@@ -54,13 +31,11 @@ pub enum MinTlsVersion {
     V1_3,
 }
 
-impl From<MinTlsVersion> for sfio_rustls_config::ProtocolVersions {
-    fn from(value: MinTlsVersion) -> Self {
-        match value {
-            MinTlsVersion::V1_2 => sfio_rustls_config::ProtocolVersions::new()
-                .enable_v12()
-                .enable_v13(),
-            MinTlsVersion::V1_3 => sfio_rustls_config::ProtocolVersions::v13_only(),
+impl MinTlsVersion {
+    fn versions(self) -> ProtocolVersions {
+        match self {
+            Self::V1_2 => ProtocolVersions::new().enable_v12().enable_v13(),
+            Self::V1_3 => ProtocolVersions::v13_only(),
         }
     }
 }
@@ -112,7 +87,7 @@ pub(crate) mod test_util {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use sfio_rustls_config::{ProtocolVersions, ServerNameVerification};
+    use sfio_rustls_config::ServerNameVerification;
     use tokio::io::{AsyncRead, AsyncWrite};
     use tokio_rustls::rustls;
     use tokio_rustls::rustls::pki_types::ServerName;
@@ -135,13 +110,12 @@ pub(crate) mod test_util {
 
     /// The rodbus server under test presents entity1 and expects entity2
     pub(crate) fn server_config(min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::new(
+        TlsServerConfig::self_signed(
             &cert("entity2_cert.pem"),
             &cert("entity1_cert.pem"),
             &cert("entity1_key.pem"),
             None,
             min,
-            CertificateMode::SelfSigned,
         )
         .unwrap()
     }
@@ -196,13 +170,18 @@ pub(crate) mod test_util {
     /// A server presenting the test authority's server certificate and accepting the clients it
     /// issued certificates to
     pub(crate) fn authority_server() -> TlsServerConfig {
-        TlsServerConfig::new(
-            &ca_chain("ca_cert.pem"),
+        pki_server(&ca_chain("ca_cert.pem"), MinTlsVersion::V1_2)
+    }
+
+    /// A full-PKI server presenting the test authority's server certificate and trusting
+    /// `authority`
+    pub(crate) fn pki_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
+        TlsServerConfig::full_pki(
+            authority,
             &ca_chain("server_cert.pem"),
             &ca_chain("server_key.pem"),
             None,
-            MinTlsVersion::V1_2,
-            CertificateMode::AuthorityBased,
+            min,
         )
         .unwrap()
     }
@@ -247,8 +226,6 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use sfio_rustls_config::ProtocolVersions;
-
     use super::test_util::{ca_chain, cert};
     use super::*;
 
@@ -286,28 +263,13 @@ mod tests {
         assert_eq!(result.ok(), Some(()));
     }
 
-    #[test]
-    fn minimum_v1_2_allows_both_versions() {
-        assert_eq!(
-            ProtocolVersions::from(MinTlsVersion::V1_2),
-            ProtocolVersions::new().enable_v12().enable_v13()
-        );
-    }
-
-    #[test]
-    fn minimum_v1_3_allows_only_v1_3() {
-        assert_eq!(
-            ProtocolVersions::from(MinTlsVersion::V1_3),
-            ProtocolVersions::v13_only()
-        );
-    }
-
     /// Each way to build a TLS configuration
     #[derive(Debug, Clone, Copy)]
     enum Constructor {
         ClientFullPki,
         ClientSelfSigned,
-        Server(CertificateMode),
+        ServerFullPki,
+        ServerSelfSigned,
     }
 
     /// Each constructor with files it accepts: the peer certificate, the local certificate and
@@ -331,28 +293,29 @@ mod tests {
         [
             (Constructor::ClientFullPki, pki_client),
             (Constructor::ClientSelfSigned, self_signed.clone()),
-            (
-                Constructor::Server(CertificateMode::AuthorityBased),
-                pki_server,
-            ),
-            (
-                Constructor::Server(CertificateMode::SelfSigned),
-                self_signed,
-            ),
+            (Constructor::ServerFullPki, pki_server),
+            (Constructor::ServerSelfSigned, self_signed),
         ]
     }
 
-    fn build(constructor: Constructor, [peer, local, key]: &[PathBuf; 3]) -> Result<(), TlsError> {
+    fn build(
+        constructor: Constructor,
+        [peer, local, key]: &[PathBuf; 3],
+        password: Option<&str>,
+    ) -> Result<(), TlsError> {
         let min = MinTlsVersion::V1_2;
         match constructor {
             Constructor::ClientFullPki => {
-                TlsClientConfig::full_pki(None, peer, local, key, None, min).map(drop)
+                TlsClientConfig::full_pki(None, peer, local, key, password, min).map(drop)
             }
             Constructor::ClientSelfSigned => {
-                TlsClientConfig::self_signed(peer, local, key, None, min).map(drop)
+                TlsClientConfig::self_signed(peer, local, key, password, min).map(drop)
             }
-            Constructor::Server(mode) => {
-                TlsServerConfig::new(peer, local, key, None, min, mode).map(drop)
+            Constructor::ServerFullPki => {
+                TlsServerConfig::full_pki(peer, local, key, password, min).map(drop)
+            }
+            Constructor::ServerSelfSigned => {
+                TlsServerConfig::self_signed(peer, local, key, password, min).map(drop)
             }
         }
     }
@@ -360,16 +323,28 @@ mod tests {
     #[test]
     fn a_missing_file_is_a_bad_config_for_every_constructor() {
         for (constructor, files) in constructors() {
-            assert!(build(constructor, &files).is_ok(), "{constructor:?}");
+            assert!(build(constructor, &files, None).is_ok(), "{constructor:?}");
             for missing in 0..files.len() {
                 let mut files = files.clone();
                 files[missing] = cert("missing.pem");
-                let err = build(constructor, &files).unwrap_err();
+                let err = build(constructor, &files, None).unwrap_err();
                 assert!(
                     !err.is_invalid_dns_name(),
                     "{constructor:?} without file {missing}"
                 );
             }
+        }
+    }
+
+    // catches a constructor that drops the password: these keys aren't encrypted, and a password
+    // makes it look for one that is
+    #[test]
+    fn every_constructor_uses_its_password() {
+        for (constructor, files) in constructors() {
+            assert!(
+                build(constructor, &files, Some("password")).is_err(),
+                "{constructor:?}"
+            );
         }
     }
 

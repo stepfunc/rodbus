@@ -28,15 +28,23 @@ use crate::common::test_support::watchdog;
 use crate::server::task::AuthorizationType;
 use crate::tcp::accept::test_util::PIPE;
 use crate::tcp::tls::test_util::{
-    ca_chain, cert, client_config, peer_client_config, server_config,
+    ca_chain, cert, client_config, peer_client_config, pki_server, server_config,
 };
 use crate::tcp::tls::{
-    handshake_timeout, CertificateMode, HandshakeError, MinTlsVersion, Refused, TlsClientConfig,
-    TlsServerConfig,
+    handshake_timeout, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
 };
 
 /// The subject name of the server certificate the authority issued
 const NAME: &str = "test.com";
+
+/// The constructors a client's and a server's configuration come from
+#[derive(Copy, Clone, Debug)]
+enum CertificateMode {
+    /// `full_pki`
+    AuthorityBased,
+    /// `self_signed`
+    SelfSigned,
+}
 
 const MODES: [CertificateMode; 2] = [CertificateMode::AuthorityBased, CertificateMode::SelfSigned];
 
@@ -69,19 +77,6 @@ fn pki_client(
         &ca_chain("client_key.pem"),
         None,
         min,
-    )
-    .unwrap()
-}
-
-/// A full-PKI server presenting the authority's server certificate and trusting `authority`
-fn pki_server(authority: &std::path::Path, min: MinTlsVersion) -> TlsServerConfig {
-    TlsServerConfig::new(
-        authority,
-        &ca_chain("server_cert.pem"),
-        &ca_chain("server_key.pem"),
-        None,
-        min,
-        CertificateMode::AuthorityBased,
     )
     .unwrap()
 }
@@ -387,13 +382,12 @@ async fn self_signed_server_rejects_a_client_certificate_it_was_not_given() {
     watchdog(async {
         let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
         // expects the server's own certificate instead of the client's
-        let server = TlsServerConfig::new(
+        let server = TlsServerConfig::self_signed(
             &cert("entity1_cert.pem"),
             &cert("entity1_cert.pem"),
             &cert("entity1_key.pem"),
             None,
             MinTlsVersion::V1_2,
-            CertificateMode::SelfSigned,
         )
         .unwrap();
 
