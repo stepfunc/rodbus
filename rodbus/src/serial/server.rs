@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -148,19 +149,23 @@ where
     }
 
     /// Serve a port that just opened until shutdown or failure, then wait before it's reopened
-    async fn run_port(&mut self, mut phys: PhysLayer) -> Result<(), Shutdown> {
+    ///
+    /// Its future is an `async move` block, since an `async fn`'s would hold `phys` twice.
+    fn run_port(&mut self, mut phys: PhysLayer) -> impl Future<Output = Result<(), Shutdown>> + '_ {
         self.retry.reset();
         tracing::info!("opened port");
-        // run an open port until shutdown or failure
-        if let SessionEnd::Shutdown = self.session.run(&mut phys).await {
-            return Err(Shutdown);
+        async move {
+            // run an open port until shutdown or failure
+            if let SessionEnd::Shutdown = self.session.run(&mut phys).await {
+                return Err(Shutdown);
+            }
+            // closed before the wait, which would otherwise hold the port open for as long as it lasts
+            drop(phys);
+            // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
+            let delay = Duration::from(self.retry.after_disconnect());
+            tracing::warn!("waiting {:?} to reopen port", delay);
+            self.session.control.sleep_for(delay).await
         }
-        // closed before the wait, which would otherwise hold the port open for as long as it lasts
-        drop(phys);
-        // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
-        let delay = Duration::from(self.retry.after_disconnect());
-        tracing::warn!("waiting {:?} to reopen port", delay);
-        self.session.control.sleep_for(delay).await
     }
 }
 

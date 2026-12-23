@@ -537,6 +537,6 @@ mod tests {
     #[test]
     fn the_future_of_a_client_fits_its_budget() {
         let (_channel, task) = TcpClient::new(HostAddr::dns("localhost".to_owned(), 502)).task();
-        assert_fits(&task.run(), 2392);
+        assert_fits(&task.run(), 2352);
     }
 }

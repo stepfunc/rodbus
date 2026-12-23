@@ -711,7 +711,7 @@ mod tests {
             .bind(handlers())
             .await
             .unwrap();
-        assert_fits(&server.run(), 2128);
+        assert_fits(&server.run(), 2048);
 
         let (_handle, sessions) = sessions(NonZeroUsize::MIN);
         let (_stop, control) = sessions.control.session();

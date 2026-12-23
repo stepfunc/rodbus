@@ -17,7 +17,7 @@ use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::TcpTaskConnectionHandler;
 use crate::tcp::tls::{
-    handshake, handshake_timeout, HandshakeError, MinTlsVersion, TlsError, TLS_HANDSHAKE_TIMEOUT,
+    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TLS_HANDSHAKE_TIMEOUT,
 };
 
 /// TLS configuration of a client
@@ -176,7 +176,7 @@ impl TlsClientConfig {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let connector = tokio_rustls::TlsConnector::from(self.config.clone());
-        handshake(handshake_timeout(), || {
+        handshake(handshake_deadline(), || {
             connector.connect(self.server_name.clone(), socket)
         })
         .await
