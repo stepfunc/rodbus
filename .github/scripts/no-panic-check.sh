@@ -19,7 +19,6 @@ set -euo pipefail
 
 # sorted as LC_ALL=C sort orders them
 expected='no_panic_check::harnesses::client_session_with_unknown_input: test
-no_panic_check::harnesses::parsers_with_unknown_input: test
 no_panic_check::harnesses::server_session_with_unknown_input: test
 no_panic_check::harnesses::writers_with_unknown_input: test'
 

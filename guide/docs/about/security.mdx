@@ -18,7 +18,7 @@ proven rather than just enforced. For how to report a vulnerability, and for how
 |---|---|---|
 | [Memory safety](#memory-safety) | `unsafe` code is forbidden in the Rust library | The compiler |
 | [Restricted sources of panics](#restricting-sources-of-panics) | Panic-prone constructs are denied, with documented exceptions | `clippy`, in CI |
-| [Proven panic freedom](#proven-panic-freedom) | Parsing what is received, answering requests, and formatting and framing what is sent can't panic, whatever the input | A link-time check, in CI |
+| [Proven panic freedom](#proven-panic-freedom) | Client and server sessions, from the bytes received to the bytes sent, can't panic, whatever the input | A link-time check, in CI |
 | [Bounded resources](#bounded-resources) | Fixed buffers, a bounded request queue and number of sessions, and timeouts | Tests |
 | [Protocol validation](#protocol-validation) | The Modbus specifications | Property tests |
 | [TLS](#tls) | rustls, mutual authentication, only the trust you configure, and optional role-based authorization | rustls, and tests |
@@ -48,8 +48,9 @@ Tests may unwrap and index. In the library, the few exceptions are places input 
 ## Proven panic freedom
 
 The lints restrict panics in our own code, but a call into the standard library or a dependency can still panic. So
-CI also proves, at link time, that the steps that parse what the library receives, answer requests, and format and
-frame what it sends can't panic **for any input**, including in the standard library and dependency code they call.
+CI also proves, at link time, that a client or server session can't panic **for any input**, including in the standard
+library and dependency code it calls. That covers parsing what it receives, matching responses to requests, timeouts,
+answering requests, and formatting and framing what it sends.
 Each diagram follows a request or response down from the bytes received, through the processing in your role, and back
 up to the bytes sent:
 
@@ -74,7 +75,7 @@ flowchart TB
         sframe["Framing: MBAP headers, or RTU frames with their CRC"]:::proven
         spdu["Formatting each request"]:::proven
     end
-    session["Session: matching responses to requests, and checking their function codes, exceptions and write echoes"]:::outside
+    session["Session: matching responses to requests, and checking their function codes, exceptions and write echoes"]:::proven
     user(["Your application, through request results and callbacks"]):::user
     rx --> rframe --> rpdu --> session
     tx <--> sframe
@@ -103,7 +104,7 @@ flowchart TB
         sframe["Framing: MBAP headers, or RTU frames with their CRC"]:::proven
         spdu["Answering each request: executing a write, reading values, or replying with an exception"]:::proven
     end
-    session["Session: dispatching each request to the handler for its unit"]:::outside
+    session["Session: dispatching each request to the handler for its unit"]:::proven
     user(["Your RequestHandler"]):::user
     rx --> rframe --> rpdu --> session
     tx <--> sframe
@@ -120,8 +121,8 @@ flowchart TB
 </TabItem>
 </Tabs>
 
-The green steps are proven panic-free. The gray ones are covered by the lints but not the proof, and your own handlers
-are code we can't check.
+The green steps are proven panic-free, from any state a session can be in. The gray ones are covered by the lints but not the
+proof, and your own handlers are code we can't check.
 
 <details>
 <summary>How the proof works</summary>
@@ -147,7 +148,7 @@ every pull request and release tag, with link-time optimization on a pinned tool
 checks; the workflow has the exact commands.
 
 :::note What the proof doesn't cover
-The asynchronous session code that dispatches requests and matches and checks responses, I/O and logging, and code you
+The asynchronous code around a session, which does its I/O and manages connections, TLS and serial ports; logging; and code you
 supply, such as a `RequestHandler`, an `AuthorizationHandler` or a callback.
 :::
 
