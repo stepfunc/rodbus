@@ -8,7 +8,7 @@
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub struct DecodeLevel {
     /// Controls decoding of the application layer (PDU)
-    pub app: AppDecodeLevel,
+    pub application: AppDecodeLevel,
     /// Controls decoding of frames (MBAP / Serial PDU)
     pub frame: FrameDecodeLevel,
     /// Controls the logging of physical layer read/write
@@ -69,7 +69,7 @@ impl DecodeLevel {
     /// construct a `DecodeLevel` from its fields
     pub fn new(pdu: AppDecodeLevel, adu: FrameDecodeLevel, physical: PhysDecodeLevel) -> Self {
         DecodeLevel {
-            app: pdu,
+            application: pdu,
             frame: adu,
             physical,
         }
@@ -77,7 +77,7 @@ impl DecodeLevel {
 
     /// Change the application decode level
     pub fn application(mut self, level: AppDecodeLevel) -> Self {
-        self.app = level;
+        self.application = level;
         self
     }
 
@@ -97,7 +97,7 @@ impl DecodeLevel {
 impl From<AppDecodeLevel> for DecodeLevel {
     fn from(pdu: AppDecodeLevel) -> Self {
         Self {
-            app: pdu,
+            application: pdu,
             frame: FrameDecodeLevel::Nothing,
             physical: PhysDecodeLevel::Nothing,
         }

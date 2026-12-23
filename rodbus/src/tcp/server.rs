@@ -513,12 +513,12 @@ mod tests {
             for stop in Stop::ALL {
                 let (listener, mut peers) = FaultyListener::new(FAULTS);
                 let (mut client, addr) = peers.connect();
-                let (mut handle, task) = spawn_server_on(listener);
+                let (handle, task) = spawn_server_on(listener);
                 // sets a new level during the first delay, which keeps its deadline, and returns the
                 // handle
                 let level_set = tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(300)).await;
-                    handle.set_decode_level(decode_every_layer()).await.unwrap();
+                    handle.set_decode_level(decode_every_layer());
                     handle
                 });
 
@@ -1379,11 +1379,7 @@ mod tests {
 
                 // a new level halfway through
                 tokio::time::sleep(Duration::from_millis(2500)).await;
-                server
-                    .handle
-                    .set_decode_level(decode_every_layer())
-                    .await
-                    .unwrap();
+                server.handle.set_decode_level(decode_every_layer());
 
                 // the handshake's timer is the only one, so the clock moves straight to it
                 assert_eq!(read_to_close(&mut stalled).await, []);
@@ -1443,11 +1439,7 @@ mod tests {
                     let (mut stalled, accepted_at) = server.connect().await;
 
                     // a new level during the handshake doesn't end it
-                    server
-                        .handle
-                        .set_decode_level(decode_every_layer())
-                        .await
-                        .unwrap();
+                    server.handle.set_decode_level(decode_every_layer());
                     tokio::task::yield_now().await;
                     assert!(!server.task.is_finished(), "{stop:?}");
 

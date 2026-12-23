@@ -299,8 +299,11 @@ fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>
         }
     };
 
-    if decode.app.enabled() {
-        info!("PDU RX - {}", RequestDisplay::new(decode.app, &request));
+    if decode.application.enabled() {
+        info!(
+            "PDU RX - {}",
+            RequestDisplay::new(decode.application, &request)
+        );
     }
 
     Ok(request)

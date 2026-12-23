@@ -199,20 +199,18 @@ async fn run_command(
     cmd: &str,
 ) {
     match cmd {
-        // the decode level commands only queue the change
+        // sessions take the new decode level at their next step
         "ed" => {
-            let result = server
-                .set_decode_level(DecodeLevel::new(
-                    AppDecodeLevel::DataValues,
-                    FrameDecodeLevel::Header,
-                    PhysDecodeLevel::Length,
-                ))
-                .await;
-            print_requested(cmd, result);
+            server.set_decode_level(DecodeLevel::new(
+                AppDecodeLevel::DataValues,
+                FrameDecodeLevel::Header,
+                PhysDecodeLevel::Length,
+            ));
+            println!("{cmd}: requested");
         }
         "dd" => {
-            let result = server.set_decode_level(DecodeLevel::nothing()).await;
-            print_requested(cmd, result);
+            server.set_decode_level(DecodeLevel::nothing());
+            println!("{cmd}: requested");
         }
         "uc" => {
             toggle(&mut handler.lock().unwrap().coils);
@@ -392,13 +390,6 @@ impl AuthorizationHandler for ExampleAuthorizationHandler {
     }
 }
 // ANCHOR_END: auth_handler
-
-fn print_requested(cmd: &str, result: Result<(), Shutdown>) {
-    match result {
-        Ok(()) => println!("{cmd}: requested"),
-        Err(err) => println!("{cmd}: {err}"),
-    }
-}
 
 fn toggle(values: &mut [bool]) {
     for value in values {

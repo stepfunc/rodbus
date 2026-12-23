@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::ffi;
 use crate::Database;
-use crate::{ffi, RuntimeHandle};
 use rodbus::server::ServerHandle;
 use rodbus::{ExceptionCode, Indexed, UnitId};
 use std::collections::HashMap;
@@ -230,7 +230,6 @@ impl AuthorizationHandler for AuthorizationHandlerWrapper {
 
 pub struct Server {
     inner: ServerHandle,
-    runtime: RuntimeHandle,
     map: ServerHandlerMap<RequestHandlerWrapper>,
 }
 
@@ -306,7 +305,6 @@ pub(crate) unsafe fn server_create_tcp(
 
     let server_handle = Server {
         inner: handle,
-        runtime: runtime.handle(),
         map: handler_map,
     };
 
@@ -352,7 +350,6 @@ pub(crate) unsafe fn server_create_rtu(
 
     let server_handle = Server {
         inner: handle,
-        runtime: runtime.handle(),
         map: handler_map,
     };
 
@@ -503,7 +500,6 @@ pub(crate) unsafe fn server_create_tls_impl(
 
     let server_handle = Server {
         inner: handle,
-        runtime: runtime.handle(),
         map: handler_map,
     };
 
@@ -539,10 +535,8 @@ pub(crate) unsafe fn server_set_decode_level(
     server: *mut crate::Server,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
-    let server = server.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    server
-        .runtime
-        .block_on(server.inner.set_decode_level(level.into()))??;
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    server.inner.set_decode_level(level.into());
     Ok(())
 }
 

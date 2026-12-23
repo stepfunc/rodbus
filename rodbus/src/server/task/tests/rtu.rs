@@ -133,12 +133,12 @@ const DURING_THE_SLEEP: Duration = Duration::from_secs(60);
 #[tokio::test(start_paused = true)]
 async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
     crate::common::test_support::watchdog(async {
-        let (mut handle, mut session) = rtu_values_session();
+        let (handle, mut session) = rtu_values_session();
         let start = tokio::time::Instant::now();
         // the task returns the handle, so it outlives the sleep
         let handle = tokio::spawn(async move {
             tokio::time::sleep(DURING_THE_SLEEP).await;
-            handle.set_decode_level(decode_every_layer()).await.unwrap();
+            handle.set_decode_level(decode_every_layer());
             handle
         });
         assert_eq!(session.control.sleep_for(RETRY_DELAY).await, Ok(()));
@@ -240,7 +240,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
     crate::common::test_support::watchdog(async {
         for stop in Stop::ALL {
             let (handlers, writes) = recording(&[1]);
-            let (mut handle, control) = pair(DecodeLevel::nothing());
+            let (handle, control) = pair(DecodeLevel::nothing());
             let mut session = SessionTask::rtu(Arc::new(handlers), ANY_BAUD_RATE, control);
             let (local, mut peer) = tokio::io::duplex(1024);
             let task =
@@ -250,7 +250,7 @@ async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
 
             // before the session runs again: a new level set, the stop, and eight broadcast
             // writes to read
-            handle.set_decode_level(decode_every_layer()).await.unwrap();
+            handle.set_decode_level(decode_every_layer());
             let _handle = stop.apply(handle);
             let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
             peer.write_all(&broadcast.repeat(8)).await.unwrap();

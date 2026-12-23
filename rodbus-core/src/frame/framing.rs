@@ -336,11 +336,11 @@ impl TxLog for DecodeLevel {
         frame_type: FrameType,
         frame: &[u8],
     ) {
-        if self.app.enabled() {
+        if self.application.enabled() {
             info!(
                 "PDU TX - {} {}",
                 function,
-                LoggableDisplay::new(body, pdu_body, self.app)
+                LoggableDisplay::new(body, pdu_body, self.application)
             );
         }
 
