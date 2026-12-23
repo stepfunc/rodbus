@@ -9,6 +9,8 @@ members = [
   "examples/client",
   "examples/server",
   "examples/perf",
+  # the server that the conformance tests run against
+  "conformance",
   # integration tests
   "integration",
   # FFI crates

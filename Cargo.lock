@@ -362,6 +362,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "conformance-server"
+version = "0.1.0"
+dependencies = [
+ "rodbus",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

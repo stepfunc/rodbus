@@ -579,12 +579,36 @@ jobs:
         with:
           name: java-bindings-pom
           path: ffi/bindings/java/rodbus/pom.xml
+  # Run the Modbus TCP conformance checklist on a server, and keep the evidence: each request and
+  # response, the packets and the server's log. A release includes it
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Build the server
+        run: cargo build --release -p conformance-server
+      - name: Run the conformance checklist
+        # capturing packets and serving port 502 need root
+        run: sudo python3 conformance/run.py target/release/conformance-server conformance-results
+      - name: Upload the conformance results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-results
+          path: conformance-results
+          if-no-files-found: error
   # The one roll-up check: branch protection and the merge queue require it, and the release jobs
   # wait on it. It passes only if every job the event runs passed. Packaging (with the
   # documentation and platform builds it needs) is skipped on a PR's own pushes; that skip is the
   # only one that passes
   quality-gate:
-    needs: [linting, features, msrv, test, semver, no-panic, no-std, packaging]
+    needs: [linting, features, msrv, test, semver, no-panic, no-std, conformance, packaging]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -894,10 +918,11 @@ jobs:
           V="${GITHUB_REF_NAME}"
           mkdir release
           (cd artifacts/c-bindings && zip -r "../../release/rodbus-$V.zip" .)
+          (cd artifacts/conformance-results && zip -r ../../release/conformance-results.zip .)
           cp artifacts/dotnet-bindings/rodbus.*nupkg artifacts/java-bindings-jar/*.jar artifacts/sboms/*.cdx.json release/
           # exactly these, so the upload and the attestation cover the same complete set
           expected="rodbus-$V.zip rodbus.$V.nupkg rodbus.$V.snupkg rodbus-$V.jar
-            rodbus-$V-sources.jar rodbus-$V-javadoc.jar rodbus-ffi.cdx.json rodbus-ffi-java.cdx.json"
+            rodbus-$V-sources.jar rodbus-$V-javadoc.jar rodbus-ffi.cdx.json rodbus-ffi-java.cdx.json conformance-results.zip"
           diff <(printf '%s\n' $expected | sort) <(ls release | sort)
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
