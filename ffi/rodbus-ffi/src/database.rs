@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use crate::ffi;
 
-#[derive(Clone)]
 pub struct Database {
     pub(crate) coils: HashMap<u16, bool>,
     pub(crate) discrete_input: HashMap<u16, bool>,
@@ -37,7 +36,7 @@ fn add_entry<T>(map: &mut HashMap<u16, T>, index: u16, value: T) -> bool {
     }
 }
 
-fn get_entry<T: Copy>(map: &mut HashMap<u16, T>, index: u16) -> Result<T, ffi::ParamError> {
+fn get_entry<T: Copy>(map: &HashMap<u16, T>, index: u16) -> Result<T, ffi::ParamError> {
     map.get(&index)
         .copied()
         .ok_or(ffi::ParamError::InvalidIndex)
@@ -96,9 +95,9 @@ pub unsafe fn database_get_coil(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<bool, ffi::ParamError> {
-    match database.as_mut() {
+    match database.as_ref() {
         None => Err(ffi::ParamError::NullParameter),
-        Some(database) => get_entry(&mut database.coils, index),
+        Some(database) => get_entry(&database.coils, index),
     }
 }
 
@@ -106,9 +105,9 @@ pub unsafe fn database_get_discrete_input(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<bool, ffi::ParamError> {
-    match database.as_mut() {
+    match database.as_ref() {
         None => Err(ffi::ParamError::NullParameter),
-        Some(database) => get_entry(&mut database.discrete_input, index),
+        Some(database) => get_entry(&database.discrete_input, index),
     }
 }
 
@@ -116,9 +115,9 @@ pub unsafe fn database_get_holding_register(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<u16, ffi::ParamError> {
-    match database.as_mut() {
+    match database.as_ref() {
         None => Err(ffi::ParamError::NullParameter),
-        Some(database) => get_entry(&mut database.holding_registers, index),
+        Some(database) => get_entry(&database.holding_registers, index),
     }
 }
 
@@ -126,9 +125,9 @@ pub unsafe fn database_get_input_register(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<u16, ffi::ParamError> {
-    match database.as_mut() {
+    match database.as_ref() {
         None => Err(ffi::ParamError::NullParameter),
-        Some(database) => get_entry(&mut database.input_registers, index),
+        Some(database) => get_entry(&database.input_registers, index),
     }
 }
 

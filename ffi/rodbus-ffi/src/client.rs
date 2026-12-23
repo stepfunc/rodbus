@@ -16,7 +16,6 @@ use std::num::NonZeroUsize;
 
 pub struct ClientChannel {
     pub(crate) inner: FfiChannel,
-    pub(crate) runtime: crate::RuntimeHandle,
 }
 
 impl Drop for ClientChannel {
@@ -55,7 +54,6 @@ fn spawn_channel(
 
     Box::into_raw(Box::new(ClientChannel {
         inner: FfiChannel::new(channel),
-        runtime: runtime.handle(),
     }))
 }
 
@@ -278,7 +276,7 @@ pub(crate) unsafe fn client_channel_enable(
     channel: *mut crate::ClientChannel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.enable()?;
+    channel.inner.enable();
     Ok(())
 }
 
@@ -286,7 +284,7 @@ pub(crate) unsafe fn client_channel_disable(
     channel: *mut crate::ClientChannel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.disable()?;
+    channel.inner.disable();
     Ok(())
 }
 

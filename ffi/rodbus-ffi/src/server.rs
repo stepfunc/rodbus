@@ -8,7 +8,6 @@ use crate::ffi;
 use crate::Database;
 use rodbus::server::ServerHandle;
 use rodbus::{ExceptionCode, Indexed, UnitId};
-use std::collections::HashMap;
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
@@ -31,16 +30,13 @@ impl RequestHandlerWrapper {
 }
 
 pub struct DeviceMap {
-    inner: HashMap<u8, RequestHandlerWrapper>,
+    inner: ServerHandlerMap<RequestHandlerWrapper>,
 }
 
 impl DeviceMap {
-    fn drain_and_convert(&mut self) -> rodbus::server::ServerHandlerMap<RequestHandlerWrapper> {
-        let mut handlers = rodbus::server::ServerHandlerMap::new();
-        for (key, value) in self.inner.drain() {
-            handlers.add(UnitId::new(key), value.wrap());
-        }
-        handlers
+    /// Take every endpoint, once the server that serves them exists
+    fn take(&mut self) -> ServerHandlerMap<RequestHandlerWrapper> {
+        std::mem::replace(&mut self.inner, ServerHandlerMap::new())
     }
 }
 
@@ -236,7 +232,7 @@ pub struct Server {
 
 pub(crate) unsafe fn device_map_create() -> *mut DeviceMap {
     Box::into_raw(Box::new(DeviceMap {
-        inner: HashMap::new(),
+        inner: ServerHandlerMap::new(),
     }))
 }
 
@@ -257,7 +253,8 @@ pub(crate) unsafe fn device_map_add_endpoint(
         None => return false,
     };
 
-    if map.inner.contains_key(&unit_id) {
+    let unit_id = UnitId::new(unit_id);
+    if map.inner.get(unit_id).is_some() {
         return false;
     }
 
@@ -265,7 +262,7 @@ pub(crate) unsafe fn device_map_add_endpoint(
 
     configure.callback(&mut handler.database);
 
-    map.inner.insert(unit_id, handler);
+    map.inner.add(unit_id, handler.wrap());
 
     true
 }
@@ -286,8 +283,7 @@ fn spawn_tcp_server(
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     let server =
         server.max_sessions(NonZeroUsize::new(max_sessions.into()).unwrap_or(NonZeroUsize::MIN));
-    let map = endpoints.drain_and_convert();
-    let handlers = map.clone();
+    let handlers = endpoints.inner.clone();
     let create_server = async move {
         let (handle, task) = server.bind(handlers).await?;
         if max_sessions == 0 {
@@ -302,6 +298,7 @@ fn spawn_tcp_server(
         .block_on(create_server)?
         .map_err(|_| ffi::ParamError::ServerBindError)?;
 
+    let map = endpoints.take();
     Ok(Box::into_raw(Box::new(Server { inner, map })))
 }
 
@@ -348,7 +345,7 @@ pub(crate) unsafe fn server_create_rtu(
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let handler_map = endpoints.drain_and_convert();
+    let handler_map = endpoints.take();
 
     // enter the runtime context so we can spawn
     let _enter = runtime.enter();
