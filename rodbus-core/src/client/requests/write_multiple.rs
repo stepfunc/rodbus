@@ -200,20 +200,24 @@ mod tests {
             WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range.count()),
             Ok(65535)
         );
-        assert_eq!(
-            WriteMultiple::try_new(0, vec![0u16; 65536]),
-            Err(InvalidRange::CountTooLargeForType(65536, 65535))
-        );
+        for count in [65536, 70000] {
+            assert_eq!(
+                WriteMultiple::try_new(0, vec![0u16; count]),
+                Err(InvalidRange::CountTooLargeForType(count, 65535))
+            );
+        }
     }
 
-    // catches a write that gives another error than a read of the same range
     #[test]
-    fn no_values_and_values_past_the_last_address_are_rejected_as_for_a_read() {
-        for (start, count) in [(7, 0), (0xFFFF, 2)] {
-            let read = AddressRange::try_new(start, count).unwrap_err();
-            let write = WriteMultiple::try_new(start, vec![0u16; count.into()]);
-            assert_eq!(write, Err(read));
-        }
+    fn no_values_and_values_past_the_last_address_are_rejected() {
+        assert_eq!(
+            WriteMultiple::<u16>::try_new(7, vec![]),
+            Err(InvalidRange::CountOfZero)
+        );
+        assert_eq!(
+            WriteMultiple::try_new(0xFFFF, vec![0u16; 2]),
+            Err(InvalidRange::AddressOverflow(0xFFFF, 2))
+        );
     }
 
     #[test]

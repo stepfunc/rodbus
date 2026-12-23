@@ -25,7 +25,7 @@ const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::MIN;
 #[derive(Debug, Error)]
 enum Error {
     #[error("Invalid range: {0}")]
-    BadRange(InvalidRange),
+    BadRange(#[from] InvalidRange),
     #[error("The provided string cannot be parsed into a address: {0}")]
     BadAddr(std::net::AddrParseError),
     #[error("Cannot parse this value as an integer")]
@@ -462,12 +462,6 @@ impl From<ParseIntError> for Error {
 impl From<ParseBoolError> for Error {
     fn from(err: ParseBoolError) -> Self {
         Error::BadBool(err)
-    }
-}
-
-impl From<InvalidRange> for Error {
-    fn from(err: InvalidRange) -> Self {
-        Error::BadRange(err)
     }
 }
 
