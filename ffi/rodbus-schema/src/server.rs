@@ -63,7 +63,7 @@ pub(crate) fn build_server(
         .param(
             "endpoints",
             handler_map.declaration(),
-            "Map of endpoints which is emptied upon passing to this function",
+            "Map of endpoints, which is emptied once the server is created",
         )?
         .param("decode_level", common.decode_level.clone(), "Decode levels for this server")?
         .returns(server.clone(), "TCP server instance")?
@@ -98,7 +98,7 @@ pub(crate) fn build_server(
         .param(
             "endpoints",
             handler_map.declaration(),
-            "map of endpoints which is emptied upon passing to this function",
+            "map of endpoints, which is emptied once the server is created",
         )?
         .param(
             "decode_level",
@@ -124,7 +124,7 @@ pub(crate) fn build_server(
         .param(
             "endpoints",
             handler_map.declaration(),
-            "map of endpoints which is emptied upon passing to this function",
+            "map of endpoints, which is emptied once the server is created",
         )?
         .param(
             "tls_config",
@@ -159,7 +159,7 @@ pub(crate) fn build_server(
         .param(
             "endpoints",
             handler_map.declaration(),
-            "map of endpoints which is emptied upon passing to this function",
+            "map of endpoints, which is emptied once the server is created",
         )?
         .param(
             "tls_config",
@@ -176,7 +176,7 @@ pub(crate) fn build_server(
 
     let destructor = lib.define_destructor(
         server.clone(),
-        "Shutdown and release all resources of a running server",
+        "Shut down a running server and release it, without waiting for its task to finish: just after this returns, a callback may still run, and the port may still be in use",
     )?;
 
     let update_fn = lib

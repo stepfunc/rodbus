@@ -4,13 +4,20 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use rodbus::constants::limits::{MAX_WRITE_COILS_COUNT, MAX_WRITE_REGISTERS_COUNT};
+
+/// An empty list with room for `size_hint` values, or for the `limit` a write carries if that's less
+fn with_room<T>(size_hint: u32, limit: u16) -> Vec<T> {
+    Vec::with_capacity(size_hint.min(limit.into()) as usize)
+}
+
 pub struct BitList {
     pub(crate) inner: Vec<bool>,
 }
 
 pub(crate) unsafe fn bit_list_create(size_hint: u32) -> *mut crate::BitList {
     Box::into_raw(Box::new(BitList {
-        inner: Vec::with_capacity(size_hint as usize),
+        inner: with_room(size_hint, MAX_WRITE_COILS_COUNT),
     }))
 }
 
@@ -32,7 +39,7 @@ pub struct RegisterList {
 
 pub(crate) unsafe fn register_list_create(size_hint: u32) -> *mut crate::RegisterList {
     Box::into_raw(Box::new(RegisterList {
-        inner: Vec::with_capacity(size_hint as usize),
+        inner: with_room(size_hint, MAX_WRITE_REGISTERS_COUNT),
     }))
 }
 

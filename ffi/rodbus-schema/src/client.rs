@@ -139,7 +139,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
 
     let destroy_channel_fn = lib.define_destructor(
         channel.clone(),
-        "Shutdown a {class:client_channel} and release all resources",
+        "Shut down a {class:client_channel} and release it, without waiting for its task to finish: a callback may still run after this returns",
     )?;
 
     let bit_read_callback = build_bit_read_callback(lib, common)?;

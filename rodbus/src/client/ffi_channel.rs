@@ -47,16 +47,14 @@ impl FfiChannel {
         self.tx.control().shutdown();
     }
 
-    /// Enable the channel, as [`Channel::enable`] does. This never fails
-    pub fn enable(&self) -> Result<(), FfiChannelError> {
+    /// Enable the channel, as [`Channel::enable`] does
+    pub fn enable(&self) {
         self.tx.control().enable();
-        Ok(())
     }
 
-    /// Disable the channel, as [`Channel::disable`] does. This never fails
-    pub fn disable(&self) -> Result<(), FfiChannelError> {
+    /// Disable the channel, as [`Channel::disable`] does
+    pub fn disable(&self) {
         self.tx.control().disable();
-        Ok(())
     }
 
     /// Set the decode level, as [`Channel::set_decode_level`] does
@@ -340,9 +338,9 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         let _queued = fill(&mut channel);
 
-        assert_eq!(outcome(channel.enable()), Ok(()));
+        channel.enable();
         assert!(rx.run.begin());
-        assert_eq!(outcome(channel.disable()), Ok(()));
+        channel.disable();
         assert_eq!(rx.run.stop(), Some(StopReason::Disable));
         channel.set_decode_level(decode_every_layer());
         assert_eq!(*rx.level.borrow(), decode_every_layer());
@@ -356,8 +354,8 @@ mod tests {
         drop(rx);
 
         assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
-        assert_eq!(outcome(channel.enable()), Ok(()));
-        assert_eq!(outcome(channel.disable()), Ok(()));
+        channel.enable();
+        channel.disable();
     }
 
     // catches a request accepted because the task hasn't closed its queue yet

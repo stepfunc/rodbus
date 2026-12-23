@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use crate::ffi;
 
-#[derive(Clone)]
 pub struct Database {
     pub(crate) coils: HashMap<u16, bool>,
     pub(crate) discrete_input: HashMap<u16, bool>,
@@ -37,7 +36,7 @@ fn add_entry<T>(map: &mut HashMap<u16, T>, index: u16, value: T) -> bool {
     }
 }
 
-fn get_entry<T: Copy>(map: &mut HashMap<u16, T>, index: u16) -> Result<T, ffi::ParamError> {
+fn get_entry<T: Copy>(map: &HashMap<u16, T>, index: u16) -> Result<T, ffi::ParamError> {
     map.get(&index)
         .copied()
         .ok_or(ffi::ParamError::InvalidIndex)

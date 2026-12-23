@@ -67,7 +67,8 @@ impl ffi::WriteResult {
             ffi::ModbusException::MemoryParityError => rodbus::ExceptionCode::MemoryParityError,
             ffi::ModbusException::ServerDeviceBusy => rodbus::ExceptionCode::ServerDeviceBusy,
             ffi::ModbusException::ServerDeviceFailure => rodbus::ExceptionCode::ServerDeviceFailure,
-            ffi::ModbusException::Unknown => rodbus::ExceptionCode::Unknown(self.raw_exception()),
+            // a code that has a name becomes that exception
+            ffi::ModbusException::Unknown => rodbus::ExceptionCode::from(self.raw_exception()),
         };
 
         Err(ex)

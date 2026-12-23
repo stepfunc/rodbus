@@ -250,10 +250,6 @@ fn build_request_error(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> 
         .add_error(
             "internal_error",
             "An unspecified internal error occurred while performing the request",
-        )?
-        .add_error(
-            "bad_argument",
-            "An invalid argument was supplied and the request could not be performed",
         )?;
 
     for (name, _value, desc) in MODBUS_EXCEPTION {
@@ -408,5 +404,5 @@ const MODBUS_EXCEPTION: &[(&str, u8, &str)] = &[
     ("memory_parity_error", 0x08, "Specialized use in conjunction with function codes 20 and 21 and reference type 6, to indicate that the extended file area failed to pass a consistency check. The server attempted to read a record file, but detected a parity error in the memory"),
     ("gateway_path_unavailable", 0x0A, "Specialized use in conjunction with gateways, indicates that the gateway was unable to allocate an internal communication path from the input port to the output port for processing the request. Usually means that the gateway is mis-configured or overloaded"),
     ("gateway_target_device_failed_to_respond", 0x0B, "Specialized use in conjunction with gateways, indicates that no response was obtained from the target device. Usually means that the device is not present on the network"),
-    ("unknown", 0xFF, "The status code is not defined in the Modbus specification, refer to the raw exception code to see what the server sent"),
+    ("unknown", 0xFF, "The exception code is not defined in the Modbus specification"),
 ];
