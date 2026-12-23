@@ -91,7 +91,7 @@ limit, which applies to each address that a DNS name resolves to.
 ## Maximum queued requests
 
 The channel sends one request at a time and queues the rest, up to `max_queued_requests`. When the queue is full, a request
-made in the bindings fails with the `TOO_MANY_REQUESTS` error, while one made in Rust waits for room.
+made in the bindings fails with the `TOO_MANY_REQUESTS` error and never calls its callback, while one made in Rust waits for room.
 
 ## Decode level
 
