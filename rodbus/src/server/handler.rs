@@ -29,8 +29,8 @@ where
     }
 }
 
-/// Server handler boxed inside a `Arc<Mutex>`.
-pub type ServerHandlerType<T> = Arc<Mutex<Box<T>>>;
+/// A server handler that the server and the application share
+pub type ServerHandlerType<T> = Arc<Mutex<T>>;
 
 /// Lock a handler for one request
 ///
@@ -40,7 +40,7 @@ pub type ServerHandlerType<T> = Arc<Mutex<Box<T>>>;
     clippy::expect_used,
     reason = "the mutex is only poisoned by an earlier panic while it was held"
 )]
-pub(crate) fn lock_handler<T: ?Sized>(handler: &Mutex<Box<T>>) -> MutexGuard<'_, Box<T>> {
+pub(crate) fn lock_handler<T>(handler: &Mutex<T>) -> MutexGuard<'_, T> {
     handler.lock().expect("handler mutex poisoned")
 }
 
@@ -104,8 +104,8 @@ where
     }
 
     /// Every handler, in the order of their unit ids
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Mutex<Box<T>>> {
-        self.handlers.values().map(Arc::as_ref)
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &ServerHandlerType<T>> {
+        self.handlers.values()
     }
 }
 
@@ -461,9 +461,8 @@ mod tests {
         let map = ServerHandlerMap::single(unit, Register(1).wrap());
         let clone = map.clone();
 
-        let written = lock_handler(clone.get(unit).unwrap())
-            .as_mut()
-            .write_single_register(Indexed::new(0, 7));
+        let written =
+            lock_handler(clone.get(unit).unwrap()).write_single_register(Indexed::new(0, 7));
         assert_eq!(written, Ok(()));
         assert_eq!(
             lock_handler(map.get(unit).unwrap()).read_holding_register(0),

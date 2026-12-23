@@ -247,7 +247,7 @@ impl<T: RequestHandler> Units for SessionUnits<T> {
 
     fn with_each<F: FnMut(&mut T)>(&mut self, mut f: F) {
         for handler in self.handlers.iter() {
-            f(lock_handler(handler).as_mut());
+            f(&mut lock_handler(handler));
         }
     }
 }
@@ -255,7 +255,7 @@ impl<T: RequestHandler> Units for SessionUnits<T> {
 /// A unit a session serves, as its client may use it
 struct SessionUnit<'a, T> {
     id: UnitId,
-    handler: &'a Mutex<Box<T>>,
+    handler: &'a Mutex<T>,
     auth: &'a AuthorizationType,
 }
 
@@ -267,7 +267,7 @@ impl<T: RequestHandler> Unit for SessionUnit<'_, T> {
     }
 
     fn with_handler<R, F: FnOnce(&mut T) -> R>(self, f: F) -> R {
-        f(lock_handler(self.handler).as_mut())
+        f(&mut lock_handler(self.handler))
     }
 }
 
