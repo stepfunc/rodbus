@@ -244,7 +244,7 @@ mod tests {
     use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare
-    #[derive(Debug, PartialEq)]
+    #[derive(Copy, Clone, Debug, PartialEq)]
     enum Rejected {
         ChannelFull,
         ChannelClosed,
@@ -290,74 +290,51 @@ mod tests {
         queued
     }
 
+    /// A request made by a method of [`FfiChannel`]
+    type Call = fn(&mut FfiChannel) -> Result<(), FfiChannelError>;
+
+    /// What the callback of a refused request does
+    fn refused_but_called() {
+        panic!("called the callback of a refused request")
+    }
+
+    /// Check that `channel` refuses every kind of request, and never calls its callback
+    fn assert_refuses_every_request(channel: &mut FfiChannel, expected: Rejected) {
+        let calls: [Call; 8] = [
+            |channel| channel.read_coils(param(), range(0, 1), |_| refused_but_called()),
+            |channel| channel.read_discrete_inputs(param(), range(0, 1), |_| refused_but_called()),
+            |channel| {
+                channel.read_holding_registers(param(), range(0, 1), |_| refused_but_called())
+            },
+            |channel| channel.read_input_registers(param(), range(0, 1), |_| refused_but_called()),
+            |channel| {
+                channel.write_single_coil(param(), Indexed::new(0, true), |_| refused_but_called())
+            },
+            |channel| {
+                channel.write_single_register(param(), Indexed::new(0, 7), |_| refused_but_called())
+            },
+            |channel| {
+                let coils = WriteMultiple::try_new(0, vec![true]).unwrap();
+                channel.write_multiple_coils(param(), coils, |_| refused_but_called())
+            },
+            |channel| {
+                let registers = WriteMultiple::try_new(0, vec![7]).unwrap();
+                channel.write_multiple_registers(param(), registers, |_| refused_but_called())
+            },
+        ];
+        for call in calls {
+            assert_eq!(outcome(call(channel)), Err(expected));
+        }
+    }
+
     // catches a request whose callback becomes a promise before there is room for it, which then
     // completes it as well as refusing the call
     #[test]
-    fn every_request_on_a_full_queue_is_rejected_and_never_calls_its_callback() {
+    fn a_full_queue_refuses_every_request_and_never_calls_its_callback() {
         let (mut channel, mut rx) = channel(1);
         let queued = fill(&mut channel);
 
-        let bits = Completions::new();
-        assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 1), bits.bits())),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(bits.take(), []);
-        assert_eq!(
-            outcome(channel.read_discrete_inputs(param(), range(0, 1), bits.bits())),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(bits.take(), []);
-
-        let registers = Completions::new();
-        assert_eq!(
-            outcome(channel.read_holding_registers(param(), range(0, 1), registers.registers())),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(registers.take(), []);
-        assert_eq!(
-            outcome(channel.read_input_registers(param(), range(0, 1), registers.registers())),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(registers.take(), []);
-
-        let coil = Completions::new();
-        assert_eq!(
-            outcome(channel.write_single_coil(param(), Indexed::new(0, true), coil.callback())),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(coil.take(), []);
-
-        let register = Completions::new();
-        assert_eq!(
-            outcome(channel.write_single_register(
-                param(),
-                Indexed::new(0, 7),
-                register.callback()
-            )),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(register.take(), []);
-
-        let multiple = Completions::new();
-        assert_eq!(
-            outcome(channel.write_multiple_coils(
-                param(),
-                WriteMultiple::try_new(0, vec![true]).unwrap(),
-                multiple.callback()
-            )),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(multiple.take(), []);
-        assert_eq!(
-            outcome(channel.write_multiple_registers(
-                param(),
-                WriteMultiple::try_new(0, vec![7]).unwrap(),
-                multiple.callback()
-            )),
-            Err(Rejected::ChannelFull)
-        );
-        assert_eq!(multiple.take(), []);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelFull);
 
         // the queued request is untouched and is the only thing queued
         assert_eq!(queued.take(), []);
@@ -390,31 +367,14 @@ mod tests {
         assert_eq!(queued, level);
     }
 
-    /// Check that a read and a write are rejected as closed and never call their callbacks
-    fn assert_closed(channel: &mut FfiChannel) {
-        let bits = Completions::new();
-        assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 1), bits.bits())),
-            Err(Rejected::ChannelClosed)
-        );
-        assert_eq!(bits.take(), []);
-
-        let coil = Completions::new();
-        assert_eq!(
-            outcome(channel.write_single_coil(param(), Indexed::new(0, true), coil.callback())),
-            Err(Rejected::ChannelClosed)
-        );
-        assert_eq!(coil.take(), []);
-    }
-
     // catches a refused request that calls its callback too, and an enable or a disable that fails
     // where they no longer can
     #[test]
-    fn requests_after_the_receiver_is_dropped_are_rejected_and_never_call_their_callbacks() {
+    fn requests_after_the_receiver_is_dropped_are_refused_and_never_call_their_callbacks() {
         let (mut channel, rx) = channel(1);
         drop(rx);
 
-        assert_closed(&mut channel);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
         assert_eq!(outcome(channel.enable()), Ok(()));
         assert_eq!(outcome(channel.disable()), Ok(()));
     }
@@ -425,7 +385,7 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         channel.clone().shutdown();
 
-        assert_closed(&mut channel);
+        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
@@ -438,9 +398,6 @@ mod tests {
         drop(rx);
         assert_eq!(queued.take(), [Err(Shutdown.into())]);
     }
-
-    /// A request made by a method of [`FfiChannel`]
-    type Call = fn(&mut FfiChannel) -> Result<(), FfiChannelError>;
 
     // MODBUS Application Protocol Specification V1.1b3 6.1-6.6, 6.11, 6.12: the request examples
     #[test]
@@ -522,28 +479,30 @@ mod tests {
         let (channel, mut rx) = channel(1);
 
         let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
-        let bits = Completions::new();
         assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 2001), bits.bits())),
+            outcome(channel.read_coils(param(), range(0, 2001), |_| refused_but_called())),
             Err(Rejected::BadRange(too_many_bits))
         );
         assert_eq!(
-            outcome(channel.read_discrete_inputs(param(), range(0, 2001), bits.bits())),
+            outcome(
+                channel.read_discrete_inputs(param(), range(0, 2001), |_| refused_but_called())
+            ),
             Err(Rejected::BadRange(too_many_bits))
         );
-        assert_eq!(bits.take(), []);
 
         let too_many_registers = InvalidRange::CountTooLargeForType(126, 125);
-        let registers = Completions::new();
         assert_eq!(
-            outcome(channel.read_holding_registers(param(), range(0, 126), registers.registers())),
+            outcome(channel.read_holding_registers(
+                param(),
+                range(0, 126),
+                |_| refused_but_called()
+            )),
             Err(Rejected::BadRange(too_many_registers))
         );
         assert_eq!(
-            outcome(channel.read_input_registers(param(), range(0, 126), registers.registers())),
+            outcome(channel.read_input_registers(param(), range(0, 126), |_| refused_but_called())),
             Err(Rejected::BadRange(too_many_registers))
         );
-        assert_eq!(registers.take(), []);
 
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
@@ -553,34 +512,32 @@ mod tests {
     fn writes_past_their_limit_are_rejected_before_queueing_without_a_callback() {
         let (channel, mut rx) = channel(2);
 
-        let coils = Completions::new();
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
                 WriteMultiple::try_new(0, vec![true; 1969]).unwrap(),
-                coils.callback()
+                |_| refused_but_called()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
                 1969, 1968
             )))
         );
-        assert_eq!(coils.take(), []);
 
-        let registers = Completions::new();
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
                 WriteMultiple::try_new(0, vec![0; 124]).unwrap(),
-                registers.callback()
+                |_| refused_but_called()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
                 124, 123
             )))
         );
-        assert_eq!(registers.take(), []);
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
 
         // the most each write carries is queued
+        let coils = Completions::new();
+        let registers = Completions::new();
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),

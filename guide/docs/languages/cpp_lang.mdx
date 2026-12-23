@@ -124,4 +124,6 @@ Asynchronous methods are mapped to callback interfaces with two methods:
 * `on_complete` is called when the operation succeeds
 * `on_failure` is called if an error occurs
 
+If the method itself throws, neither is called.
+
 If you already use an external futures library, it will be easy to use our callbacks to complete your futures.

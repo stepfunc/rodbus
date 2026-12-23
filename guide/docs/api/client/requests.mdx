@@ -22,6 +22,12 @@ reading, fails with an I/O error, and the library closes and reopens the connect
 
 A common pattern is to create a `RequestParam` for each device you communicate with and reuse it on every request.
 
+## Refused requests
+
+In the bindings, a request method returns an error, or throws an exception in C++, .NET and Java, if it refuses the request: a
+parameter is invalid, the queue is full or the channel was shut down. A refused request is never sent, and its `on_complete` and
+`on_failure` callbacks are never called, so always check for that error. An accepted request calls exactly one of them, once.
+
 ## Read requests
 
 The library supports four read requests:
