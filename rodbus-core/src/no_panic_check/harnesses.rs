@@ -146,14 +146,14 @@ fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
 
 /// a write response's echo as the client checks it, for what each kind of write sent, from the input
 #[no_panic::no_panic]
-fn write_response(start: u16, count: u16, pdu: &[u8]) -> bool {
+fn write_response(start: u16, count: u16, pdu: &[u8]) -> (bool, bool, bool) {
     let range = AddressRange::try_new(start, count)
         .is_ok_and(|range| check_echo(ReadCursor::new(pdu), &range).is_ok());
     let coil = Indexed::new(start, count != 0);
     let coil = check_echo(ReadCursor::new(pdu), &coil).is_ok();
     let register = Indexed::new(start, count);
     let register = check_echo(ReadCursor::new(pdu), &register).is_ok();
-    range || coil || register
+    (range, coil, register)
 }
 
 #[test]

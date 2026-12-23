@@ -22,7 +22,7 @@ use scursor::{ReadCursor, WriteCursor};
 const ECHO_LENGTH: usize = 4;
 
 /// What a write sends, part of which its response echoes
-pub(crate) trait Echoed: Serialize {
+pub(crate) trait Echoed {
     /// What the response echoes, which also completes the write
     type Echo: Parse + PartialEq + Display;
 
@@ -33,7 +33,7 @@ pub(crate) trait Echoed: Serialize {
 impl<T> Echoed for Indexed<T>
 where
     T: Copy,
-    Self: Serialize + Parse + PartialEq + Display,
+    Self: Parse + PartialEq + Display,
 {
     type Echo = Self;
 
@@ -43,10 +43,7 @@ where
 }
 
 /// The response to a write of multiple values echoes their range
-impl<T> Echoed for LimitedWrite<T>
-where
-    Self: Serialize,
-{
+impl<T> Echoed for LimitedWrite<T> {
     type Echo = AddressRange;
 
     fn echo(&self) -> AddressRange {
@@ -62,7 +59,7 @@ pub(crate) struct WriteRequest<W, P> {
 
 impl<W, P> WriteRequest<W, P>
 where
-    W: Echoed,
+    W: Echoed + Serialize,
     P: Complete<Result<W::Echo, RequestError>>,
 {
     pub(crate) fn new(request: W, sink: P) -> Self {
