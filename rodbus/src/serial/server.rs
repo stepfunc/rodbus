@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::common::phys::PhysLayer;
 use crate::server::control::pair;
@@ -135,7 +136,7 @@ where
         match crate::serial::open(&self.port, self.settings) {
             Ok(port) => self.run_port(PhysLayer::new_serial(port)).await,
             Err(err) => {
-                let delay = self.retry.after_failed_connect();
+                let delay = Duration::from(self.retry.after_failed_connect());
                 tracing::warn!(
                     "unable to open serial port, retrying in {:?} - error: {}",
                     delay,
@@ -157,7 +158,7 @@ where
         // closed before the wait, which would otherwise hold the port open for as long as it lasts
         drop(phys);
         // we wait here to prevent any kind of rapid retry scenario if the port opens and immediately fails
-        let delay = self.retry.after_disconnect();
+        let delay = Duration::from(self.retry.after_disconnect());
         tracing::warn!("waiting {:?} to reopen port", delay);
         self.session.control.sleep_for(delay).await
     }
@@ -165,8 +166,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -182,6 +181,7 @@ mod tests {
     use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
 
     use super::*;
+    use crate::Period;
 
     /// A server for a port that can't be opened, so every attempt fails and the task falls into
     /// its retry delay, and the calls the task makes on its retry strategy
@@ -408,13 +408,13 @@ mod tests {
     impl RetryStrategy for PeerWatcher {
         fn reset(&mut self) {}
 
-        fn after_failed_connect(&mut self) -> Duration {
-            DELAY
+        fn after_failed_connect(&mut self) -> Period {
+            Period::saturating(DELAY)
         }
 
-        fn after_disconnect(&mut self) -> Duration {
+        fn after_disconnect(&mut self) -> Period {
             self.seen.send(PeerView::of(&mut self.peer)).unwrap();
-            DELAY
+            Period::saturating(DELAY)
         }
     }
 

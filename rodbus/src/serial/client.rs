@@ -187,7 +187,7 @@ impl Connection for SerialChannelTask {
                 Ok(PhysLayer::new_serial(port))
             }
             Err(err) => {
-                let delay = self.retry.after_failed_connect();
+                let delay = Duration::from(self.retry.after_failed_connect());
                 self.listener.update(PortState::Wait(delay)).get().await;
                 tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
                 Err(OpenError::Retry(delay))
@@ -196,7 +196,7 @@ impl Connection for SerialChannelTask {
     }
 
     async fn failed(&mut self) -> Duration {
-        let delay = self.retry.after_disconnect();
+        let delay = Duration::from(self.retry.after_disconnect());
         self.listener.update(PortState::Wait(delay)).get().await;
         tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
         delay

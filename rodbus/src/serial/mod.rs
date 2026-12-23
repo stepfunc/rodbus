@@ -75,7 +75,7 @@ pub(crate) mod test_util {
 
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-    use crate::RetryStrategy;
+    use crate::{Period, RetryStrategy};
 
     use super::{DataBits, FlowControl, Parity, SerialSettings, StopBits};
 
@@ -159,14 +159,14 @@ pub(crate) mod test_util {
             self.record(RetryCall::Reset);
         }
 
-        fn after_failed_connect(&mut self) -> Duration {
+        fn after_failed_connect(&mut self) -> Period {
             self.record(RetryCall::AfterFailedConnect);
-            DELAY
+            Period::saturating(DELAY)
         }
 
-        fn after_disconnect(&mut self) -> Duration {
+        fn after_disconnect(&mut self) -> Period {
             self.record(RetryCall::AfterDisconnect);
-            DELAY
+            Period::saturating(DELAY)
         }
     }
 }
