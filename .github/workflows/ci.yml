@@ -593,9 +593,10 @@ jobs:
         run: rustup toolchain install
       - name: Build the server
         run: cargo build --release -p conformance-server
+      - name: Let tcpdump capture packets without root
+        run: sudo setcap cap_net_raw+ep "$(command -v tcpdump)"
       - name: Run the conformance checklist
-        # capturing packets and serving port 502 need root
-        run: sudo python3 conformance/run.py target/release/conformance-server conformance-results
+        run: python3 conformance/run.py target/release/conformance-server conformance-results
       - name: Upload the conformance results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

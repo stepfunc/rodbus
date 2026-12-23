@@ -7,9 +7,9 @@
 
 """Run the checklist of the Conformance Test Specification for Modbus TCP, version 3.0, on rodbus.
 
-usage: sudo conformance/run.py <conformance-server binary> <results directory>
+usage: conformance/run.py <conformance-server binary> <results directory>
 
-It needs root to capture packets and to serve port 502, where Wireshark decodes Modbus by itself.
+It needs a tcpdump that may capture packets: run it as root, or give tcpdump the capability cap_net_raw.
 The results directory, which must not exist, gets:
 
 - results.txt: each case, with the request sent, the response expected and the one received
@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 
-HOST, PORT = "127.0.0.1", 502
+HOST, PORT = "127.0.0.1", 1502
 # what conformance-server serves
 UNIT, POINTS = 255, 3000
 TIMEOUT = 5
@@ -66,7 +66,7 @@ FUNCTIONS = {
     43: "Encapsulated Interface Transport",
 }
 
-HEADER = """\
+HEADER = f"""\
 rodbus: Modbus TCP conformance checklist
 
 Step Function I/O ran these tests on its own library. They follow the checklist in the Conformance
@@ -86,6 +86,8 @@ The specification leaves some choices to the tester. These tests:
 - write 124 registers, one more than allowed, with the values of only 123. All 124 would make the
   request longer than the 253 bytes Modbus allows, and the server closes a connection that sends one;
 - check that each public function the library doesn't support is refused with exception 01.
+
+To read capture.pcap in Wireshark, choose Analyze > Decode As, and decode TCP port {PORT} as Modbus/TCP.
 """
 
 
