@@ -11,11 +11,6 @@
 //! ever links, the check has stopped detecting panics, and a clean link of the harnesses proves
 //! nothing.
 
-// a test crate gets every dev-dependency, and the canary needs none of them
-#![expect(
-    unused_crate_dependencies,
-    reason = "the canary uses no dependency but no-panic"
-)]
 #![cfg(rodbus_no_panic)]
 
 use std::hint::black_box;

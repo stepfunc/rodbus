@@ -16,11 +16,6 @@
 //! cargo run -p rodbus-core --example blocking_server
 //! ```
 
-#![expect(
-    unused_crate_dependencies,
-    reason = "an example gets every dependency of its package"
-)]
-
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::thread;

@@ -1,4 +1,5 @@
 ### 2.0.0 ###
+* :bell: The minimum supported Rust version is 1.100, up from 1.94. See [#474](https://github.com/stepfunc/rodbus/pull/474).
 * :bell: Remove `CallbackSession`, deprecated since 1.4.0. Use `Channel`. See [#437](https://github.com/stepfunc/rodbus/pull/437).
 * :bell: Remove the `serialization` feature, which added serde support to configuration types. To load a configuration with serde, define your own types and convert them. See [#400](https://github.com/stepfunc/rodbus/issues/400).
 * :bell: A client request's response timeout starts once the request was sent, so it no longer covers the time to send it. Writing it has its own limit of 30 seconds, after which the request fails with `RequestErrorKind::Io` and the connection or port is reopened. See [#440](https://github.com/stepfunc/rodbus/pull/440).
