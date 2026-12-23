@@ -657,6 +657,35 @@ mod tests {
         );
     }
 
+    // catches a `bind` that drops the server's options, which the tests that call
+    // `TcpOptions::build` don't: under the default maximum, the third client evicts no one
+    #[tokio::test]
+    async fn a_bound_server_serves_its_maximum_and_the_next_client_evicts_the_oldest() {
+        watchdog(async {
+            let (listener, addr) = localhost_listener().await;
+            let (_handle, task) = TcpServer::from_listener(listener)
+                .max_sessions(TWO)
+                .bind(handlers())
+                .await
+                .unwrap();
+            tokio::spawn(task.run());
+
+            let mut clients = Vec::new();
+            for _ in 0..3 {
+                let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                clients.push(client);
+            }
+
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut clients[0])).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+            for client in &mut clients[1..] {
+                assert_eq!(read_coils(client).await, ILLEGAL_FUNCTION);
+            }
+        })
+        .await;
+    }
+
     /// The size of the pipe under a session started by [`duplex_session`]
     const PIPE: usize = 4;
 
