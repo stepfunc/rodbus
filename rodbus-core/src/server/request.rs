@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::fmt::{from_fn, Display};
+
 use crate::app::bits::num_bytes_for_bits;
 use crate::app::error::{AduParseError, InvalidRange};
 use crate::app::exception::ExceptionCode;
@@ -296,23 +298,16 @@ impl core::fmt::Display for Rejection {
     }
 }
 
-pub(crate) struct RequestDisplay<'a, 'b> {
-    request: &'a Request<'b>,
+/// What a request logs at `level`
+pub(crate) fn display_request<'a>(
     level: AppDecodeLevel,
-}
+    request: &'a Request<'a>,
+) -> impl Display + 'a {
+    from_fn(move |f| {
+        write!(f, "{}", request.get_function())?;
 
-impl<'a, 'b> RequestDisplay<'a, 'b> {
-    pub(crate) fn new(level: AppDecodeLevel, request: &'a Request<'b>) -> Self {
-        Self { request, level }
-    }
-}
-
-impl core::fmt::Display for RequestDisplay<'_, '_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.request.get_function())?;
-
-        if self.level.data_headers() {
-            match self.request {
+        if level.data_headers() {
+            match request {
                 Request::ReadCoils(range) | Request::ReadDiscreteInputs(range) => {
                     write!(f, " {}", range.get())?;
                 }
@@ -326,22 +321,14 @@ impl core::fmt::Display for RequestDisplay<'_, '_> {
                     write!(f, " {request}")?;
                 }
                 Request::Write(WriteRequest::MultipleCoils(items)) => {
-                    write!(
-                        f,
-                        " {}",
-                        BitIteratorDisplay::new(self.level, items.iterator)
-                    )?;
+                    write!(f, " {}", items.iterator.display(level))?;
                 }
                 Request::Write(WriteRequest::MultipleRegisters(items)) => {
-                    write!(
-                        f,
-                        " {}",
-                        RegisterIteratorDisplay::new(self.level, items.iterator)
-                    )?;
+                    write!(f, " {}", items.iterator.display(level))?;
                 }
             }
         }
 
         Ok(())
-    }
+    })
 }

@@ -9,6 +9,7 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
+use std::assert_matches;
 
 use scursor::WriteCursor;
 
@@ -124,7 +125,7 @@ pub(super) fn read_chunks_with(
     let mut outcomes = Vec::new();
     for (chunk, bytes) in chunks.iter().enumerate() {
         for frame in frames_at(reader, decode_level, bytes, MonotonicTime::default()) {
-            assert!(matches!(frame.header, FrameHeader::Rtu(_)));
+            assert_matches!(frame.header, FrameHeader::Rtu(_));
             outcomes.push(Outcome {
                 chunk,
                 destination: frame.header.destination(),

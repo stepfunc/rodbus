@@ -16,7 +16,7 @@ use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
 use crate::frame::{ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader};
 use crate::server::action::{Action, Input, Step};
-use crate::server::request::{Request, RequestDisplay};
+use crate::server::request::{display_request, Request};
 use crate::server::units::{Unit, Units};
 use crate::server::Authorization;
 
@@ -300,10 +300,7 @@ fn parse<'a>(pdu: &'a mut ReadCursor, decode: DecodeLevel) -> Result<Request<'a>
     };
 
     if decode.application.enabled() {
-        info!(
-            "PDU RX - {}",
-            RequestDisplay::new(decode.application, &request)
-        );
+        info!("PDU RX - {}", display_request(decode.application, &request));
     }
 
     Ok(request)

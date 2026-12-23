@@ -8,9 +8,7 @@ use core::fmt::Display;
 
 use super::read::ReadKind;
 use crate::app::error::AduParseError;
-use crate::app::types::{
-    AddressRange, ReadRegistersRange, RegisterIterator, RegisterIteratorDisplay,
-};
+use crate::app::types::{AddressRange, ReadRegistersRange, RegisterIterator};
 use crate::decode::AppDecodeLevel;
 
 use scursor::ReadCursor;
@@ -34,6 +32,6 @@ impl ReadKind for Registers {
     }
 
     fn display(level: AppDecodeLevel, iter: Self::Iter<'_>) -> impl Display {
-        RegisterIteratorDisplay::new(level, iter)
+        iter.display(level)
     }
 }

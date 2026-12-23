@@ -20,10 +20,7 @@ use crate::client::queue::Sender;
 use crate::{DecodeLevel, Period};
 
 /// How many requests a client built without `max_queued_requests` queues
-pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: NonZeroUsize = match NonZeroUsize::new(16) {
-    Some(max) => max,
-    None => NonZeroUsize::MIN,
-};
+pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// Async channel used to make requests. The associated task is shutdown when every handle is
 /// dropped or [`Channel::shutdown`] is called.

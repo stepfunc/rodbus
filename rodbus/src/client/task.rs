@@ -176,7 +176,7 @@ impl ClientLoop {
         let mut client = self.framing.client(clock.now());
         // moved here, after the client, so it's dropped first even if this future is
         let mut io = io;
-        let end = self.run_client(&mut client, &mut io, clock).await;
+        let Err(end) = self.run_client(&mut client, &mut io, clock).await;
         drop(io);
         client.end(end.into());
         match end {
@@ -192,11 +192,9 @@ impl ClientLoop {
         client: &mut Client<Promises>,
         io: &mut PhysLayer,
         clock: TokioClock,
-    ) -> SessionEnd {
+    ) -> Result<!, SessionEnd> {
         loop {
-            if let Err(end) = self.step(client, io, clock).await {
-                return end;
-            }
+            self.step(client, io, clock).await?;
             // a step can complete without waiting on anything that spends the budget
             consume_budget().await;
         }
@@ -313,6 +311,7 @@ mod tests {
     #[cfg(feature = "serial")]
     mod rtu;
 
+    use std::assert_matches;
     use std::future::Future;
     use std::io::ErrorKind;
 
@@ -756,7 +755,7 @@ mod tests {
                     request.await.unwrap().map_err(|err| err.kind()),
                     Err(RequestErrorKind::BadFrame)
                 );
-                assert!(matches!(session.ended().await, SessionEnd::Fault(_)));
+                assert_matches!(session.ended().await, SessionEnd::Fault(_));
             }
         })
         .await;
@@ -801,7 +800,7 @@ mod tests {
             a_read_of_coils_times_out(&channel, &mut second, 4).await;
             // a session still running ends with a shutdown instead
             drop(channel);
-            assert!(matches!(second.ended().await, SessionEnd::Fault(_)));
+            assert_matches!(second.ended().await, SessionEnd::Fault(_));
         })
         .await;
     }

@@ -37,10 +37,9 @@ impl Connect for TcpConnector {
 
 impl TcpConnector {
     /// Look up the host and connect to it with `connect`
-    async fn connect_with<C, F, S>(&self, connect: C) -> std::io::Result<S>
+    async fn connect_with<C, S>(&self, connect: C) -> std::io::Result<S>
     where
-        C: Fn(SocketAddr) -> F,
-        F: Future<Output = std::io::Result<S>>,
+        C: AsyncFn(SocketAddr) -> std::io::Result<S>,
     {
         first_to_connect(self.host.resolve().await?, self.timeout, connect).await
     }
@@ -48,14 +47,13 @@ impl TcpConnector {
 
 /// Try `addrs` in order, each for up to `timeout`, until one connects. If none does, the error is
 /// that of the last.
-async fn first_to_connect<C, F, S>(
+async fn first_to_connect<C, S>(
     addrs: Vec<SocketAddr>,
     timeout: Option<Period>,
     connect: C,
 ) -> std::io::Result<S>
 where
-    C: Fn(SocketAddr) -> F,
-    F: Future<Output = std::io::Result<S>>,
+    C: AsyncFn(SocketAddr) -> std::io::Result<S>,
 {
     let mut last = None;
     for addr in addrs {
@@ -109,17 +107,15 @@ mod tests {
             .iter()
             .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
             .collect();
-        let connected = first_to_connect(addrs, timeout, |addr| async move {
-            match addr.port() {
-                1 => std::future::pending().await,
-                2 => {
-                    tokio::time::sleep(ANSWER).await;
-                    Err(ErrorKind::ConnectionRefused.into())
-                }
-                port => {
-                    tokio::time::sleep(ANSWER).await;
-                    Ok(port)
-                }
+        let connected = first_to_connect(addrs, timeout, async |addr| match addr.port() {
+            1 => std::future::pending().await,
+            2 => {
+                tokio::time::sleep(ANSWER).await;
+                Err(ErrorKind::ConnectionRefused.into())
+            }
+            port => {
+                tokio::time::sleep(ANSWER).await;
+                Ok(port)
             }
         })
         .await;

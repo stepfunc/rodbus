@@ -6,10 +6,7 @@
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Parse, Serialize};
-use crate::app::types::{
-    coil_to_u16, AddressRange, BitIterator, BitIteratorDisplay, Indexed, RegisterIterator,
-    RegisterIteratorDisplay,
-};
+use crate::app::types::{coil_to_u16, AddressRange, BitIterator, Indexed, RegisterIterator};
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::server::response::{BitWriter, RegisterWriter};
 
@@ -158,7 +155,7 @@ where
                 Err(_) => return Ok(()),
             };
 
-            write!(f, "{}", BitIteratorDisplay::new(level, iterator))?;
+            write!(f, "{}", iterator.display(level))?;
         }
 
         Ok(())
@@ -201,7 +198,7 @@ where
                 Err(_) => return Ok(()),
             };
 
-            write!(f, "{}", RegisterIteratorDisplay::new(level, iterator))?;
+            write!(f, "{}", iterator.display(level))?;
         }
 
         Ok(())

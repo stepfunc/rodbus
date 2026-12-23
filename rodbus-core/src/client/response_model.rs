@@ -7,6 +7,7 @@
 //! The responses the client accepts and refuses, and what each completes its request with
 
 use alloc::borrow::Cow;
+use std::assert_matches;
 
 use super::*;
 use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
@@ -943,8 +944,8 @@ mod properties {
             let outcome = respond(&answered.sent, &payload);
             match &accepted {
                 Some(delivered) => assert_eq!(&outcome, delivered),
-                None => assert!(
-                    matches!(outcome, Outcome::Rejected(_)),
+                None => assert_matches!(
+                    outcome, Outcome::Rejected(_),
                     "the model rejects what delivered {outcome:?}"
                 ),
             }

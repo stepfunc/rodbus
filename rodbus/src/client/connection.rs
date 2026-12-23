@@ -61,18 +61,17 @@ async fn run_until_shutdown<C: Connection>(connection: &mut C) {
             return;
         }
         tracing::info!("channel enabled");
-        if run_while_enabled(connection).await == StopReason::Shutdown {
+        let Err(reason) = run_while_enabled(connection).await;
+        if reason == StopReason::Shutdown {
             return;
         }
         tracing::info!("channel disabled");
     }
 }
 
-async fn run_while_enabled<C: Connection>(connection: &mut C) -> StopReason {
+async fn run_while_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason> {
     loop {
-        if let Err(reason) = open_and_run(connection).await {
-            return reason;
-        }
+        open_and_run(connection).await?;
     }
 }
 

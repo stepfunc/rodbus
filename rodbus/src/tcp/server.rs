@@ -59,10 +59,7 @@ impl TcpServerConnectionHandler {
 /// How many sessions a server built without [`TcpServer::max_sessions`] serves together
 ///
 /// [`TcpServer::max_sessions`]: crate::server::TcpServer::max_sessions
-const DEFAULT_MAX_SESSIONS: NonZeroUsize = match NonZeroUsize::new(16) {
-    Some(max) => max,
-    None => NonZeroUsize::MIN,
-};
+const DEFAULT_MAX_SESSIONS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// What a TCP or TLS server is built from, once it has its listener
 pub(crate) struct TcpOptions {

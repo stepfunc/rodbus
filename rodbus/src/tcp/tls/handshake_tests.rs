@@ -7,6 +7,7 @@
 //! Handshakes over an in-memory pipe that pin how the client and server configurations apply
 //! each certificate mode, the server's subject name and the minimum TLS version
 
+use std::assert_matches;
 use std::future::Future;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -412,7 +413,7 @@ async fn self_signed_server_rejects_a_client_that_sends_intermediates() {
 
         let (_, server) = handshake(|io| connect_peer(peer, io), |io| accept(&server, io)).await;
 
-        assert!(matches!(server_error(server), rustls::Error::General(_)));
+        assert_matches!(server_error(server), rustls::Error::General(_));
     })
     .await;
 }
@@ -528,7 +529,10 @@ async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
         )
         .await;
 
-        assert!(matches!(client, Err(err) if err.kind() == std::io::ErrorKind::InvalidData));
+        assert_eq!(
+            client.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::InvalidData)
+        );
     })
     .await;
 }

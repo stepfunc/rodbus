@@ -58,28 +58,6 @@ pub(crate) trait Loggable {
     ) -> core::fmt::Result;
 }
 
-pub(crate) struct LoggableDisplay<'a, 'b> {
-    loggable: &'a dyn Loggable,
-    bytes: &'b [u8],
-    level: AppDecodeLevel,
-}
-
-impl<'a, 'b> LoggableDisplay<'a, 'b> {
-    pub(crate) fn new(loggable: &'a dyn Loggable, bytes: &'b [u8], level: AppDecodeLevel) -> Self {
-        Self {
-            loggable,
-            bytes,
-            level,
-        }
-    }
-}
-
-impl core::fmt::Display for LoggableDisplay<'_, '_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        self.loggable.log(self.bytes, self.level, f)
-    }
-}
-
 pub(crate) trait Parse: Sized {
     fn parse(cursor: &mut ReadCursor) -> Result<Self, AduParseError>;
 }
