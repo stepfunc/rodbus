@@ -206,12 +206,12 @@ impl<S: Completions> Request<S> {
         Ok(())
     }
 
-    /// Fail the request, which no session took, for `reason`
+    /// Fail the request for `reason`, without logging it
     pub fn fail(self, reason: EndReason) {
         self.details.fail(RequestErrorDetail::from(reason).into());
     }
 
-    /// Fail the request, which a session took, with `error`
+    /// Fail the request, which a session took, with `error`, and log a warning
     pub(super) fn fail_in_session(self, error: RequestError) {
         warn!("request error: {error}");
         self.details.fail(error);

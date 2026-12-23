@@ -227,7 +227,11 @@ impl<S: Completions> Client<S> {
         let sent = self.sent.map(|sent| sent.request);
         let staged = self.staged.map(|staged| staged.request);
         for request in sent.into_iter().chain(staged) {
-            request.fail_in_session(error);
+            match reason {
+                // the application asked for it, so there is nothing to warn about
+                EndReason::Disabled | EndReason::Shutdown => request.fail(reason),
+                _ => request.fail_in_session(error),
+            }
         }
     }
 }
