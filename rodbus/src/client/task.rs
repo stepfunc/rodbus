@@ -170,12 +170,14 @@ impl ClientLoop {
     /// Run requests over `io`, which just opened, until the session ends, and close it. The core
     /// goes with it, so nothing read on `io` carries over to the next
     ///
-    /// `io` is closed before the request in progress fails, since its callback can be slow. That's
-    /// why [`Self::run_client`] owns it: it's then dropped before `client` even if this future is.
+    /// `io` is closed before the request in progress fails, since its callback can be slow
     pub(crate) async fn run(&mut self, io: PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
         let mut client = self.framing.client(clock.now());
-        let end = self.run_client(&mut client, io, clock).await;
+        // moved here, after the client, so it's dropped first even if this future is
+        let mut io = io;
+        let end = self.run_client(&mut client, &mut io, clock).await;
+        drop(io);
         client.end(end.into());
         match end {
             // the application asked for it
@@ -188,11 +190,11 @@ impl ClientLoop {
     async fn run_client(
         &mut self,
         client: &mut Client<Promises>,
-        mut io: PhysLayer,
+        io: &mut PhysLayer,
         clock: TokioClock,
     ) -> SessionEnd {
         loop {
-            if let Err(end) = self.step(client, &mut io, clock).await {
+            if let Err(end) = self.step(client, io, clock).await {
                 return end;
             }
             // a step can complete without waiting on anything that spends the budget

@@ -314,7 +314,8 @@ mod tests {
     use super::*;
     use crate::client::queue::Receiver;
     use crate::client::test_support::{self, pdu};
-    use crate::common::test_support::watchdog;
+    use crate::client::{HostAddr, TcpClient};
+    use crate::common::test_support::{assert_fits, watchdog};
 
     fn param() -> RequestParam {
         RequestParam::new(UnitId::new(1), Period::from_secs(1))
@@ -529,5 +530,13 @@ mod tests {
             assert_eq!(result, Ok(AddressRange::try_new(0, 123).unwrap()));
         })
         .await;
+    }
+
+    // catches a client whose future grows, as when an `async fn` takes the connection by value,
+    // which its future then holds twice. An RTU client's task is the same type
+    #[test]
+    fn the_future_of_a_client_fits_its_budget() {
+        let (_channel, task) = TcpClient::new(HostAddr::dns("localhost".to_owned(), 502)).task();
+        assert_fits(&task.run(), 2392);
     }
 }

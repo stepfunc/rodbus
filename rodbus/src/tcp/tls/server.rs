@@ -516,10 +516,11 @@ mod tests {
     use std::time::Duration;
 
     use tokio::io::DuplexStream;
+    use tokio::net::TcpStream;
     use tokio::time::Instant;
 
     use super::*;
-    use crate::common::test_support::watchdog;
+    use crate::common::test_support::{assert_fits, localhost_listener, watchdog};
     use crate::server::handler::test_util::Recorder;
     use crate::tcp::accept::test_util::PIPE;
     use crate::tcp::tls::test_util::{
@@ -832,6 +833,16 @@ mod tests {
             assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
         })
         .await;
+    }
+
+    // catches a handshake whose future grows. Every connection that is still in its handshake holds
+    // one
+    #[tokio::test]
+    async fn the_future_of_a_handshake_fits_its_budget() {
+        let (listener, addr) = localhost_listener().await;
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (socket, peer) = listener.accept().await.unwrap();
+        assert_fits(&pool(NonZeroUsize::MIN).handshake(socket, peer), 1944);
     }
 
     // catches a full pool that refuses a connection without first joining a handshake that has

@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -269,7 +270,7 @@ where
     ///
     /// The sessions whose end has been seen are forgotten before anyone is evicted, so they don't
     /// count.
-    fn start(&mut self, mut phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr)
+    fn start(&mut self, phys: PhysLayer, auth: AuthorizationType, addr: SocketAddr)
     where
         T: Send + 'static,
     {
@@ -293,16 +294,30 @@ where
         }
 
         let (stop, control) = self.control.session();
+        let session = self.session(id, phys, auth, control);
+        let span = tracing::info_span!("Session", "id" = ?id, "remote" = ?addr);
+        self.tasks.spawn(session.instrument(span));
+        self.admitted.insert(id, stop);
+    }
+
+    /// The session `id` over `phys`, as a future that owns what it needs, closes `phys` and returns
+    /// the id
+    fn session(
+        &self,
+        id: u128,
+        mut phys: PhysLayer,
+        auth: AuthorizationType,
+        control: ServerObserver,
+    ) -> impl Future<Output = u128> + Send + 'static
+    where
+        T: Send + 'static,
+    {
         let mut task = SessionTask::tcp(self.handlers.clone(), auth, control);
-        let session = async move {
+        async move {
             task.run(&mut phys).await;
             tracing::info!("session shutdown");
             id
-        };
-        let session =
-            session.instrument(tracing::info_span!("Session", "id" = ?id, "remote" = ?addr));
-        self.tasks.spawn(session);
-        self.admitted.insert(id, stop);
+        }
     }
 
     /// Forget every session whose task has ended
@@ -322,7 +337,8 @@ where
 mod tests {
     use super::*;
     use crate::common::test_support::{
-        decode_every_layer, handlers, localhost_listener, mbap, watchdog, DefaultHandler, Stop,
+        assert_fits, decode_every_layer, handlers, localhost_listener, mbap, watchdog,
+        DefaultHandler, Stop,
     };
     use crate::server::TcpServer;
     use crate::tcp::accept::test_util::{
@@ -684,6 +700,26 @@ mod tests {
             }
         })
         .await;
+    }
+
+    // catches a server or a session whose future grows, as when an `async fn` takes a connection
+    // by value, which its future then holds twice
+    #[tokio::test]
+    async fn the_futures_of_a_server_and_a_session_fit_their_budgets() {
+        let (listener, _addr) = localhost_listener().await;
+        let (_handle, server) = TcpServer::from_listener(listener)
+            .bind(handlers())
+            .await
+            .unwrap();
+        assert_fits(&server.run(), 2128);
+
+        let (_handle, sessions) = sessions(NonZeroUsize::MIN);
+        let (_stop, control) = sessions.control.session();
+        let phys = PhysLayer::new_duplex(tokio::io::duplex(PIPE).0);
+        assert_fits(
+            &sessions.session(0, phys, AuthorizationType::None, control),
+            2016,
+        );
     }
 
     /// The size of the pipe under a session started by [`duplex_session`]

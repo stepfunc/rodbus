@@ -207,3 +207,12 @@ pub(crate) async fn localhost_listener() -> (TcpListener, SocketAddr) {
     let addr = listener.local_addr().unwrap();
     (listener, addr)
 }
+
+/// Check that `future` takes at most `budget` bytes. A budget is the future's size on 64-bit
+/// Linux with every feature, so that any growth shows, and other targets aren't checked
+pub(crate) fn assert_fits<F: Future>(future: &F, budget: usize) {
+    if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+        let size = std::mem::size_of_val(future);
+        assert!(size <= budget, "{size} bytes, more than {budget}");
+    }
+}
