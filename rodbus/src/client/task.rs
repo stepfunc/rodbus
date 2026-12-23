@@ -935,7 +935,7 @@ mod tests {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().spawn();
 
-            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
             channel.set_decode_level(level).await.unwrap();
             channel.enable();
             a_read_of_coils_is_answered(&channel, &mut session, 0).await;
@@ -953,7 +953,7 @@ mod tests {
     async fn a_decode_level_taken_with_a_read_is_set() {
         watchdog(async {
             let (channel, client_loop) = Setup::tcp().build();
-            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
             channel.set_decode_level(level).await.unwrap();
 
             // the level is queued and the frame waits on the socket before the loop first runs
@@ -1179,7 +1179,7 @@ mod tests {
                 Err(RequestErrorKind::NoConnection)
             );
 
-            let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
             channel.set_decode_level(level).await.unwrap();
             // the loop takes the setting and still waits, so it fails the next request too
             assert_eq!(

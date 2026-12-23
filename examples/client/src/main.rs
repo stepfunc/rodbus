@@ -88,7 +88,7 @@ fn create_tcp_channel(endpoint: SocketAddr) -> Channel {
     let (channel, task) = TcpClient::new(endpoint.into())
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -105,7 +105,7 @@ fn create_rtu_channel(path: &str) -> Channel {
     let (channel, task) = RtuClient::new(path, SerialSettings::default())
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -123,7 +123,7 @@ fn create_tls_channel(endpoint: SocketAddr, tls_config: TlsClientConfig) -> Chan
         .tls(tls_config)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -197,7 +197,7 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
             cmd,
             channel
                 .set_decode_level(DecodeLevel::new(
-                    AppDecodeLevel::DataValues,
+                    AppDecodeLevel::Values,
                     FrameDecodeLevel::Header,
                     PhysDecodeLevel::Length,
                 ))

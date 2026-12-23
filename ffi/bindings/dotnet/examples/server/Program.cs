@@ -128,7 +128,7 @@ namespace example
                 AddressFilter.Any(),
                 MaxSessions,
                 map,
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
             );
             // ANCHOR_END: tcp_server_create
 
@@ -144,7 +144,7 @@ namespace example
                 new SerialPortSettings(), // 9600 baud, 8 data bits, no parity, 1 stop bit
                 new RetryStrategy(),
                 map,
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
             );
             // ANCHOR_END: rtu_server_create
 
@@ -165,7 +165,7 @@ namespace example
                 map,
                 tlsConfig,
                 new AuthorizationHandler(),
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
             );
             // ANCHOR_END: tls_server_create
 
@@ -221,7 +221,7 @@ namespace example
                 // the decode level commands only queue the change
                 if (cmd == "ed")
                 {
-                    server.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.DataValues, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
+                    server.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Values, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "dd")

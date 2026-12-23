@@ -13,11 +13,11 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHand
         .define_enum("app_decode_level")?
         .push(NOTHING, "Decode nothing")?
         .push(
-            "data_headers",
+            "header",
             "Decode a message to one line: its function, and the addresses it's for, the value of a single write or the exception code",
         )?
         .push(
-            "data_values",
+            "values",
             "Decode a message as the level above, and each value of a read or of a write of multiple values on a line of its own",
         )?
         .doc(

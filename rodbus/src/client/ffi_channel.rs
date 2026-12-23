@@ -359,7 +359,7 @@ mod tests {
 
         // once there is room, a decode level is queued
         let _request = next_request(&mut rx);
-        let level = DecodeLevel::default().application(AppDecodeLevel::DataValues);
+        let level = DecodeLevel::default().application(AppDecodeLevel::Values);
         assert_eq!(outcome(channel.set_decode_level(level)), Ok(()));
         let Ok(Command::DecodeLevel(queued)) = rx.queue.try_recv() else {
             panic!("expected a decode level");

@@ -319,7 +319,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
     let (listener, mut rx) = StateListener::create();
     let (channel, task) = TcpClient::new(host.into())
         .max_queued_requests(MAX_QUEUED_REQUESTS)
-        .decode_level(AppDecodeLevel::DataValues.into())
+        .decode_level(AppDecodeLevel::Values.into())
         .listener(Box::new(listener))
         .task();
     tokio::spawn(task.run());
@@ -344,7 +344,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
     let (channel, task) = RtuClient::new(path, settings)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel {
-            application: AppDecodeLevel::DataHeaders,
+            application: AppDecodeLevel::Header,
             frame: FrameDecodeLevel::Nothing,
             physical: PhysDecodeLevel::Nothing,
         })

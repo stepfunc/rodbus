@@ -144,7 +144,7 @@ rodbus_server_t *create_tcp_server(rodbus_runtime_t *runtime, const char *host, 
 
     // ANCHOR: tcp_server_create
     rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_address_filter_t *filter = rodbus_address_filter_any();
     rodbus_param_error_t err = rodbus_server_create_tcp(runtime, host, port, filter, MAX_SESSIONS, map, decode_level, &server);
     rodbus_address_filter_destroy(filter);
@@ -164,7 +164,7 @@ rodbus_server_t *create_rtu_server(rodbus_runtime_t *runtime, const char *path)
 
     // ANCHOR: rtu_server_create
     rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_param_error_t err = rodbus_server_create_rtu(runtime, path, rodbus_serial_port_settings_init(), rodbus_retry_strategy_init(), map, decode_level, &server);
     rodbus_device_map_destroy(map);
     if (err) {
@@ -182,7 +182,7 @@ rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, 
 
     // ANCHOR: tls_server_create
     rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_address_filter_t *filter = rodbus_address_filter_any();
     rodbus_param_error_t err = rodbus_server_create_tls_with_authz(runtime, host, port, filter, MAX_SESSIONS, map, tls_config, get_auth_handler(), decode_level, &server);
     rodbus_address_filter_destroy(filter);
@@ -263,7 +263,7 @@ void run_command(rodbus_server_t *server, const char *cmd)
 {
     // the decode level commands only queue the change
     if (strcmp(cmd, "ed") == 0) {
-        rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
+        rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
         print_requested(cmd, rodbus_server_set_decode_level(server, level));
     }
     else if (strcmp(cmd, "dd") == 0) {

@@ -122,7 +122,7 @@ public class ServerExample {
                 AddressFilter.any(),
                 ushort(MAX_SESSIONS),
                 map,
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
         );
         // ANCHOR_END: tcp_server_create
 
@@ -137,7 +137,7 @@ public class ServerExample {
                 new SerialPortSettings(),
                 new RetryStrategy(),
                 map,
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
         );
         // ANCHOR_END: rtu_server_create
 
@@ -155,7 +155,7 @@ public class ServerExample {
                 map,
                 tlsConfig,
                 new ExampleAuthorizationHandler(),
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
         );
         // ANCHOR_END: tls_server_create
 
@@ -204,7 +204,7 @@ public class ServerExample {
         try {
             // the decode level commands only queue the change
             if (cmd.equals("ed")) {
-                server.setDecodeLevel(new DecodeLevel(AppDecodeLevel.DATA_VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
+                server.setDecodeLevel(new DecodeLevel(AppDecodeLevel.VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("dd")) {
                 server.setDecodeLevel(DecodeLevel.nothing());

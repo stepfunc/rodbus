@@ -23,7 +23,7 @@ use crate::{Period, UnitId};
 /// of them on its way shows
 pub(crate) fn decode_every_layer() -> DecodeLevel {
     DecodeLevel::new(
-        AppDecodeLevel::DataValues,
+        AppDecodeLevel::Values,
         FrameDecodeLevel::Payload,
         PhysDecodeLevel::Data,
     )
