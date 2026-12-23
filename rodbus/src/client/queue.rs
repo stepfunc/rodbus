@@ -78,6 +78,10 @@ impl<T> Sender<T> {
     ///
     /// Refused with `Full` while the queue is full, and with `Closed` once shutdown was requested
     /// or the task ended.
+    ///
+    /// A value sent just as a Tokio runtime teardown drops the task can stay in the queue until
+    /// every handle to the channel is dropped (tokio-rs/tokio#7714), so a binding's callback in it
+    /// runs only then. [`Self::reply`] covers the callers that wait.
     #[cfg(feature = "ffi")]
     pub(crate) fn try_send_with<F: FnOnce() -> T>(
         &self,
