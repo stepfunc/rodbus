@@ -39,8 +39,10 @@ enum Error {
     Request(rodbus::RequestError),
     #[error("Channel was shutdown")]
     Shutdown,
-    #[error("Unable to connect: {0}")]
-    UnableToConnect(String),
+    #[error("Unable to connect")]
+    Connect,
+    #[error("Unable to open the serial port")]
+    OpenPort,
 }
 
 #[derive(Parser)]
@@ -335,7 +337,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
         match state {
             ClientState::Disabled | ClientState::Connecting => {}
             ClientState::Connected => break 'connect,
-            _ => return Err("the connection attempt failed".into()),
+            _ => return Err(Error::Connect),
         }
     }
     Ok(channel)
@@ -363,7 +365,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
         match state {
             PortState::Disabled => {}
             PortState::Open => break 'connect,
-            _ => return Err("the serial port did not open".into()),
+            _ => return Err(Error::OpenPort),
         }
     }
 
@@ -471,11 +473,5 @@ impl From<ParseBoolError> for Error {
 impl From<Shutdown> for Error {
     fn from(_: Shutdown) -> Self {
         Self::Shutdown
-    }
-}
-
-impl From<&str> for Error {
-    fn from(msg: &str) -> Self {
-        Self::UnableToConnect(msg.to_string())
     }
 }

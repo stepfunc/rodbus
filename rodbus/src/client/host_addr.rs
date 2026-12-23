@@ -25,7 +25,7 @@ impl std::fmt::Display for HostAddr {
         match &self.host {
             Host::Dns(name, port) => write!(f, "{name}:{port}"),
             // puts an IPv6 address in brackets
-            Host::Addr(x) => x.fmt(f),
+            Host::Addr(x) => write!(f, "{x}"),
         }
     }
 }
