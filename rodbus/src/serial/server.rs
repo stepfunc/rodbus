@@ -333,10 +333,7 @@ mod tests {
         fn new() -> Self {
             let (port, peer) = tokio::io::duplex(64);
             let (strategy, retry) = RecordingRetry::boxed();
-            let settings = SerialSettings {
-                baud_rate: BAUD_RATE,
-                ..SerialSettings::default()
-            };
+            let settings = SerialSettings::default().baud_rate(BAUD_RATE);
             let (handle, task) = RtuServer::new("unused", settings)
                 .retry(strategy)
                 .build(handlers());

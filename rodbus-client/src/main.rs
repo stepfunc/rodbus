@@ -109,13 +109,12 @@ struct ModeSerialSettings {
 
 impl From<ModeSerialSettings> for SerialSettings {
     fn from(settings: ModeSerialSettings) -> Self {
-        Self {
-            baud_rate: settings.baud_rate,
-            data_bits: settings.data_bits,
-            flow_control: settings.flow_control,
-            stop_bits: settings.stop_bits,
-            parity: settings.parity,
-        }
+        Self::default()
+            .baud_rate(settings.baud_rate)
+            .data_bits(settings.data_bits)
+            .flow_control(settings.flow_control)
+            .stop_bits(settings.stop_bits)
+            .parity(settings.parity)
     }
 }
 

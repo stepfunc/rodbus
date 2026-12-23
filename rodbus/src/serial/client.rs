@@ -471,10 +471,7 @@ mod tests {
         // t3.5 at that rate, in whole nanoseconds
         const T3_5: Duration = Duration::from_nanos(64_166_665);
         watchdog(async {
-            let settings = SerialSettings {
-                baud_rate: BAUD_RATE,
-                ..SerialSettings::default()
-            };
+            let settings = SerialSettings::default().baud_rate(BAUD_RATE);
             let (channel, mut task) = RtuClient::new("unused", settings).build();
             channel.enable();
             task.client_loop.wait_for_enabled().await.unwrap();
