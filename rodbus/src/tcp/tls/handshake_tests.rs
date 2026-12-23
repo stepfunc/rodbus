@@ -529,7 +529,10 @@ async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
         )
         .await;
 
-        assert_matches!(client, Err(err) if err.kind() == std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            client.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::InvalidData)
+        );
     })
     .await;
 }
