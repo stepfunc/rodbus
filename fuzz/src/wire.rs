@@ -157,8 +157,10 @@ impl Pipe {
 
     /// Let the time pass until `time`, unless it's past
     pub(crate) fn wait_until(&mut self, time: MonotonicTime) {
-        self.now = self.now.max(time);
-        self.polls = 0;
+        if time > self.now {
+            self.now = time;
+            self.polls = 0;
+        }
     }
 
     /// Read what is pending into the space `read` lends, unless this poll is to `skip`, and return
