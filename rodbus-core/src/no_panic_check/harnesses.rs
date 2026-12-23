@@ -122,7 +122,7 @@ fn rtu_response_parser(baud_rate: u32) -> FrameParser {
 /// a read response's byte count and values as the client parses them, for a range from the input
 #[no_panic::no_panic]
 fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
-    let Ok(range) = AddressRange::try_from(start, count) else {
+    let Ok(range) = AddressRange::try_new(start, count) else {
         return 0;
     };
     let mut values: usize = 0;
@@ -300,7 +300,7 @@ fn client_request(
     count: u16,
     values: &[u8],
 ) -> Option<client::Request<Recorded>> {
-    let range = AddressRange::try_from(start, count).ok();
+    let range = AddressRange::try_new(start, count).ok();
     let timeout = Period::from_secs(1);
     let request = match function {
         FunctionCode::ReadCoils => {
@@ -329,14 +329,14 @@ fn client_request(
         }
         FunctionCode::WriteMultipleCoils => {
             let coils = values.iter().map(|x| x & 1 == 1).collect();
-            let write = LimitedWrite::coils(WriteMultiple::from(start, coils).ok()?).ok()?;
+            let write = LimitedWrite::coils(WriteMultiple::try_new(start, coils).ok()?).ok()?;
             client::Request::write_multiple_coils(unit, timeout, write, Results::new())
         }
         FunctionCode::WriteMultipleRegisters => {
             let (pairs, _) = values.as_chunks::<2>();
             let registers = pairs.iter().map(|x| u16::from_be_bytes(*x)).collect();
             let write =
-                LimitedWrite::registers(WriteMultiple::from(start, registers).ok()?).ok()?;
+                LimitedWrite::registers(WriteMultiple::try_new(start, registers).ok()?).ok()?;
             client::Request::write_multiple_registers(unit, timeout, write, Results::new())
         }
     };
@@ -366,7 +366,7 @@ fn reply(
         value.ok_or(ExceptionCode::IllegalDataAddress)
     };
     let field = FunctionField::Valid(function);
-    let range = AddressRange::try_from(start, count);
+    let range = AddressRange::try_new(start, count);
     match function {
         FunctionCode::ReadCoils | FunctionCode::ReadDiscreteInputs => {
             if let Ok(range) = range.and_then(ReadBitsRange::new) {

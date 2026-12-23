@@ -76,10 +76,10 @@ fn main() -> io::Result<()> {
 fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRequest> {
     let unit = UnitId::new(1);
     let unknown_unit = UnitId::new(2);
-    let registers = LimitedWrite::registers(WriteMultiple::from(0, vec![10, 20, 30])?)?;
-    let first_registers = ReadRegistersRange::new(AddressRange::try_from(0, 4)?)?;
-    let unknown_register = ReadRegistersRange::new(AddressRange::try_from(100, 1)?)?;
-    let first_coils = ReadBitsRange::new(AddressRange::try_from(0, 4)?)?;
+    let registers = LimitedWrite::registers(WriteMultiple::try_new(0, vec![10, 20, 30])?)?;
+    let first_registers = ReadRegistersRange::new(AddressRange::try_new(0, 4)?)?;
+    let unknown_register = ReadRegistersRange::new(AddressRange::try_new(100, 1)?)?;
+    let first_coils = ReadBitsRange::new(AddressRange::try_new(0, 4)?)?;
 
     let requests = vec![
         Request::write_multiple_registers(

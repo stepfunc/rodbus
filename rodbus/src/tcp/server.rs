@@ -1255,9 +1255,7 @@ mod tests {
         fn register_check() -> Check {
             Check {
                 unit: UnitId::new(1),
-                request: RequestKind::ReadHoldingRegisters(
-                    AddressRange::try_from(0x10, 1).unwrap(),
-                ),
+                request: RequestKind::ReadHoldingRegisters(AddressRange::try_new(0x10, 1).unwrap()),
                 role: ROLE.to_string(),
             }
         }
@@ -1266,7 +1264,7 @@ mod tests {
         fn coils_check() -> Check {
             Check {
                 unit: UnitId::new(1),
-                request: RequestKind::ReadCoils(AddressRange::try_from(7, 2).unwrap()),
+                request: RequestKind::ReadCoils(AddressRange::try_new(7, 2).unwrap()),
                 role: ROLE.to_string(),
             }
         }

@@ -485,7 +485,7 @@ mod tests {
             channel
                 .read_holding_registers(
                     RequestParam::new(UnitId::new(unit), Period::saturating(timeout)),
-                    AddressRange::try_from(0x10, 1).unwrap(),
+                    AddressRange::try_new(0x10, 1).unwrap(),
                 )
                 .await
         })
@@ -523,7 +523,7 @@ mod tests {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().decode(decode_every_layer()).spawn();
             let to = |unit| RequestParam::new(UnitId::new(unit), Period::saturating(TIMEOUT));
-            let range = |start, count| AddressRange::try_from(start, count).unwrap();
+            let range = |start, count| AddressRange::try_new(start, count).unwrap();
 
             let result = session
                 .exchange(
@@ -582,7 +582,7 @@ mod tests {
                 .await;
             assert_eq!(result, Ok(register));
 
-            let coils = WriteMultiple::from(0x0707, vec![true, false, true]).unwrap();
+            let coils = WriteMultiple::try_new(0x0707, vec![true, false, true]).unwrap();
             let result = session
                 .exchange(
                     channel.write_multiple_coils(to(8), coils),
@@ -592,7 +592,7 @@ mod tests {
                 .await;
             assert_eq!(result, Ok(range(0x0707, 3)));
 
-            let registers = WriteMultiple::from(0x0807, vec![0x1234, 0x5678]).unwrap();
+            let registers = WriteMultiple::try_new(0x0807, vec![0x1234, 0x5678]).unwrap();
             let pdu = [0x10, 0x08, 0x07, 0x00, 0x02, 0x04, 0x12, 0x34, 0x56, 0x78];
             let result = session
                 .exchange(
@@ -627,7 +627,7 @@ mod tests {
             );
 
             // the echo of a write of no registers
-            let registers = WriteMultiple::from(0x10, vec![0x1234]).unwrap();
+            let registers = WriteMultiple::try_new(0x10, vec![0x1234]).unwrap();
             let param = RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT));
             let result = session
                 .exchange(

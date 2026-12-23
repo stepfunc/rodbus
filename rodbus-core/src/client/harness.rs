@@ -37,7 +37,7 @@ pub(super) fn holds(value: u16) -> Result<Vec<Indexed<u16>>, RequestError> {
 
 /// A read of the holding register at 0x10 from `unit` with `timeout`, whose result goes to `reads`
 pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Period) -> Request<Recorded> {
-    let range = AddressRange::try_from(0x10, 1).unwrap();
+    let range = AddressRange::try_new(0x10, 1).unwrap();
     Request::read_holding_registers(
         UnitId::new(unit),
         timeout,

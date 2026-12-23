@@ -519,7 +519,7 @@ fn the_values_are_checked_before_the_address_they_reach() {
         (
             FunctionCode::WriteMultipleCoils,
             write_coils(0, 1968),
-            Accepted(AddressRange::try_from(0, 1968).unwrap()),
+            Accepted(AddressRange::try_new(0, 1968).unwrap()),
         ),
         (
             FunctionCode::WriteMultipleCoils,
@@ -534,7 +534,7 @@ fn the_values_are_checked_before_the_address_they_reach() {
         (
             FunctionCode::WriteMultipleRegisters,
             write_registers(0, 123),
-            Accepted(AddressRange::try_from(0, 123).unwrap()),
+            Accepted(AddressRange::try_new(0, 123).unwrap()),
         ),
         (
             FunctionCode::WriteMultipleRegisters,

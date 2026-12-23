@@ -18,7 +18,7 @@ pub struct UnitId {
 
 /// Start and count tuple used when making various requests
 ///
-/// [`AddressRange::try_from`] refuses a count of zero and a range past address 0xFFFF. A range
+/// [`AddressRange::try_new`] refuses a count of zero and a range past address 0xFFFF. A range
 /// built from its fields is checked the same way when a request is made with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddressRange {
@@ -345,7 +345,7 @@ pub(crate) fn coil_to_u16(value: bool) -> u16 {
 impl AddressRange {
     /// Create a new address range
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
-    pub fn try_from(start: u16, count: u16) -> Result<Self, InvalidRange> {
+    pub fn try_new(start: u16, count: u16) -> Result<Self, InvalidRange> {
         // the last address of the range
         let Some(last) = count.checked_sub(1) else {
             return Err(InvalidRange::CountOfZero);
@@ -387,7 +387,7 @@ impl AddressRange {
     }
 
     /// The range of a function that carries at most `limit` values: the count against the
-    /// limit, then as [`AddressRange::try_from`] checks it, with the count of the bytes
+    /// limit, then as [`AddressRange::try_new`] checks it, with the count of the bytes
     /// `num_bytes` says its values take. Every limit keeps that within a byte, so a byte count
     /// that isn't is refused for the quantity, as one past the limit is
     fn limited(
@@ -398,9 +398,9 @@ impl AddressRange {
         if self.count > limit {
             return Err(InvalidRange::CountTooLargeForType(self.count, limit));
         }
-        // checked as if it had been made with `try_from`, since its fields are public: a count of
+        // checked as if it had been made with `try_new`, since its fields are public: a count of
         // zero, then a range past address 0xFFFF
-        let range = Self::try_from(self.start, self.count)?;
+        let range = Self::try_new(self.start, self.count)?;
         let byte_count = u8::try_from(num_bytes(range.count))
             .map_err(|_| InvalidRange::CountTooLargeForType(range.count, limit))?;
         Ok(LimitedRange { range, byte_count })
@@ -524,7 +524,7 @@ pub(crate) mod strategies {
             // the start of the range that ends at 0xFFFF, counted in u32
             let highest = 0x1_0000u32.checked_sub(u32::from(count)).unwrap();
             let start = u16::try_from(highest).unwrap().saturating_sub(gap);
-            AddressRange::try_from(start, count).unwrap()
+            AddressRange::try_new(start, count).unwrap()
         })
     }
 
@@ -664,7 +664,7 @@ mod tests {
         let mut iterator = AddressIterator::new(start, count);
         let addresses = iterator.by_ref().collect();
         Outcome {
-            checked: AddressRange::try_from(start, count),
+            checked: AddressRange::try_new(start, count),
             read_bits: ReadBitsRange::new(range).map(|read| (read.get(), read.byte_count())),
             read_registers: ReadRegistersRange::new(range)
                 .map(|read| (read.get(), read.byte_count())),
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn correctly_iterates_over_low_order_bits() {
         check_bits(
-            AddressRange::try_from(1, 3).unwrap(),
+            AddressRange::try_new(1, 3).unwrap(),
             &[0x03],
             &[
                 Indexed::new(1, true),
@@ -757,7 +757,7 @@ mod tests {
     #[test]
     fn correctly_iterates_over_registers() {
         check_registers(
-            AddressRange::try_from(1, 2).unwrap(),
+            AddressRange::try_new(1, 2).unwrap(),
             &[0xFF, 0xFF, 0x01, 0xCC],
             &[Indexed::new(1, 0xFFFF), Indexed::new(2, 0x01CC)],
         );
@@ -786,7 +786,7 @@ mod tests {
         .map(|(value, address)| Indexed::new(address, value))
         .collect();
         check_bits(
-            AddressRange::try_from(0xFFF0, 10).unwrap(),
+            AddressRange::try_new(0xFFF0, 10).unwrap(),
             &[0b1000_0001, 0b1111_1110],
             &expected,
         );

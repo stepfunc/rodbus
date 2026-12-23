@@ -170,7 +170,7 @@ pub(crate) unsafe fn client_channel_read_coils(
     callback: crate::ffi::BitReadCallback,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let range = AddressRange::try_from(range.start, range.count)?;
+    let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -185,7 +185,7 @@ pub(crate) unsafe fn client_channel_read_discrete_inputs(
     callback: crate::ffi::BitReadCallback,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let range = AddressRange::try_from(range.start, range.count)?;
+    let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -200,7 +200,7 @@ pub(crate) unsafe fn client_channel_read_holding_registers(
     callback: crate::ffi::RegisterReadCallback,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let range = AddressRange::try_from(range.start, range.count)?;
+    let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -215,7 +215,7 @@ pub(crate) unsafe fn client_channel_read_input_registers(
     callback: crate::ffi::RegisterReadCallback,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let range = AddressRange::try_from(range.start, range.count)?;
+    let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -260,7 +260,7 @@ pub(crate) unsafe fn client_channel_write_multiple_coils(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
     let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let args = WriteMultiple::from(start, items.inner.clone())?;
+    let args = WriteMultiple::try_new(start, items.inner.clone())?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -277,7 +277,7 @@ pub(crate) unsafe fn client_channel_write_multiple_registers(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
     let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let args = WriteMultiple::from(start, items.inner.clone())?;
+    let args = WriteMultiple::try_new(start, items.inner.clone())?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner

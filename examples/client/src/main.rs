@@ -207,26 +207,26 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
         "rc" => {
             // ANCHOR: read_coils
             let result = channel
-                .read_coils(params, AddressRange::try_from(0, 5).unwrap())
+                .read_coils(params, AddressRange::try_new(0, 5).unwrap())
                 .await;
             // ANCHOR_END: read_coils
             print_values(cmd, "coil", result);
         }
         "rdi" => {
             let result = channel
-                .read_discrete_inputs(params, AddressRange::try_from(0, 5).unwrap())
+                .read_discrete_inputs(params, AddressRange::try_new(0, 5).unwrap())
                 .await;
             print_values(cmd, "discrete input", result);
         }
         "rhr" => {
             let result = channel
-                .read_holding_registers(params, AddressRange::try_from(0, 5).unwrap())
+                .read_holding_registers(params, AddressRange::try_new(0, 5).unwrap())
                 .await;
             print_values(cmd, "holding register", result);
         }
         "rir" => {
             let result = channel
-                .read_input_registers(params, AddressRange::try_from(0, 5).unwrap())
+                .read_input_registers(params, AddressRange::try_new(0, 5).unwrap())
                 .await;
             print_values(cmd, "input register", result);
         }
@@ -246,14 +246,20 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
         }
         "wmc" => {
             let result = channel
-                .write_multiple_coils(params, WriteMultiple::from(0, vec![true, false]).unwrap())
+                .write_multiple_coils(
+                    params,
+                    WriteMultiple::try_new(0, vec![true, false]).unwrap(),
+                )
                 .await;
             print_result(cmd, result);
         }
         "wmr" => {
             // ANCHOR: write_multiple_registers
             let result = channel
-                .write_multiple_registers(params, WriteMultiple::from(0, vec![0xCA, 0xFE]).unwrap())
+                .write_multiple_registers(
+                    params,
+                    WriteMultiple::try_new(0, vec![0xCA, 0xFE]).unwrap(),
+                )
                 .await;
             // ANCHOR_END: write_multiple_registers
             print_result(cmd, result);

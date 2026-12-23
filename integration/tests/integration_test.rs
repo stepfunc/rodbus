@@ -160,7 +160,7 @@ async fn test_requests_and_responses() {
 
     assert_eq!(
         channel
-            .read_discrete_inputs(params, AddressRange::try_from(0, 2).unwrap())
+            .read_discrete_inputs(params, AddressRange::try_new(0, 2).unwrap())
             .await
             .unwrap(),
         vec![Indexed::new(0, true), Indexed::new(1, false)]
@@ -168,7 +168,7 @@ async fn test_requests_and_responses() {
 
     assert_eq!(
         channel
-            .read_input_registers(params, AddressRange::try_from(0, 2).unwrap())
+            .read_input_registers(params, AddressRange::try_new(0, 2).unwrap())
             .await
             .unwrap(),
         vec![Indexed::new(0, 0xCAFE), Indexed::new(1, 0x0000)]
@@ -184,7 +184,7 @@ async fn test_requests_and_responses() {
     );
     assert_eq!(
         channel
-            .read_coils(params, AddressRange::try_from(0, 2).unwrap())
+            .read_coils(params, AddressRange::try_new(0, 2).unwrap())
             .await
             .unwrap(),
         vec![Indexed::new(0, false), Indexed::new(1, true)]
@@ -201,7 +201,7 @@ async fn test_requests_and_responses() {
 
     assert_eq!(
         channel
-            .read_holding_registers(params, AddressRange::try_from(0, 2).unwrap())
+            .read_holding_registers(params, AddressRange::try_new(0, 2).unwrap())
             .await
             .unwrap(),
         vec![Indexed::new(0, 0x0000), Indexed::new(1, 0xABCD)]
@@ -212,15 +212,15 @@ async fn test_requests_and_responses() {
         channel
             .write_multiple_coils(
                 params,
-                WriteMultiple::from(0, vec![true, true, true]).unwrap()
+                WriteMultiple::try_new(0, vec![true, true, true]).unwrap()
             )
             .await
             .unwrap(),
-        AddressRange::try_from(0, 3).unwrap()
+        AddressRange::try_new(0, 3).unwrap()
     );
     assert_eq!(
         channel
-            .read_coils(params, AddressRange::try_from(0, 3).unwrap())
+            .read_coils(params, AddressRange::try_new(0, 3).unwrap())
             .await
             .unwrap(),
         vec![
@@ -235,15 +235,15 @@ async fn test_requests_and_responses() {
         channel
             .write_multiple_registers(
                 params,
-                WriteMultiple::from(0, vec![0x0102, 0x0304, 0x0506]).unwrap()
+                WriteMultiple::try_new(0, vec![0x0102, 0x0304, 0x0506]).unwrap()
             )
             .await
             .unwrap(),
-        AddressRange::try_from(0, 3).unwrap()
+        AddressRange::try_new(0, 3).unwrap()
     );
     assert_eq!(
         channel
-            .read_holding_registers(params, AddressRange::try_from(0, 3).unwrap())
+            .read_holding_registers(params, AddressRange::try_new(0, 3).unwrap())
             .await
             .unwrap(),
         vec![

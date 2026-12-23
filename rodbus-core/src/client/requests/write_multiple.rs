@@ -33,12 +33,12 @@ pub(crate) struct WriteMultipleIterator<'a, T> {
 
 impl<T> WriteMultiple<T> {
     /// Create new collection of values
-    pub fn from(start: u16, values: Vec<T>) -> Result<Self, InvalidRequest> {
+    pub fn try_new(start: u16, values: Vec<T>) -> Result<Self, InvalidRequest> {
         let count = match u16::try_from(values.len()) {
             Ok(x) => x,
             Err(_) => return Err(InvalidRequest::CountTooBigForU16(values.len())),
         };
-        let range = AddressRange::try_from(start, count)?;
+        let range = AddressRange::try_new(start, count)?;
         Ok(Self { range, values })
     }
 }
@@ -206,8 +206,8 @@ mod tests {
     /// The most values each write carries: 1968 coils in 246 bytes, and 123 registers in 246 bytes,
     /// both in a PDU of 252 bytes
     fn largest_writes() -> [RequestDetails<Recorded>; 2] {
-        let coils = WriteMultiple::from(0, vec![true; 1968]).unwrap();
-        let registers = WriteMultiple::from(0, vec![0u16; 123]).unwrap();
+        let coils = WriteMultiple::try_new(0, vec![true; 1968]).unwrap();
+        let registers = WriteMultiple::try_new(0, vec![0u16; 123]).unwrap();
         [
             RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(
                 LimitedWrite::coils(coils).unwrap(),
@@ -243,21 +243,21 @@ mod tests {
     #[test]
     fn more_than_65535_values_are_rejected_with_their_count() {
         assert_eq!(
-            WriteMultiple::from(0, vec![0u16; 65535]).map(|write| write.range),
+            WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range),
             Ok(AddressRange {
                 start: 0,
                 count: 65535
             })
         );
         assert_eq!(
-            WriteMultiple::from(0, vec![0u16; 65536]),
+            WriteMultiple::try_new(0, vec![0u16; 65536]),
             Err(InvalidRequest::CountTooBigForU16(65536))
         );
     }
 
     #[test]
     fn values_at_the_top_of_the_address_space() {
-        let request = WriteMultiple::from(0xFFFE, vec![0x1234u16, 0x5678]).unwrap();
+        let request = WriteMultiple::try_new(0xFFFE, vec![0x1234u16, 0x5678]).unwrap();
         let request = LimitedWrite::registers(request).unwrap();
         let mut values = request.iter();
         assert_eq!(values.size_hint(), (2, Some(2)));

@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true]).unwrap(),
+                WriteMultiple::try_new(0, vec![true]).unwrap(),
                 multiple.callback()
             )),
             Err(Rejected::ChannelFull)
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![7]).unwrap(),
+                WriteMultiple::try_new(0, vec![7]).unwrap(),
                 multiple.callback()
             )),
             Err(Rejected::ChannelFull)
@@ -475,7 +475,7 @@ mod tests {
                     ];
                     channel.write_multiple_coils(
                         param(),
-                        WriteMultiple::from(0x13, coils).unwrap(),
+                        WriteMultiple::try_new(0x13, coils).unwrap(),
                         |_| {},
                     )
                 },
@@ -485,7 +485,7 @@ mod tests {
                 |channel| {
                     channel.write_multiple_registers(
                         param(),
-                        WriteMultiple::from(0x01, vec![0x000A, 0x0102]).unwrap(),
+                        WriteMultiple::try_new(0x01, vec![0x000A, 0x0102]).unwrap(),
                         |_| {},
                     )
                 },
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true; 1969]).unwrap(),
+                WriteMultiple::try_new(0, vec![true; 1969]).unwrap(),
                 coils.callback()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![0; 124]).unwrap(),
+                WriteMultiple::try_new(0, vec![0; 124]).unwrap(),
                 registers.callback()
             )),
             Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_coils(
                 param(),
-                WriteMultiple::from(0, vec![true; 1968]).unwrap(),
+                WriteMultiple::try_new(0, vec![true; 1968]).unwrap(),
                 coils.callback()
             )),
             Ok(())
@@ -605,17 +605,17 @@ mod tests {
         assert_eq!(
             outcome(channel.write_multiple_registers(
                 param(),
-                WriteMultiple::from(0, vec![0; 123]).unwrap(),
+                WriteMultiple::try_new(0, vec![0; 123]).unwrap(),
                 registers.callback()
             )),
             Ok(())
         );
         test_support::answer(next_request(&mut rx), &[0x0F, 0x00, 0x00, 0x07, 0xB0]);
-        assert_eq!(coils.take(), [Ok(AddressRange::try_from(0, 1968).unwrap())]);
+        assert_eq!(coils.take(), [Ok(AddressRange::try_new(0, 1968).unwrap())]);
         test_support::answer(next_request(&mut rx), &[0x10, 0x00, 0x00, 0x00, 0x7B]);
         assert_eq!(
             registers.take(),
-            [Ok(AddressRange::try_from(0, 123).unwrap())]
+            [Ok(AddressRange::try_new(0, 123).unwrap())]
         );
     }
 }
