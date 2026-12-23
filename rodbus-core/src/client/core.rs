@@ -203,27 +203,42 @@ impl<S: Completions> Client<S> {
     }
 
     /// Give up the sent request if its deadline passed by `now`
+    ///
+    /// A timeout that reaches the limit leaves its request to [`Self::end`], like every request of
+    /// a session that is over, so the driver can close the connection before it fails.
     fn expire(&mut self, now: MonotonicTime) -> Result<(), Fault> {
         let due = self
             .sent
             .take_if(|sent| sent.deadline.is_some_and(|deadline| deadline <= now));
-        let Some(Sent { request, .. }) = due else {
+        let Some(sent) = due else {
             return Ok(());
         };
-        let broadcast = self.line.is_broadcast(request.id);
-        match request.expire(broadcast) {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                warn!("request error: {err}");
-                self.timeouts.increment()
+        let broadcast = self.line.is_broadcast(sent.request.id);
+        if !broadcast {
+            if let Err(fault) = self.timeouts.increment() {
+                self.sent = Some(sent);
+                return Err(fault);
             }
         }
+        if let Err(err) = sent.request.expire(broadcast) {
+            warn!("request error: {err}");
+        }
+        Ok(())
     }
 
     /// End the session for `reason`, which the request that has no answer yet, if there is one,
-    /// fails with
+    /// fails with. If the session reached its limit of response timeouts, that request is the last
+    /// that timed out, and fails with a response timeout.
+    ///
+    /// Close the connection or port first, since failing the request can run application code.
     pub fn end(self, reason: EndReason) {
-        let error = RequestErrorDetail::from(reason).into();
+        let error = match reason {
+            EndReason::Fault(fault) if fault.is_max_timeouts() => {
+                RequestErrorDetail::ResponseTimeout
+            }
+            _ => reason.into(),
+        }
+        .into();
         let sent = self.sent.map(|sent| sent.request);
         let staged = self.staged.map(|staged| staged.request);
         for request in sent.into_iter().chain(staged) {

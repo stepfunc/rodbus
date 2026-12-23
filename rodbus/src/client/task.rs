@@ -27,12 +27,11 @@ use crate::common::phys::PhysLayer;
 /// How a session ends: the channel stopped it, or it failed
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
-    /// The channel was disabled or shut down. The transport closes the port or connection without
-    /// a retry delay, then waits to be enabled or ends
+    /// The channel was disabled or shut down. The transport waits to be enabled, or ends
     Stopped(StopReason),
-    /// Reading or writing failed, or the stream ended. The transport closes the port or connection,
-    /// then waits the retry strategy's `after_disconnect` delay, failing requests meanwhile, before
-    /// opening it again
+    /// Reading or writing failed, or the stream ended. The transport waits the retry strategy's
+    /// `after_disconnect` delay, failing requests meanwhile, before opening the port or connection
+    /// again
     Io(ErrorKind),
     /// The core closed the session. The transport retries as after [`Self::Io`]
     Fault(Fault),
@@ -170,12 +169,13 @@ impl ClientLoop {
 
     /// Run requests over `io`, which just opened, until the session ends, and close it. The core
     /// goes with it, so nothing read on `io` carries over to the next
-    pub(crate) async fn run(&mut self, mut io: PhysLayer) -> SessionEnd {
+    ///
+    /// `io` is closed before the request in progress fails, since its callback can be slow. That's
+    /// why [`Self::run_client`] owns it: it's then dropped before `client` even if this future is.
+    pub(crate) async fn run(&mut self, io: PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
         let mut client = self.framing.client(clock.now());
-        let end = self.run_client(&mut client, &mut io, clock).await;
-        // closed before the request in progress fails, since its callback can be slow
-        drop(io);
+        let end = self.run_client(&mut client, io, clock).await;
         client.end(end.into());
         match end {
             // the application asked for it
@@ -188,11 +188,11 @@ impl ClientLoop {
     async fn run_client(
         &mut self,
         client: &mut Client<Promises>,
-        io: &mut PhysLayer,
+        mut io: PhysLayer,
         clock: TokioClock,
     ) -> SessionEnd {
         loop {
-            if let Err(end) = self.step(client, io, clock).await {
+            if let Err(end) = self.step(client, &mut io, clock).await {
                 return end;
             }
             // a step can complete without waiting on anything that spends the budget
@@ -314,7 +314,7 @@ mod tests {
     use std::future::Future;
     use std::io::ErrorKind;
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, WriteHalf};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
@@ -1042,46 +1042,73 @@ mod tests {
         .await;
     }
 
-    /// A session whose request in progress has a callback that tells whether the connection was
-    /// closed by then, with a channel to it and the end that the peer writes to
-    async fn request_in_progress() -> (Channel, WriteHalf<DuplexStream>, oneshot::Receiver<bool>) {
-        let (channel, session) = Setup::tcp().spawn();
-        let (mut reader, writer) = tokio::io::split(session.peer);
-        let (tx, closed) = oneshot::channel();
-        let callback = move |_: Result<Indexed<bool>, RequestError>| {
-            let mut sent = Vec::new();
-            let read = tokio_test::task::spawn(reader.read_to_end(&mut sent)).poll();
-            tx.send(read.is_ready()).ok();
+    /// What the callback of a request in progress saw
+    #[derive(Debug, PartialEq)]
+    struct Failed {
+        error: RequestErrorKind,
+        /// how many bytes the peer had received
+        received: usize,
+        closed: bool,
+    }
+
+    /// Run a session with a request in progress, then `end` it. Returns what the request's callback
+    /// saw.
+    async fn end_in_progress<F: FnOnce(&Channel, &JoinHandle<(SessionEnd, ClientLoop)>)>(
+        end: F,
+    ) -> Failed {
+        let (channel, session) = Setup::new(ClientFraming::Tcp {
+            max_timeouts: NonZeroUsize::new(1),
+        })
+        .spawn();
+        let mut peer = session.peer;
+        let (tx, failed) = oneshot::channel();
+        let callback = move |result: Result<Indexed<bool>, RequestError>| {
+            let mut received = Vec::new();
+            let read = tokio_test::task::spawn(peer.read_to_end(&mut received)).poll();
+            let closed = read.is_ready();
+            let failed = Failed {
+                error: result.unwrap_err().kind(),
+                received: received.len(),
+                closed,
+            };
+            tx.send(failed).unwrap();
         };
         let request = Request::write_single_coil(
             UnitId::new(1),
-            Period::from_secs(60),
+            Period::saturating(TIMEOUT),
             Indexed::new(0, true),
             Promise::new(callback),
         );
         channel.tx.send(Command::Request(request)).await.unwrap();
         // the request is written once nothing else can run
         tokio::time::sleep(Duration::from_millis(1)).await;
-        (channel, writer, closed)
+        end(&channel, &session.task);
+        failed.await.unwrap()
     }
 
     // catches a request failed before the connection is closed, which a slow callback then holds
-    // open, however the session ends
+    // open: by the session's end, by the poll that finds the timeout limit reached, or by dropping
+    // the task
     #[tokio::test(start_paused = true)]
     async fn the_connection_is_closed_before_the_request_in_progress_fails() {
         watchdog(async {
-            let (channel, _peer, closed) = request_in_progress().await;
-            channel.disable();
-            assert_eq!(closed.await, Ok(true));
-
-            let (channel, _peer, closed) = request_in_progress().await;
-            channel.shutdown();
-            assert_eq!(closed.await, Ok(true));
-
-            let (_channel, mut peer, closed) = request_in_progress().await;
-            // not a frame: protocol id 0xCAFE
-            peer.write_all(&[0, 0, 0xCA, 0xFE, 0, 1, 1]).await.unwrap();
-            assert_eq!(closed.await, Ok(true));
+            let failed = |error| Failed {
+                error,
+                received: 12,
+                closed: true,
+            };
+            assert_eq!(
+                end_in_progress(|channel, _| channel.disable()).await,
+                failed(RequestErrorKind::NoConnection)
+            );
+            assert_eq!(
+                end_in_progress(|_, _| ()).await,
+                failed(RequestErrorKind::ResponseTimeout)
+            );
+            assert_eq!(
+                end_in_progress(|_, task| task.abort()).await,
+                failed(RequestErrorKind::Shutdown)
+            );
         })
         .await;
     }

@@ -15,7 +15,7 @@ use crate::app::error::{RequestError, RequestErrorDetail};
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
 use crate::client::{Action, Client, Recorded, Request, Results};
-use crate::driver::{Fault, MonotonicTime, Wait};
+use crate::driver::{EndReason, Fault, MonotonicTime, Wait};
 use crate::test_support::{fill, Outcome, Pace};
 
 /// The response timeout of the requests, unless a test gives another
@@ -110,6 +110,11 @@ impl Harness {
     /// Why the core closed the session, if it did
     pub(crate) fn closed(&self) -> Option<Fault> {
         self.session.closed
+    }
+
+    /// End the session for `reason`, as a driver does once it closed the connection
+    pub(crate) fn end(self, reason: EndReason) {
+        self.session.client.end(reason);
     }
 }
 

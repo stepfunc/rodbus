@@ -25,7 +25,7 @@ use super::*;
 use crate::app::error::{AduParseError, FrameParseError, RequestError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
 use crate::app::types::Indexed;
-use crate::driver::Fault;
+use crate::driver::{EndReason, Fault};
 use crate::test_support::{
     at, frame, register_value, Link, CHAR_TIME_AT_9600, READ_REGISTER, T3_5_AT_9600,
 };
@@ -314,7 +314,9 @@ impl Run {
             self.quiet_for(self.sending.saturating_add(TIMEOUT));
             self.delay = Duration::ZERO;
         }
-        assert_eq!(self.reads.take(), Vec::from_iter(outcome));
+        // the request of a session that closes fails once it ended, see [`Self::end`]
+        let completed = outcome.filter(|_| closes.is_none());
+        assert_eq!(self.reads.take(), Vec::from_iter(completed));
         assert_eq!(self.harness.closed(), closes);
 
         let mut kind = step.kind();
@@ -332,6 +334,17 @@ impl Run {
         self.assert_quiet();
         (kind, closes)
     }
+
+    /// End the session, which closed for `fault`, and check what its last request fails with
+    fn end(self, fault: Fault) {
+        self.harness.end(EndReason::Fault(fault));
+        let error = if fault == Fault::from(UNKNOWN_PROTOCOL) {
+            RequestErrorDetail::BadFrame(UNKNOWN_PROTOCOL).into()
+        } else {
+            TIMED_OUT
+        };
+        assert_eq!(self.reads.take(), [Err(error)]);
+    }
 }
 
 /// Run a session of `steps`, checking each against the model, and return the kinds of those that
@@ -346,7 +359,8 @@ fn check(
     for step in steps {
         let (kind, closes) = run.step(*step);
         kinds.push(kind);
-        if closes.is_some() {
+        if let Some(fault) = closes {
+            run.end(fault);
             return (kinds, closes);
         }
     }
