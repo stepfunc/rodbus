@@ -24,7 +24,7 @@ disallowed-methods = [
     { path = "slice::copy_from_slice", reason = "panics if the lengths differ: zip the two slices, or copy between arrays of one length" },
     { path = "slice::clone_from_slice", reason = "panics if the lengths differ: zip the two slices" },
     { path = "slice::swap_with_slice", reason = "panics if the lengths differ: zip the two slices" },
-    { path = "slice::copy_within", reason = "panics on a range outside the slice: copy with checked ranges" },
+    { path = "slice::copy_within", reason = "panics on a range that is reversed or outside the slice: copy with checked ranges" },
     { path = "slice::split_at", reason = "panics if mid > len: use split_at_checked" },
     { path = "slice::split_at_mut", reason = "panics if mid > len: use split_at_mut_checked" },
     { path = "slice::swap", reason = "panics on an index out of bounds: use get_disjoint_mut" },
