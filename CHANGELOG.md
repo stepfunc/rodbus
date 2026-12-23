@@ -32,6 +32,7 @@
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
 * :bug: An RTU client drops what it already received of a late response when it writes the next request. It could complete that request with the late response's values. See [#440](https://github.com/stepfunc/rodbus/pull/440).
+* :bug: An RTU server on a line with other devices skips their answers. It read them as requests, so it could miss a request that followed one, or run a write whose bytes were part of one. Affects 1.6.0. See [#479](https://github.com/stepfunc/rodbus/pull/479).
 * :bug: `ServerTask::run` for a TCP or TLS server waits for its sessions to end. It could return while a handler was still running on another thread. See [#443](https://github.com/stepfunc/rodbus/pull/443).
 * :bug: A client request made just as the connection completes is sent. It could fail with `NoConnection`. See [#402](https://github.com/stepfunc/rodbus/issues/402).
 * :bug: A client request no longer hangs when the runtime of the client's task is shut down as it is made. It fails with `Shutdown`. See [#402](https://github.com/stepfunc/rodbus/issues/402).

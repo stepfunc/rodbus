@@ -553,6 +553,14 @@ impl FramedReader {
         self.parser.request_sent(&mut self.buffer);
     }
 
+    /// The request in `frame` was to `unit_id`, which isn't served here: on a serial line the device that
+    /// serves it may answer next, and an RTU reader skips its answer
+    pub(crate) fn expect_answer(&mut self, unit_id: UnitId, frame: &Frame) {
+        if let (FrameParser::Rtu(x), Some(function)) = (&mut self.parser, frame.payload().first()) {
+            x.expect_answer(unit_id, *function);
+        }
+    }
+
     /// When the line's silence will end the partial RTU frame read so far, if there is one
     pub(crate) fn silent_at(&self) -> Option<MonotonicTime> {
         self.parser.silent_at(&self.buffer)

@@ -23,6 +23,8 @@ mod request_model;
 #[cfg(test)]
 mod session_model;
 #[cfg(test)]
+mod shared_line;
+#[cfg(test)]
 mod tests;
 
 pub use self::core::*;

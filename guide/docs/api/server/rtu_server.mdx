@@ -81,6 +81,19 @@ values={[
 </TabItem>
 </Tabs>
 
+## Sharing the line
+
+A server on a shared line also receives the client's requests to other devices, and their answers, and skips both. It can only
+recognize them by their contents, so on a line with other devices:
+
+- Use only the [function codes](../../about/modbus.mdx) that the library supports, with every device. The server can't tell where the
+  answer to another function ends.
+- Expect the client to repeat requests. Line noise can lose a request, and the one after it.
+- Set up an RS-485 adapter not to echo what it sends, since the server would take its own replies for requests.
+
+If noise damages another device's request or answer, or that device uses another function, the server can also take part of the
+answer for a request and run it, if its data happens to contain a complete one.
+
 ## Broadcast
 
 The server applies a write request sent to the broadcast unit ID (`0x00`) to every unit in its map, and doesn't reply, so an

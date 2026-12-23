@@ -132,7 +132,13 @@ impl Server {
         let Phase::Held(frame) = &self.phase else {
             return Ok(());
         };
-        let reply = answer(frame, &mut self.writer, self.decode, units);
+        let reply = answer(
+            frame,
+            &mut self.reader,
+            &mut self.writer,
+            self.decode,
+            units,
+        );
         self.phase = match reply {
             Ok(Some(length)) => Phase::Staged(length),
             Ok(None) | Err(_) => Phase::Receiving,
@@ -186,9 +192,11 @@ pub struct ReplyError(FormatError);
 /// Answer the request in `frame` from `units`, formatting the reply into `writer`; returns its
 /// length, or `None` if nothing replies
 ///
-/// A request to a unit this session doesn't serve is ignored, whatever it holds.
+/// A request to a unit this session doesn't serve is ignored, whatever it holds, and `reader` is told
+/// that another device may answer it.
 fn answer<U: Units>(
     frame: &Frame,
+    reader: &mut FramedReader,
     writer: &mut FrameWriter,
     decode: DecodeLevel,
     units: &mut U,
@@ -206,6 +214,7 @@ fn answer<U: Units>(
                         warn!("received frame for unmapped unit id: {}", unit_id)
                     }
                 }
+                reader.expect_answer(unit_id, frame);
                 return Ok(None);
             };
             reply(unit, frame.header, &mut pdu, writer, decode)
