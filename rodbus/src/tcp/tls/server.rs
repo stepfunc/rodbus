@@ -71,7 +71,7 @@ impl TlsServerConfig {
                 local_cert_path,
                 private_key_path,
                 password,
-            )?,
+            ),
             CertificateMode::AuthorityBased => sfio_rustls_config::server::authority(
                 min_tls_version.into(),
                 ClientNameVerification::None,
@@ -79,8 +79,9 @@ impl TlsServerConfig {
                 local_cert_path,
                 private_key_path,
                 password,
-            )?,
-        };
+            ),
+        }
+        .map_err(TlsError::config)?;
 
         Ok(TlsServerConfig {
             inner: Arc::new(config),

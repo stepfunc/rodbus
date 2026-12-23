@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tokio_rustls::rustls;
-use tokio_rustls::rustls::pki_types::InvalidDnsNameError;
 
 use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
@@ -109,7 +108,8 @@ impl TlsClientConfig {
                 )),
             ),
             Some(x) => {
-                let server_name = rustls::pki_types::ServerName::try_from(x)?;
+                let server_name = rustls::pki_types::ServerName::try_from(x)
+                    .map_err(|_| TlsError::invalid_dns_name())?;
                 (ServerNameVerification::SanOrCommonName, server_name)
             }
         };
@@ -121,7 +121,8 @@ impl TlsClientConfig {
             local_cert_path,
             private_key_path,
             password,
-        )?;
+        )
+        .map_err(TlsError::config)?;
 
         Ok(Self {
             server_name,
@@ -150,7 +151,8 @@ impl TlsClientConfig {
             local_cert_path,
             private_key_path,
             password,
-        )?;
+        )
+        .map_err(TlsError::config)?;
 
         Ok(Self {
             //  it doesn't matter what we put here, it just needs to be an IP so that the client won't send an SNI extension
@@ -195,11 +197,5 @@ impl TlsClientConfig {
             connector.connect(self.server_name.clone(), socket)
         })
         .await
-    }
-}
-
-impl From<InvalidDnsNameError> for TlsError {
-    fn from(_: InvalidDnsNameError) -> Self {
-        TlsError::InvalidDnsName
     }
 }

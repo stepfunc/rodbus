@@ -122,12 +122,6 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "invalid_unit_id",
             "The specified unit id is not associated to this server",
         )?
-        .add_error("invalid_peer_certificate", "Invalid peer certificate file")?
-        .add_error(
-            "invalid_local_certificate",
-            "Invalid local certificate file",
-        )?
-        .add_error("invalid_private_key", "Invalid private key file")?
         .add_error("invalid_dns_name", "Invalid DNS name")?
         .add_error("bad_tls_config", "Bad TLS configuration")?
         .add_error("shutdown", "The task has been shutdown")?

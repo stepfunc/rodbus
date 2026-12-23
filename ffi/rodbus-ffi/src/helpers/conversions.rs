@@ -147,16 +147,10 @@ impl From<ffi::Authorization> for Authorization {
 #[cfg(feature = "enable-tls")]
 impl From<rodbus::client::TlsError> for ffi::ParamError {
     fn from(error: rodbus::client::TlsError) -> Self {
-        match error {
-            rodbus::client::TlsError::InvalidDnsName => ffi::ParamError::InvalidDnsName,
-            rodbus::client::TlsError::InvalidPeerCertificate(_) => {
-                ffi::ParamError::InvalidPeerCertificate
-            }
-            rodbus::client::TlsError::InvalidLocalCertificate(_) => {
-                ffi::ParamError::InvalidLocalCertificate
-            }
-            rodbus::client::TlsError::InvalidPrivateKey(_) => ffi::ParamError::InvalidPrivateKey,
-            rodbus::client::TlsError::BadConfig(_) => ffi::ParamError::BadTlsConfig,
+        if error.is_invalid_dns_name() {
+            Self::InvalidDnsName
+        } else {
+            Self::BadTlsConfig
         }
     }
 }

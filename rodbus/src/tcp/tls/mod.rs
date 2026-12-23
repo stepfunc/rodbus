@@ -10,11 +10,13 @@ use thiserror::Error;
 use tokio::time::Sleep;
 
 pub(crate) mod client;
+mod error;
 #[cfg(test)]
 mod handshake_tests;
 pub(crate) mod server;
 
 pub(crate) use client::*;
+pub use error::*;
 pub(crate) use server::*;
 
 /// Determines how the certificate(s) presented by the peer are validated
@@ -39,32 +41,6 @@ pub enum CertificateMode {
     /// The certificate is parsed only to ensure that the `NotBefore` and `NotAfter`
     /// are valid for the current system time.
     SelfSigned,
-}
-
-/// TLS-related errors
-#[derive(Debug, Error)]
-pub enum TlsError {
-    /// Invalid peer certificate
-    #[error("invalid peer certificate file: {0}")]
-    InvalidPeerCertificate(std::io::Error),
-    /// Invalid local certificate
-    #[error("invalid local certificate file: {0}")]
-    InvalidLocalCertificate(std::io::Error),
-    /// Invalid private key
-    #[error("invalid private key file: {0}")]
-    InvalidPrivateKey(std::io::Error),
-    /// DNS name is invalid
-    #[error("invalid DNS name")]
-    InvalidDnsName,
-    /// Error building TLS configuration
-    #[error("bad config: {0}")]
-    BadConfig(String),
-}
-
-impl From<sfio_rustls_config::Error> for TlsError {
-    fn from(err: sfio_rustls_config::Error) -> Self {
-        Self::BadConfig(err.to_string())
-    }
 }
 
 /// Minimum TLS version to allow
@@ -388,8 +364,9 @@ mod tests {
             for missing in 0..files.len() {
                 let mut files = files.clone();
                 files[missing] = cert("missing.pem");
+                let err = build(constructor, &files).unwrap_err();
                 assert!(
-                    matches!(build(constructor, &files), Err(TlsError::BadConfig(_))),
+                    !err.is_invalid_dns_name(),
                     "{constructor:?} without file {missing}"
                 );
             }
@@ -406,6 +383,6 @@ mod tests {
             None,
             MinTlsVersion::V1_2,
         );
-        assert!(matches!(result, Err(TlsError::InvalidDnsName)));
+        assert!(result.unwrap_err().is_invalid_dns_name());
     }
 }
