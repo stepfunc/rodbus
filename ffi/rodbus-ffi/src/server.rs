@@ -276,24 +276,23 @@ fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::Pa
     Ok(SocketAddr::new(ip, port))
 }
 
-/// The maximum number of sessions, where zero is treated as one
-fn max_sessions_from(max_sessions: u16) -> NonZeroUsize {
-    NonZeroUsize::new(max_sessions.into()).unwrap_or_else(|| {
-        tracing::warn!("Max sessions to 0, defaulting to 1");
-        NonZeroUsize::MIN
-    })
-}
-
-/// Bind `server` and spawn its task, which serves `endpoints`
+/// Bind `server` and spawn its task, which serves `endpoints` in up to `max_sessions` sessions,
+/// where zero is treated as one
 fn spawn_tcp_server(
     runtime: &crate::Runtime,
     server: TcpServer,
+    max_sessions: u16,
     endpoints: &mut crate::DeviceMap,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
+    let server =
+        server.max_sessions(NonZeroUsize::new(max_sessions.into()).unwrap_or(NonZeroUsize::MIN));
     let map = endpoints.drain_and_convert();
     let handlers = map.clone();
     let create_server = async move {
         let (handle, task) = server.bind(handlers).await?;
+        if max_sessions == 0 {
+            tracing::warn!("Max sessions to 0, defaulting to 1");
+        }
         tokio::spawn(task.run());
         Ok::<_, std::io::Error>(handle)
     };
@@ -321,10 +320,9 @@ pub(crate) unsafe fn server_create_tcp(
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
 
     let server = TcpServer::new(address)
-        .max_sessions(max_sessions_from(max_sessions))
         .filter(filter.into())
         .decode_level(decode_level.into());
-    spawn_tcp_server(runtime, server, endpoints)
+    spawn_tcp_server(runtime, server, max_sessions, endpoints)
 }
 
 #[cfg(not(feature = "serial"))]
@@ -476,7 +474,6 @@ pub(crate) unsafe fn server_create_tls_impl(
     })?;
 
     let server = TcpServer::new(address)
-        .max_sessions(max_sessions_from(max_sessions))
         .filter(filter.into())
         .decode_level(decode_level.into());
     let server = match auth_handler {
@@ -485,7 +482,7 @@ pub(crate) unsafe fn server_create_tls_impl(
         }
         None => server.tls(tls_config),
     };
-    spawn_tcp_server(runtime, server, endpoints)
+    spawn_tcp_server(runtime, server, max_sessions, endpoints)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {
