@@ -905,33 +905,46 @@ mod tests {
             a_read_of_coils_is_answered(&channel, &mut session, 0).await;
 
             channel.disable();
-            let (ended, _) = session.task.await.unwrap();
+            let (ended, client_loop) = session.task.await.unwrap();
             assert_matches!(ended, SessionEnd::Stopped(StopReason::Disable));
+            assert_eq!(client_loop.decode_level(), decode_every_layer());
         })
         .await;
     }
 
-    // catches a wait for a response that a new level doesn't end, so what arrives next is logged at
-    // the old one
+    /// Check that the step waits, and that setting `level` ends it
+    fn assert_a_level_ends_the_wait<F>(step: F, channel: &Channel, level: DecodeLevel)
+    where
+        F: Future<Output = Result<(), SessionEnd>>,
+    {
+        let mut step = tokio_test::task::spawn(step);
+        assert!(step.poll().is_pending());
+        channel.set_decode_level(level);
+        assert!(step.is_woken());
+        assert_matches!(step.poll(), Poll::Ready(Ok(())));
+    }
+
+    // catches a wait, for a request or for a response, that a new level doesn't end, so what arrives
+    // next is logged at the old one
     #[tokio::test(start_paused = true)]
-    async fn a_new_level_ends_a_wait_for_a_response() {
+    async fn a_new_level_ends_a_wait() {
         let (channel, mut client_loop) = Setup::tcp().build();
-        let _request = read_coils(&channel, TIMEOUT);
-        tokio::task::yield_now().await;
         let clock = TokioClock::new();
         let mut client = client_loop.framing.client(clock.now());
         let (local, _peer) = tokio::io::duplex(PIPE);
         let mut io = PhysLayer::new_duplex(local);
+
+        let idle = client_loop.step(&mut client, &mut io, clock);
+        assert_a_level_ends_the_wait(idle, &channel, decode_every_layer());
+
+        let _request = read_coils(&channel, TIMEOUT);
+        tokio::task::yield_now().await;
         // one step takes the request and the next writes it
         for _ in 0..2 {
             client_loop.step(&mut client, &mut io, clock).await.unwrap();
         }
-
-        let mut wait = tokio_test::task::spawn(client_loop.step(&mut client, &mut io, clock));
-        assert!(wait.poll().is_pending());
-        channel.set_decode_level(decode_every_layer());
-        assert!(wait.is_woken());
-        assert_matches!(wait.poll(), Poll::Ready(Ok(())));
+        let waiting = client_loop.step(&mut client, &mut io, clock);
+        assert_a_level_ends_the_wait(waiting, &channel, DecodeLevel::nothing());
     }
 
     // catches a wait that looks for a new level before it reads, so the next step finds the deadline
@@ -1152,13 +1165,16 @@ mod tests {
             let (channel, mut client_loop) = Setup::tcp().build();
             channel.disable();
             let task = tokio::spawn(async move { client_loop.wait_for_enabled().await });
-            assert_eq!(
-                read_register(&channel, 1)
-                    .await
-                    .unwrap()
-                    .map_err(|err| err.kind()),
-                Err(RequestErrorKind::NoConnection)
-            );
+            // it still waits after it failed one
+            for _ in 0..2 {
+                assert_eq!(
+                    read_register(&channel, 1)
+                        .await
+                        .unwrap()
+                        .map_err(|err| err.kind()),
+                    Err(RequestErrorKind::NoConnection)
+                );
+            }
 
             drop(channel);
             assert_eq!(task.await.unwrap(), Err(Shutdown));

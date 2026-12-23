@@ -333,10 +333,7 @@ mod tests {
 
     /// The next request in the queue
     async fn next_request(rx: &mut Receiver<Request>) -> Request {
-        let Some(request) = rx.queue.recv().await else {
-            panic!("expected a request");
-        };
-        request
+        rx.queue.recv().await.unwrap()
     }
 
     /// Answers the next request in the queue with `payload`

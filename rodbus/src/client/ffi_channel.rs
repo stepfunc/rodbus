@@ -270,10 +270,7 @@ mod tests {
     }
 
     fn next_request(rx: &mut Receiver<Request>) -> Request {
-        match rx.queue.try_recv() {
-            Ok(request) => request,
-            Err(err) => panic!("expected a request, got {err:?}"),
-        }
+        rx.queue.try_recv().unwrap()
     }
 
     fn fill(channel: &mut FfiChannel) -> Completions<Vec<Indexed<bool>>> {
