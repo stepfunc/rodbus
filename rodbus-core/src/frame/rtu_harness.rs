@@ -16,7 +16,7 @@ use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
-use crate::frame::rtu::{format_rtu_pdu, RtuParser};
+use crate::frame::rtu::format_rtu_pdu;
 use crate::frame::timing::MIN_RTU_SILENCE;
 use crate::frame::{
     Frame, FrameDestination, FrameHeader, FrameParser, FrameType, FramedReader, FunctionField,
@@ -60,16 +60,12 @@ pub(super) fn response_reader() -> FramedReader {
     FramedReader::rtu_response(BAUD_RATE)
 }
 
-fn rtu_parser(reader: &FramedReader) -> &RtuParser {
-    match reader.parser() {
-        FrameParser::Rtu(parser) => parser,
-        FrameParser::Tcp(_) => panic!("not an RTU reader"),
-    }
-}
-
 /// How many bytes `reader` dropped since its last frame
 pub(super) fn dropped(reader: &FramedReader) -> usize {
-    rtu_parser(reader).discarded()
+    match reader.parser() {
+        FrameParser::Rtu(parser) => parser.discarded(),
+        FrameParser::Tcp(_) => panic!("not an RTU reader"),
+    }
 }
 
 /// A frame completed by the chunk at this index

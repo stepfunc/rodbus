@@ -17,6 +17,7 @@ use crate::frame::{
     FramedReader, FunctionField, Pdu, PduLength,
 };
 
+use core::mem;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
@@ -112,8 +113,8 @@ pub(crate) struct RtuParser {
     direction: Direction,
     /// how long the line is silent before a partial frame is dropped
     silence: Duration,
-    /// how many bytes were dropped since the last frame, if any, saturating
-    discarded: Option<NonZeroUsize>,
+    /// how many bytes were dropped since the last frame, saturating
+    discarded: usize,
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
     last_read: MonotonicTime,
@@ -138,7 +139,7 @@ impl RtuParser {
         Self {
             direction,
             silence: crate::frame::timing::rtu_silence(baud_rate),
-            discarded: None,
+            discarded: 0,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
             asked: None,
@@ -373,18 +374,16 @@ impl RtuParser {
 
     /// Count dropped bytes, and log why the first since the last frame was dropped
     fn discard(&mut self, count: NonZeroUsize, reason: DiscardReason) {
-        self.discarded = Some(match self.discarded {
-            Some(total) => total.saturating_add(count.get()),
-            None => {
-                warn!("discarding bytes until a frame starts: {}", reason);
-                count
-            }
-        });
+        if self.discarded == 0 {
+            warn!("discarding bytes until a frame starts: {}", reason);
+        }
+        self.discarded = self.discarded.saturating_add(count.get());
     }
 
     /// Log how many bytes were dropped before a frame that was found, and its address if it's reserved
     fn found(&mut self, destination: FrameDestination) {
-        if let Some(count) = self.discarded.take() {
+        let count = mem::take(&mut self.discarded);
+        if count != 0 {
             warn!("discarded {} bytes before a frame", count);
         }
         // processed like any other (MODBUS over Serial Line V1.02 2.2 reserves 248-255 without
@@ -487,7 +486,7 @@ mod tests {
     impl RtuParser {
         /// How many bytes were dropped since the last frame
         pub(crate) fn discarded(&self) -> usize {
-            self.discarded.map_or(0, NonZeroUsize::get)
+            self.discarded
         }
     }
 
@@ -877,12 +876,7 @@ mod tests {
                 [frame_on(last_index(&stream), frame)]
             );
 
-            let mut reader = new_reader();
-            assert_eq!(
-                read_chunks_with(&mut reader, DecodeLevel::nothing(), &[&garbage]),
-                []
-            );
-            assert_eq!(dropped(&reader), 2);
+            assert_eq!(dropped_from(new_reader, &[&garbage]), 2);
         }
     }
 
@@ -925,8 +919,9 @@ mod tests {
     #[test]
     fn drops_a_byte_for_a_bad_crc_once_both_crc_bytes_arrive() {
         let mut frame = READ_COILS_REQUEST.to_vec();
-        frame[6..].fill(0xFF);
-        let crc = FrameParseError::CrcValidationFailure(0xFFFF, 0x197A);
+        // sent low byte first
+        frame[6..].copy_from_slice(&[0x34, 0x12]);
+        let crc = FrameParseError::CrcValidationFailure(0x1234, 0x197A);
         assert_eq!(refusal(Direction::Request, &frame), Some(crc));
         assert_eq!(dropped_from(request_reader, &bytes_of(&frame[..7])), 0);
         // then function code 0x00 is unknown, and `0x00, 0x10, ...` isn't complete yet
@@ -979,6 +974,7 @@ mod tests {
         let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
         let mut timed = Timed::stalled(response_reader());
         assert_eq!(timed.receive(start, SILENCE), Vec::<Vec<u8>>::new());
+        assert_eq!(timed.dropped(), STALLED.len());
         // just inside a silence counted from `start`, not from the stalled frame
         assert_eq!(
             timed.receive(rest, SILENCE * 2 - TICK),

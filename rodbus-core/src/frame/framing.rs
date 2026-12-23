@@ -188,7 +188,7 @@ impl FrameParser {
     /// - `Ok(None)` implies that more data is required to complete parsing
     /// - `Ok(Some(..))` will contain a fully parsed frame and will advance the cursor appropriately
     ///
-    /// Parsers don't log: the frame comes back with its type, which the reader logs
+    /// The frame comes back with its type, for the reader to log. An RTU parser logs what it drops itself
     pub(crate) fn parse(
         &mut self,
         cursor: &mut ReadBuffer,
