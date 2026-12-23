@@ -229,7 +229,7 @@ fn answer<U: Units>(
 /// Answer the request in `pdu`, framed by `header`, from `unit`
 ///
 /// The request is parsed and authorized before the unit's handler is locked, and the handler
-/// stays locked for the whole request, so a read of many values is one snapshot.
+/// stays locked for all the calls it gets, so a read of many values is one snapshot.
 fn reply<N: Unit>(
     unit: N,
     header: FrameHeader,
@@ -237,28 +237,26 @@ fn reply<N: Unit>(
     writer: &mut FrameWriter,
     decode: DecodeLevel,
 ) -> Result<Option<usize>, FormatError> {
-    let reply = match parse(pdu, decode) {
-        Ok(request) => match unit.authorize(request.kind()) {
-            Authorization::Allow => unit.with_handler(|handler| {
-                request
-                    .get_reply(header, handler, writer, decode)
-                    .map(<[u8]>::len)
-            }),
-            Authorization::Deny => writer
-                .format_ex(
-                    header,
-                    ExceptionFor::Function(request.get_function()),
-                    ExceptionCode::IllegalFunction,
-                    decode,
-                )
-                .map(<[u8]>::len),
-        },
+    let (function, ex) = match parse(pdu, decode) {
+        Ok(request) => {
+            let ex = match unit.authorize(request.kind()) {
+                Authorization::Allow => {
+                    match unit.with_handler(|handler| request.run(header, handler, writer, decode))
+                    {
+                        Err(FormatError::Exception(ex)) => ex,
+                        reply => return reply.map(Some),
+                    }
+                }
+                Authorization::Deny => ExceptionCode::IllegalFunction,
+            };
+            (ExceptionFor::Function(request.get_function()), ex)
+        }
         Err(Refusal::Empty) => return Ok(None),
-        Err(Refusal::Exception(function, ex)) => writer
-            .format_ex(header, function, ex, decode)
-            .map(<[u8]>::len),
+        Err(Refusal::Exception(function, ex)) => (function, ex),
     };
-    reply.map(Some)
+    writer
+        .format(header, function.into(), &ex, decode)
+        .map(Some)
 }
 
 /// Run the broadcast request in `pdu` on every unit: a write, which nothing answers, so a refused

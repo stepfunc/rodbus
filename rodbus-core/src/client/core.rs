@@ -14,7 +14,7 @@ use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transm
 use crate::fmt::Span;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::{Frame, FrameHeader, FrameWriter, FramedReader, TxId};
+use crate::frame::{Frame, FrameHeader, FrameWriter, FramedReader, FunctionField, TxId};
 
 /// One client session: a TCP connection, or a serial port from open to close
 ///
@@ -109,9 +109,8 @@ impl<S: Completions> Client<S> {
         };
         let formatted = span.in_scope(|| {
             let details = &request.details;
-            self.writer
-                .format_request(header, details.function(), details, self.decode)
-                .map(<[u8]>::len)
+            let function = FunctionField::Valid(details.function());
+            self.writer.format(header, function, details, self.decode)
         });
         match formatted {
             Ok(length) => {

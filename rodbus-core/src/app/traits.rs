@@ -18,7 +18,8 @@ pub(crate) trait Serialize {
 /// Why a frame couldn't be formatted
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Error)]
 pub(crate) enum FormatError {
-    /// A reply's handler answered with an exception part way through the body
+    /// A handler answered with an exception, which goes out instead of the reply, whatever was already
+    /// written of it
     #[error(transparent)]
     Exception(#[from] ExceptionCode),
     /// The frame didn't fit the writer, or the cursor was misused

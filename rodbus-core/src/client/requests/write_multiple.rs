@@ -196,16 +196,15 @@ mod tests {
     use crate::app::types::UnitId;
     use crate::client::{Recorded, RequestDetails, Results};
     use crate::decode::DecodeLevel;
-    use crate::frame::{FrameHeader, FrameWriter, TxId};
+    use crate::frame::{FrameHeader, FrameWriter, FunctionField, TxId};
 
     /// The length of the frame `request` is formatted into with `header`
     fn frame_length(
         header: FrameHeader,
         request: &RequestDetails<Recorded>,
     ) -> Result<usize, FormatError> {
-        FrameWriter::new()
-            .format_request(header, request.function(), request, DecodeLevel::nothing())
-            .map(<[u8]>::len)
+        let function = FunctionField::Valid(request.function());
+        FrameWriter::new().format(header, function, request, DecodeLevel::nothing())
     }
 
     /// The most values each write carries: 1968 coils in 246 bytes, and 123 registers in 246 bytes,

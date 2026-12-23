@@ -10,14 +10,15 @@ use crate::app::bits::num_bytes_for_bits;
 use crate::app::error::{AduParseError, InvalidRange};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
-use crate::app::traits::{FormatError, Loggable, Serialize};
+use crate::app::traits::FormatError;
 use crate::app::types::*;
-use crate::decode::AppDecodeLevel;
-use crate::frame::{ExceptionFor, FrameHeader, FrameWriter, TxLog};
+use crate::decode::{AppDecodeLevel, DecodeLevel};
+use crate::frame::{FrameHeader, FrameWriter, FunctionField};
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{RequestHandler, RequestKind, WriteCoils, WriteRegisters};
 
 use scursor::ReadCursor;
+use thiserror::Error;
 
 #[derive(Debug)]
 pub(crate) enum Request<'a> {
@@ -77,67 +78,42 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub(crate) fn get_reply<'b, H, L>(
+    /// Run the request on `handler` and format its reply, returning the frame's length, or the
+    /// exception the handler answered with
+    pub(crate) fn run<H: RequestHandler + ?Sized>(
         &self,
         header: FrameHeader,
         handler: &mut H,
-        writer: &'b mut FrameWriter,
-        log: L,
-    ) -> Result<&'b [u8], FormatError>
-    where
-        H: RequestHandler + ?Sized,
-        L: TxLog,
-    {
-        fn write_result<T, L>(
-            function: FunctionCode,
-            header: FrameHeader,
-            writer: &mut FrameWriter,
-            result: Result<T, ExceptionCode>,
-            log: L,
-        ) -> Result<&[u8], FormatError>
-        where
-            T: Serialize + Loggable,
-            L: TxLog,
-        {
-            match result {
-                Ok(response) => writer.format_reply(header, function, &response, log),
-                Err(ex) => writer.format_ex(header, ExceptionFor::Function(function), ex, log),
-            }
-        }
-
-        let function = self.get_function();
-
-        // make a first pass effort to serialize a response
+        writer: &mut FrameWriter,
+        level: DecodeLevel,
+    ) -> Result<usize, FormatError> {
+        let function = FunctionField::Valid(self.get_function());
         match self {
             Request::ReadCoils(range) => {
                 let bits = BitWriter::new(*range, |i| handler.read_coil(i));
-                writer.format_reply(header, function, &bits, log)
+                writer.format(header, function, &bits, level)
             }
             Request::ReadDiscreteInputs(range) => {
                 let bits = BitWriter::new(*range, |i| handler.read_discrete_input(i));
-                writer.format_reply(header, function, &bits, log)
+                writer.format(header, function, &bits, level)
             }
             Request::ReadHoldingRegisters(range) => {
                 let registers = RegisterWriter::new(*range, |i| handler.read_holding_register(i));
-                writer.format_reply(header, function, &registers, log)
+                writer.format(header, function, &registers, level)
             }
             Request::ReadInputRegisters(range) => {
                 let registers = RegisterWriter::new(*range, |i| handler.read_input_register(i));
-                writer.format_reply(header, function, &registers, log)
+                writer.format(header, function, &registers, level)
             }
             // a successful write is answered with what it wrote
             Request::Write(write) => {
-                let result = write.execute(handler);
+                write.execute(handler)?;
                 match write {
-                    WriteRequest::SingleCoil(x) => {
-                        write_result(function, header, writer, result.map(|_| *x), log)
-                    }
-                    WriteRequest::SingleRegister(x) => {
-                        write_result(function, header, writer, result.map(|_| *x), log)
-                    }
+                    WriteRequest::SingleCoil(x) => writer.format(header, function, x, level),
+                    WriteRequest::SingleRegister(x) => writer.format(header, function, x, level),
                     WriteRequest::MultipleCoils(WriteCoils { range, .. })
                     | WriteRequest::MultipleRegisters(WriteRegisters { range, .. }) => {
-                        write_result(function, header, writer, result.map(|_| *range), log)
+                        writer.format(header, function, range, level)
                     }
                 }
             }
@@ -149,8 +125,8 @@ impl<'a> Request<'a> {
     /// it carries (its length, byte count, quantity and coil value), then the address range they
     /// reach
     ///
-    /// A value check for a function goes before its range is validated, so that
-    /// [`Rejection::Address`] only ever means the values were valid.
+    /// A value check for a function goes before its range is validated, so that an address past the
+    /// end only ever means the values were valid.
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(
         function: FunctionCode,
@@ -228,22 +204,14 @@ fn read_registers(cursor: &mut ReadCursor) -> Result<ReadRegistersRange, Rejecti
 }
 
 /// Why [`Request::parse`] refused a request, which decides the exception it's answered with
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Error)]
 pub(crate) enum Rejection {
-    /// A value the request carries isn't valid for its function, or its length doesn't match
-    /// its function
-    Value(BadValue),
-    /// The values are valid, but the range they address runs past address 0xFFFF
-    Address { start: u16, count: u16 },
-}
-
-/// What a refused request's values or length got wrong, which [`Rejection::Value`] reports
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum BadValue {
-    /// Its quantity is zero or more than the function allows
-    Range(InvalidRange),
+    /// Its quantity isn't valid for its function, or the range it addresses runs past 0xFFFF
+    #[error(transparent)]
+    Range(#[from] InvalidRange),
     /// Its length, byte count or coil value doesn't fit its function
-    Format(AduParseError),
+    #[error(transparent)]
+    Format(#[from] AduParseError),
 }
 
 impl Rejection {
@@ -251,26 +219,14 @@ impl Rejection {
     /// Specification V1.1b3 7)
     pub(crate) fn exception(self) -> ExceptionCode {
         match self {
-            Rejection::Value(_) => ExceptionCode::IllegalDataValue,
-            Rejection::Address { .. } => ExceptionCode::IllegalDataAddress,
-        }
-    }
-}
-
-impl From<InvalidRange> for Rejection {
-    fn from(err: InvalidRange) -> Self {
-        match err {
-            InvalidRange::AddressOverflow(start, count) => Rejection::Address { start, count },
-            InvalidRange::CountOfZero | InvalidRange::CountTooLargeForType(..) => {
-                Rejection::Value(BadValue::Range(err))
+            Rejection::Range(InvalidRange::AddressOverflow(..)) => {
+                ExceptionCode::IllegalDataAddress
             }
+            Rejection::Range(
+                InvalidRange::CountOfZero | InvalidRange::CountTooLargeForType(..),
+            )
+            | Rejection::Format(_) => ExceptionCode::IllegalDataValue,
         }
-    }
-}
-
-impl From<AduParseError> for Rejection {
-    fn from(err: AduParseError) -> Self {
-        Rejection::Value(BadValue::Format(err))
     }
 }
 
@@ -283,18 +239,6 @@ impl From<scursor::ReadError> for Rejection {
 impl From<scursor::TrailingBytes> for Rejection {
     fn from(err: scursor::TrailingBytes) -> Self {
         AduParseError::from(err).into()
-    }
-}
-
-impl core::fmt::Display for Rejection {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Rejection::Value(BadValue::Range(err)) => write!(f, "{err}"),
-            Rejection::Value(BadValue::Format(err)) => write!(f, "{err}"),
-            Rejection::Address { start, count } => {
-                write!(f, "{}", InvalidRange::AddressOverflow(*start, *count))
-            }
-        }
     }
 }
 

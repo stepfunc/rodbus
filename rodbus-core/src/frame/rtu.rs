@@ -542,7 +542,7 @@ mod tests {
     use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
     use crate::frame::rtu_harness::*;
     use crate::frame::FramedReader;
-    use crate::test_support::with_crc;
+    use crate::test_support::{with_crc, FailingMessage};
 
     use super::*;
 
@@ -1202,15 +1202,6 @@ mod tests {
                 read_chunks_with(&mut response_reader(), decode_level, &[&frame]),
                 [frame_on(0, &frame)]
             );
-        }
-    }
-
-    struct FailingMessage;
-
-    impl Serialize for FailingMessage {
-        fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-            cursor.write_u8(0xAA)?;
-            Err(FormatError::Internal(InternalError::BadSeekOperation))
         }
     }
 
