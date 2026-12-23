@@ -108,7 +108,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
     })))
 }
 
-#[cfg(not(feature = "enable-tls"))]
+#[cfg(not(feature = "tls"))]
 pub(crate) unsafe fn client_channel_create_tls(
     _runtime: *mut crate::Runtime,
     _host: &std::ffi::CStr,
@@ -122,7 +122,7 @@ pub(crate) unsafe fn client_channel_create_tls(
     Err(ffi::ParamError::NoSupport)
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub(crate) unsafe fn client_channel_create_tls(
     runtime: *mut crate::Runtime,
     host: &std::ffi::CStr,
@@ -372,7 +372,7 @@ impl From<ffi::PortStateListener> for Box<dyn Listener<rodbus::client::PortState
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl TryFrom<ffi::TlsClientConfig> for rodbus::client::TlsClientConfig {
     type Error = ffi::ParamError;
 

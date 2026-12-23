@@ -24,7 +24,7 @@ pub use rodbus_core::server::{Authorization, RequestHandler, WriteCoils, WriteRe
 pub use crate::serial::server::RtuServer;
 
 // re-export to the public API
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub use crate::tcp::tls::server::TlsServerConfig;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub use crate::tcp::tls::*;

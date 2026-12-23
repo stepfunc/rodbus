@@ -9,5 +9,5 @@ pub(crate) mod client;
 pub(crate) mod connector;
 pub(crate) mod server;
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub(crate) mod tls;

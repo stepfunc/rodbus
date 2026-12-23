@@ -25,7 +25,7 @@ use crate::tcp::accept::{Acceptor, Listen};
 /// How a server's connections become sessions: plain TCP, or TLS with or without authorization
 pub(crate) enum TcpServerConnectionHandler {
     Tcp,
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(
         crate::tcp::tls::TlsServerConfig,
         Option<std::sync::Arc<dyn crate::server::AuthorizationHandler>>,
@@ -38,7 +38,7 @@ impl TcpServerConnectionHandler {
         let listen = listen.map(tracing::field::debug);
         match self {
             Self::Tcp => tracing::info_span!("Modbus-Server-TCP", listen),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(..) => tracing::info_span!("Modbus-Server-TLS", listen),
         }
     }
@@ -47,9 +47,9 @@ impl TcpServerConnectionHandler {
     pub(crate) fn mode(&self) -> &'static str {
         match self {
             Self::Tcp => "plain",
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(_, None) => "TLS",
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(_, Some(_)) => "TLS with authorization",
         }
     }
@@ -70,7 +70,7 @@ pub(crate) struct TcpOptions {
     pub(crate) decode: DecodeLevel,
     pub(crate) connection: TcpServerConnectionHandler,
     /// how many handshakes a TLS server runs at once, which a plain one doesn't use
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     pub(crate) max_handshakes: NonZeroUsize,
 }
 
@@ -82,7 +82,7 @@ impl TcpOptions {
             filter: AddressFilter::Any,
             decode: DecodeLevel::default(),
             connection: TcpServerConnectionHandler::Tcp,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             max_handshakes: crate::tcp::tls::DEFAULT_MAX_HANDSHAKES,
         }
     }
@@ -96,7 +96,7 @@ impl TcpOptions {
         let (handle, control) = pair(self.decode);
         let connections = match self.connection {
             TcpServerConnectionHandler::Tcp => Connections::Plain,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             TcpServerConnectionHandler::Tls(config, authorizer) => Connections::Tls(
                 crate::tcp::tls::Handshakes::new(config, authorizer, self.max_handshakes),
             ),
@@ -120,7 +120,7 @@ enum Connections {
     /// at once
     Plain,
     /// once their TLS handshakes, which run in a pool, complete
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(crate::tcp::tls::Handshakes),
 }
 
@@ -130,7 +130,7 @@ impl Connections {
     async fn completed(&mut self) -> Option<Admission> {
         match self {
             Self::Plain => std::future::pending().await,
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(handshakes) => handshakes.completed().await,
         }
     }
@@ -139,7 +139,7 @@ impl Connections {
     async fn end(self) {
         match self {
             Self::Plain => {}
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(handshakes) => handshakes.end().await,
         }
     }
@@ -149,7 +149,7 @@ impl Connections {
     fn accept<S: Socket>(&mut self, socket: S, addr: SocketAddr) -> Option<Admission> {
         match self {
             Self::Plain => Some((socket.into_phys(), AuthorizationType::None, addr)),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(handshakes) => handshakes.accept(socket, addr),
         }
     }
@@ -1062,7 +1062,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     mod tls {
         use rodbus_core::server::RequestKind;
 

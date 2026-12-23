@@ -276,7 +276,7 @@ impl AuthorizationHandler for ReadOnlyAuthorizationHandler {
 
 /// An authorization handler that records the server's checks
 #[cfg(test)]
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub(crate) mod test_util {
     use std::sync::{Arc, Mutex};
 

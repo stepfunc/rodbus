@@ -19,15 +19,15 @@ use crate::common::clock::TokioClock;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
 use crate::server::control::{pair, ServerObserver};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::server::task::AuthorizationType;
 use crate::server::task::{SessionEnd, SessionTask};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 use crate::server::{RequestHandler, ServerHandlerMap};
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::tcp::tls::server::RoleAuthorizer;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 use crate::AddressRange;
 use crate::UnitId;
 
@@ -250,10 +250,10 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
 }
 
 /// Allows a read of holding registers only from unit 2, and only while its handler isn't locked
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 struct AllowsWhileUnlocked(ServerHandlerType<Values>);
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl AuthorizationHandler for AllowsWhileUnlocked {
     fn read_holding_registers(
         &self,
@@ -270,7 +270,7 @@ impl AuthorizationHandler for AllowsWhileUnlocked {
 
 /// An authorization handler that reaches the same handler, as an FFI callback updating the
 /// unit's values does, would deadlock if it were asked while the session holds the lock
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 #[tokio::test]
 async fn a_request_is_authorized_before_its_handler_is_locked() {
     watchdog(async {

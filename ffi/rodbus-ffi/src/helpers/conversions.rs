@@ -144,7 +144,7 @@ impl From<ffi::Authorization> for Authorization {
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl From<rodbus::client::TlsError> for ffi::ParamError {
     fn from(error: rodbus::client::TlsError) -> Self {
         if error.is_invalid_dns_name() {
@@ -155,7 +155,7 @@ impl From<rodbus::client::TlsError> for ffi::ParamError {
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl From<ffi::MinTlsVersion> for rodbus::client::MinTlsVersion {
     fn from(from: ffi::MinTlsVersion) -> Self {
         match from {
@@ -165,7 +165,7 @@ impl From<ffi::MinTlsVersion> for rodbus::client::MinTlsVersion {
     }
 }
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 impl From<ffi::CertificateMode> for rodbus::client::CertificateMode {
     fn from(from: ffi::CertificateMode) -> Self {
         match from {

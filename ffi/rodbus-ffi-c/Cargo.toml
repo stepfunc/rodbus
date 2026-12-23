@@ -30,4 +30,3 @@ rodbus-ffi-impl = { package = "rodbus-ffi", path = "../rodbus-ffi", default-feat
 default = ["serial", "tls"]
 serial = ["rodbus-ffi-impl/serial"]
 tls = ["rodbus-ffi-impl/tls"]
-tls-aws-lc = ["rodbus-ffi-impl/tls-aws-lc"]

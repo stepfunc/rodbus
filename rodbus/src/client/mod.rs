@@ -39,7 +39,7 @@ pub use ffi_channel::*;
 #[cfg(feature = "serial")]
 pub use crate::serial::client::RtuClient;
 
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub use crate::tcp::tls::client::TlsClientConfig;
-#[cfg(feature = "enable-tls")]
+#[cfg(feature = "tls")]
 pub use crate::tcp::tls::*;

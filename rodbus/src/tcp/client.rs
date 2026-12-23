@@ -73,7 +73,7 @@ pub(crate) trait Connect: std::fmt::Display + Send + Sync + 'static {
 
 pub(crate) enum TcpTaskConnectionHandler {
     Tcp,
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     Tls(crate::tcp::tls::TlsClientConfig),
 }
 
@@ -82,7 +82,7 @@ impl TcpTaskConnectionHandler {
     pub(crate) fn span(&self, host: &HostAddr) -> tracing::Span {
         match self {
             Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = %host),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = %host),
         }
     }
@@ -91,7 +91,7 @@ impl TcpTaskConnectionHandler {
     pub(crate) fn mode(&self) -> &'static str {
         match self {
             Self::Tcp => "plain",
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(_) => "TLS",
         }
     }
@@ -103,7 +103,7 @@ impl TcpTaskConnectionHandler {
     ) -> std::io::Result<PhysLayer> {
         match self {
             Self::Tcp => Ok(socket.into_phys()),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             Self::Tls(config) => config.handle_connection(socket, _endpoint).await,
         }
     }
@@ -462,7 +462,7 @@ mod tests {
     #[derive(Copy, Clone, Debug)]
     enum Transport {
         Tcp,
-        #[cfg(feature = "enable-tls")]
+        #[cfg(feature = "tls")]
         Tls,
     }
 
@@ -471,7 +471,7 @@ mod tests {
         fn select(self, client: TcpClient) -> TcpClient {
             match self {
                 Self::Tcp => client,
-                #[cfg(feature = "enable-tls")]
+                #[cfg(feature = "tls")]
                 Self::Tls => client.tls(crate::tcp::tls::test_util::client_config(
                     crate::tcp::tls::MinTlsVersion::V1_2,
                 )),
@@ -482,7 +482,7 @@ mod tests {
         fn outcomes(self) -> &'static [Outcome] {
             match self {
                 Self::Tcp => &TCP_OUTCOMES,
-                #[cfg(feature = "enable-tls")]
+                #[cfg(feature = "tls")]
                 Self::Tls => &TLS_OUTCOMES,
             }
         }
@@ -494,7 +494,7 @@ mod tests {
         /// the connection is refused
         Refused,
         /// the peer hangs up during the TLS handshake
-        #[cfg(feature = "enable-tls")]
+        #[cfg(feature = "tls")]
         HandshakeFails,
         /// the channel connects, and the session then ends this way
         Connected(Ending),
@@ -522,7 +522,7 @@ mod tests {
         Outcome::Connected(Ending::DisabledAndReenabled),
     ];
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     const TLS_OUTCOMES: [Outcome; 6] = [
         Outcome::Refused,
         Outcome::HandshakeFails,
@@ -575,7 +575,7 @@ mod tests {
                     closing: &[],
                     delay: FAILED,
                 },
-                #[cfg(feature = "enable-tls")]
+                #[cfg(feature = "tls")]
                 Self::HandshakeFails => Expected {
                     opening: &[],
                     closing: &FAILED_CONNECT,
@@ -600,7 +600,7 @@ mod tests {
         fn fault(self) -> Fault {
             match self {
                 Self::Refused => Fault::Kind(std::io::ErrorKind::ConnectionRefused),
-                #[cfg(feature = "enable-tls")]
+                #[cfg(feature = "tls")]
                 Self::HandshakeFails => Fault::None,
                 Self::Connected(_) => Fault::None,
             }
@@ -684,7 +684,7 @@ mod tests {
                     self.expect(expected.opening).await;
                     self.expect_closing(connecting, expected.closing).await
                 }
-                #[cfg(feature = "enable-tls")]
+                #[cfg(feature = "tls")]
                 Outcome::HandshakeFails => {
                     drop(self.dialed(connecting).await);
                     self.expect(expected.opening).await;
@@ -694,7 +694,7 @@ mod tests {
                     let peer = self.dialed(connecting).await;
                     match transport {
                         Transport::Tcp => self.session(&expected, ending, peer).await,
-                        #[cfg(feature = "enable-tls")]
+                        #[cfg(feature = "tls")]
                         Transport::Tls => {
                             let peer = tls::accept(peer).await;
                             self.session(&expected, ending, peer).await
@@ -779,7 +779,7 @@ mod tests {
 
     const TRANSPORTS: &[Transport] = &[
         Transport::Tcp,
-        #[cfg(feature = "enable-tls")]
+        #[cfg(feature = "tls")]
         Transport::Tls,
     ];
 
@@ -816,7 +816,7 @@ mod tests {
         const TIMEOUTS: NonZeroUsize = NonZeroUsize::new(5).unwrap();
         const CONNECT: Period = Period::from_secs(7);
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
-        let mode = if cfg!(feature = "enable-tls") {
+        let mode = if cfg!(feature = "tls") {
             "TLS"
         } else {
             "plain"
@@ -829,7 +829,7 @@ mod tests {
             |client, _| client.max_queued_requests(QUEUED),
             |client, _| client.max_response_timeouts(TIMEOUTS),
             |client, _| client.channel_logging(ChannelLoggingMode::StateChanges),
-            #[cfg(feature = "enable-tls")]
+            #[cfg(feature = "tls")]
             |client, _| Transport::Tls.select(client),
         ];
         for _ in 0..2 {
@@ -1313,7 +1313,7 @@ mod tests {
         .await;
     }
 
-    #[cfg(feature = "enable-tls")]
+    #[cfg(feature = "tls")]
     mod tls {
         use super::super::test_util::{memory_channel, MemoryConnector};
         use super::*;
