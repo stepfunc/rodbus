@@ -13,7 +13,6 @@ readme = "../README.md"
 crate-type = ["rlib"]
 
 [dependencies]
-lazy_static = "1.0"
 tracing = "0.1"
 tracing-core = "0.1"
 tracing-subscriber = { workspace = true, features = ["json", "chrono"] }
@@ -32,3 +31,5 @@ sfio-tracing-ffi = { workspace = true }
 default = ["serial", "tls"]
 serial = ["rodbus/serial"]
 tls = ["rodbus/tls"]
+
+[lints]

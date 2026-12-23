@@ -20,3 +20,5 @@ tls = ["rodbus-ffi/tls"]
 [build-dependencies]
 rodbus-schema = { path = "../rodbus-schema" }
 oo-bindgen = { workspace = true }
+
+[lints]

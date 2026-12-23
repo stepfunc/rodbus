@@ -30,13 +30,13 @@ pub use iterator::*;
 pub use list::*;
 pub use runtime::*;
 pub use server::*;
+use std::ffi::CString;
 use std::str::Utf8Error;
+use std::sync::LazyLock;
 
 pub mod ffi;
 
-lazy_static::lazy_static! {
-    static ref VERSION: std::ffi::CString = std::ffi::CString::new(rodbus::VERSION).unwrap();
-}
+static VERSION: LazyLock<CString> = LazyLock::new(|| CString::new(rodbus::VERSION).unwrap());
 
 fn version() -> &'static std::ffi::CStr {
     &VERSION
