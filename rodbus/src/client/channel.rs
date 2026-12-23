@@ -108,7 +108,7 @@ pub struct RequestParam {
 
 impl RequestParam {
     /// Create a new `RequestParam` from a `UnitId` and a response timeout
-    pub fn new(id: UnitId, response_timeout: Period) -> Self {
+    pub const fn new(id: UnitId, response_timeout: Period) -> Self {
         Self {
             id,
             response_timeout,
@@ -488,17 +488,20 @@ mod tests {
     #[tokio::test]
     async fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
         watchdog(async {
-            let (channel, mut rx) = channel();
-            let param = RequestParam::new(UnitId::new(0x82), Period::from_millis(7300));
-            let queued = async {
-                // the request, dropped unanswered, fails the read with Shutdown
-                match rx.queue.recv().await {
-                    Some(Command::Request(request)) => test_support::unit_and_timeout(request),
-                    _ => panic!("the read queued no request"),
-                }
-            };
-            let (_, sent) = tokio::join!(channel.read_coils(param, range(0, 1)), queued);
-            assert_eq!(sent, (0x82, Some(Duration::from_millis(7300))));
+            // the longest one catches a cap
+            for timeout in [Duration::from_millis(7300), Duration::MAX] {
+                let (channel, mut rx) = channel();
+                let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
+                let queued = async {
+                    // the request, dropped unanswered, fails the read with Shutdown
+                    match rx.queue.recv().await {
+                        Some(Command::Request(request)) => test_support::unit_and_timeout(request),
+                        _ => panic!("the read queued no request"),
+                    }
+                };
+                let (_, sent) = tokio::join!(channel.read_coils(param, range(0, 1)), queued);
+                assert_eq!(sent, (0x82, Some(timeout)));
+            }
         })
         .await;
     }

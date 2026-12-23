@@ -126,8 +126,8 @@ pub(crate) mod test_util {
         }
     }
 
-    /// The delay [`RecordingRetry`] returns for every retry
-    pub(crate) const DELAY: Duration = Duration::from_secs(1);
+    /// The delay [`RecordingRetry`] returns for every retry, which no code would wait by itself
+    pub(crate) const DELAY: Duration = Duration::from_millis(123);
 
     /// A call a task made on its [`RetryStrategy`]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

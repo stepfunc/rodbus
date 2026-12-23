@@ -212,7 +212,6 @@ impl<V: ReadValues> From<ReadSender<V>> for ReadPromise<V> {
 
 #[cfg(test)]
 mod tests {
-
     use tokio::sync::oneshot;
 
     use rodbus_core::app::{

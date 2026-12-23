@@ -13,7 +13,7 @@ use core::time::Duration;
 pub struct Period(Duration);
 
 impl Period {
-    /// The shortest period, which shorter ones are raised to
+    /// The shortest period, 1 millisecond, which shorter ones are raised to
     pub const MIN: Duration = Duration::from_millis(1);
 
     /// Construct from a duration, raising it to [`Period::MIN`] if it is shorter
@@ -64,16 +64,14 @@ mod tests {
         Period::from_secs(value).into()
     }
 
-    // catches a value below the minimum that's kept (zero or 999,999 ns), a longer one rounded to
+    // catches another minimum, a value below it that's kept (zero or 999,999 ns), a longer one rounded to
     // the millisecond, and a long one that's capped
     #[test]
     fn saturating_only_raises_values_below_the_minimum() {
-        assert_eq!(saturating(Duration::ZERO), Period::MIN);
-        assert_eq!(saturating(Duration::from_nanos(999_999)), Period::MIN);
-        assert_eq!(
-            saturating(Duration::from_millis(1)),
-            Duration::from_nanos(1_000_000)
-        );
+        let millisecond = Duration::from_nanos(1_000_000);
+        assert_eq!(saturating(Duration::ZERO), millisecond);
+        assert_eq!(saturating(Duration::from_nanos(999_999)), millisecond);
+        assert_eq!(saturating(millisecond), millisecond);
         assert_eq!(
             saturating(Duration::from_nanos(1_000_001)),
             Duration::from_nanos(1_000_001)

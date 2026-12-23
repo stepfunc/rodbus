@@ -33,7 +33,7 @@ pub fn default_retry_strategy() -> Box<dyn RetryStrategy> {
 ///
 /// If `min` is greater than `max`, the two are swapped.
 pub fn doubling_retry_strategy(min: Period, max: Period) -> Box<dyn RetryStrategy> {
-    Doubling::create(min, max)
+    Box::new(Doubling::new(min, max))
 }
 
 struct Doubling {
@@ -43,11 +43,6 @@ struct Doubling {
 }
 
 impl Doubling {
-    /// Swaps `min` and `max` if `min` is greater
-    pub(crate) fn create(min: Period, max: Period) -> Box<dyn RetryStrategy> {
-        Box::new(Self::new(min, max))
-    }
-
     fn new(min: Period, max: Period) -> Self {
         let (min, max) = if Duration::from(min) <= Duration::from(max) {
             (min, max)
@@ -95,12 +90,13 @@ mod tests {
 
     #[test]
     fn reversed_bounds_are_swapped() {
-        let mut retry = Doubling::new(Period::from_secs(4), Period::from_secs(1));
-        assert_eq!(retry.after_failed_connect(), Period::from_secs(1));
-        assert_eq!(retry.after_failed_connect(), Period::from_secs(2));
-        assert_eq!(retry.after_failed_connect(), Period::from_secs(4));
-        assert_eq!(retry.after_failed_connect(), Period::from_secs(4));
-        assert_eq!(retry.after_disconnect(), Period::from_secs(1));
+        // less than a second apart, so a comparison in whole seconds is caught
+        let mut retry = Doubling::new(Period::from_millis(4), Period::from_millis(1));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(1));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(2));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(4));
+        assert_eq!(retry.after_failed_connect(), Period::from_millis(4));
+        assert_eq!(retry.after_disconnect(), Period::from_millis(1));
     }
 
     #[test]
@@ -114,6 +110,16 @@ mod tests {
         let mut retry = Doubling::new(Period::saturating(half), max);
         assert_eq!(retry.after_failed_connect(), Period::saturating(half));
         assert_eq!(retry.after_failed_connect(), Period::saturating(half * 2));
+        assert_eq!(retry.after_failed_connect(), max);
+    }
+
+    // catches a doubling that skips the maximum when it overflows
+    #[test]
+    fn a_doubling_that_overflows_stops_at_the_maximum() {
+        let max = Period::saturating(Duration::MAX - Duration::from_secs(1));
+        let min = Period::saturating(Duration::MAX / 2 + Duration::from_secs(1));
+        let mut retry = Doubling::new(min, max);
+        assert_eq!(retry.after_failed_connect(), min);
         assert_eq!(retry.after_failed_connect(), max);
     }
 }
