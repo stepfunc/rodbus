@@ -340,7 +340,7 @@ fn define_tcp_client_state_listener(lib: &mut LibraryBuilder) -> BackTraced<Asyn
 
 /// What every request method says about a request it refuses
 const REFUSED_REQUEST: &str =
-    "If this call fails, the request isn't sent, and its callback is never called.";
+    "If this call itself fails, the request isn't sent, and no other result is reported for it.";
 
 fn build_async_read_method(
     name: &str,
