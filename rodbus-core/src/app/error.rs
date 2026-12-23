@@ -74,7 +74,7 @@ pub(crate) enum RequestErrorDetail {
     #[error(transparent)]
     Exception(ExceptionCode),
     #[error(transparent)]
-    BadRequest(InvalidRequest),
+    BadRequest(InvalidRange),
     #[error(transparent)]
     BadFrame(FrameParseError),
     #[error(transparent)]
@@ -110,15 +110,9 @@ impl From<ExceptionCode> for RequestError {
     }
 }
 
-impl From<InvalidRequest> for RequestError {
-    fn from(err: InvalidRequest) -> Self {
-        Self(RequestErrorDetail::BadRequest(err))
-    }
-}
-
 impl From<InvalidRange> for RequestError {
     fn from(err: InvalidRange) -> Self {
-        InvalidRequest::from(err).into()
+        Self(RequestErrorDetail::BadRequest(err))
     }
 }
 
@@ -140,7 +134,7 @@ pub enum InvalidRange {
     AddressOverflow(u16, u16),
     /// Count too large for type
     #[error("count of {0} is too large for the specified type (max == {1})")]
-    CountTooLargeForType(u16, u16), // actual and limit
+    CountTooLargeForType(usize, u16), // actual and limit
 }
 
 /// Errors that indicate faulty logic in the library itself if they occur
@@ -220,20 +214,6 @@ impl From<scursor::TrailingBytes> for AduParseError {
     fn from(err: scursor::TrailingBytes) -> Self {
         Self::TrailingBytes(err.count.get())
     }
-}
-
-/// Errors that result because of bad request parameter
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum InvalidRequest {
-    /// Request contained an invalid range
-    #[error(transparent)]
-    BadRange(#[from] InvalidRange),
-    /// Count is too big to fit in a u16
-    #[error("The requested count of objects exceeds the maximum value of u16: {0}")]
-    CountTooBigForU16(usize),
-    /// Count too big for specific request
-    #[error("the request count of {0} exceeds maximum allowed count of {1} for this type")]
-    CountTooBigForType(u16, u16),
 }
 
 #[cfg(test)]

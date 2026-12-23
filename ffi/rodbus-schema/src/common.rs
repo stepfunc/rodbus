@@ -112,7 +112,6 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
         )?
         .add_error("invalid_ip_address", "Invalid IP address")?
         .add_error("invalid_range", "Invalid Modbus address range")?
-        .add_error("invalid_request", "Invalid Modbus request")?
         .add_error("invalid_index", "Invalid index")?
         .add_error(
             "server_bind_error",

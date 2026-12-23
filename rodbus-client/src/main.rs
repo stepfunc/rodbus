@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand};
 
 use rodbus::client::*;
 use rodbus::*;
-use rodbus::{InvalidRange, InvalidRequest, Shutdown};
+use rodbus::{InvalidRange, Shutdown};
 use thiserror::Error;
 
 const CHANNEL_BUFFER_SIZE: usize = 32;
@@ -24,7 +24,7 @@ const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::MIN;
 
 #[derive(Debug, Error)]
 enum Error {
-    #[error("Errors that can be produced when validating start/count")]
+    #[error("Invalid range: {0}")]
     BadRange(InvalidRange),
     #[error("The provided string cannot be parsed into a address: {0}")]
     BadAddr(std::net::AddrParseError),
@@ -468,12 +468,6 @@ impl From<ParseBoolError> for Error {
 impl From<InvalidRange> for Error {
     fn from(err: InvalidRange) -> Self {
         Error::BadRange(err)
-    }
-}
-
-impl From<InvalidRequest> for Error {
-    fn from(err: InvalidRequest) -> Self {
-        Error::Request(err.into())
     }
 }
 

@@ -182,8 +182,8 @@ pub use crate::retry::*;
 pub use crate::serial::*;
 #[doc(inline)]
 pub use rodbus_core::app::{
-    constants, AddressRange, BitIterator, ExceptionCode, Indexed, InvalidRange, InvalidRequest,
-    Period, RegisterIterator, RequestError, RequestErrorKind, Shutdown, UnitId,
+    constants, AddressRange, BitIterator, ExceptionCode, Indexed, InvalidRange, Period,
+    RegisterIterator, RequestError, RequestErrorKind, Shutdown, UnitId,
 };
 #[doc(inline)]
 pub use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
