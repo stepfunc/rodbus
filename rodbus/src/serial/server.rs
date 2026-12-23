@@ -120,30 +120,28 @@ where
     T: RequestHandler,
 {
     /// Run until the handle is dropped or shutdown is requested
+    pub(crate) async fn run(&mut self) {
+        while let Ok(()) = self.open_and_run().await {}
+    }
+
+    /// Open the port and serve it until it fails, then wait before the next try. `Ok` means open
+    /// again, and `Err` that the handle has stopped the task.
     ///
     /// A port isn't opened once the handle has stopped the task, even before the task first runs.
-    pub(crate) async fn run(&mut self) {
-        loop {
-            if self.session.control.is_stopped() {
-                return;
-            }
-            match crate::serial::open(&self.port, self.settings) {
-                Ok(port) => {
-                    if let Err(Shutdown) = self.run_port(PhysLayer::new_serial(port)).await {
-                        return;
-                    }
-                }
-                Err(err) => {
-                    let delay = self.retry.after_failed_connect();
-                    tracing::warn!(
-                        "unable to open serial port, retrying in {:?} - error: {}",
-                        delay,
-                        err
-                    );
-                    if let Err(Shutdown) = self.session.control.sleep_for(delay).await {
-                        return;
-                    }
-                }
+    async fn open_and_run(&mut self) -> Result<(), Shutdown> {
+        if self.session.control.is_stopped() {
+            return Err(Shutdown);
+        }
+        match crate::serial::open(&self.port, self.settings) {
+            Ok(port) => self.run_port(PhysLayer::new_serial(port)).await,
+            Err(err) => {
+                let delay = self.retry.after_failed_connect();
+                tracing::warn!(
+                    "unable to open serial port, retrying in {:?} - error: {}",
+                    delay,
+                    err
+                );
+                self.session.control.sleep_for(delay).await
             }
         }
     }

@@ -279,19 +279,16 @@ impl Handshakes {
         let authorizer = self.authorizer.clone();
         let timeout = handshake_timeout();
         async move {
-            match config.handle_connection(timeout, socket, authorizer).await {
-                Ok((phys, auth)) => {
-                    if let AuthorizationType::Handler(authorizer) = &auth {
-                        tracing::info!("client role of {}: {}", peer, authorizer.role);
-                    }
-                    tracing::info!("completed TLS handshake with {}", peer);
-                    Some((phys, auth, peer))
-                }
-                Err(err) => {
-                    tracing::warn!("error from {}: {}", peer, err);
-                    None
-                }
+            let (phys, auth) = config
+                .handle_connection(timeout, socket, authorizer)
+                .await
+                .inspect_err(|err| tracing::warn!("error from {}: {}", peer, err))
+                .ok()?;
+            if let AuthorizationType::Handler(authorizer) = &auth {
+                tracing::info!("client role of {}: {}", peer, authorizer.role);
             }
+            tracing::info!("completed TLS handshake with {}", peer);
+            Some((phys, auth, peer))
         }
     }
 
@@ -428,15 +425,18 @@ fn tbs_roles<'a>(tbs: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
     while !tbs.is_finished() {
         let field = AnyRef::decode(tbs)?;
         if field.tag() == EXTENSIONS {
-            AnyRef::from_der(field.value())?.sequence(|list| {
-                while !list.is_finished() {
-                    roles.extend(list.sequence(extension_role)?);
-                }
-                Ok::<_, der::Error>(())
-            })?;
+            AnyRef::from_der(field.value())?.sequence(|list| extension_roles(list, &mut roles))?;
         }
     }
     Ok(roles)
+}
+
+/// Add the Modbus roles in a certificate's list of extensions to `roles`
+fn extension_roles<'a>(list: &mut SliceReader<'a>, roles: &mut Vec<&'a str>) -> der::Result<()> {
+    while !list.is_finished() {
+        roles.extend(list.sequence(extension_role)?);
+    }
+    Ok(())
 }
 
 /// The role in the fields of one Extension, if it is a Modbus role extension
