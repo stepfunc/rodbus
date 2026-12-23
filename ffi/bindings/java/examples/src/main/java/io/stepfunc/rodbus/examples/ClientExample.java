@@ -120,7 +120,7 @@ public class ClientExample {
                 port,
                 ushort(MAX_QUEUED_REQUESTS),
                 new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
                 new PrintingClientStateListener()
         );
         // ANCHOR_END: create_tcp_channel
@@ -136,7 +136,7 @@ public class ClientExample {
                 new SerialPortSettings(), // serial settings
                 ushort(MAX_QUEUED_REQUESTS), // max queued requests
                 new RetryStrategy(), // retry delays
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
                 new PrintingPortStateListener()
         );
         // ANCHOR_END: create_rtu_channel
@@ -153,7 +153,7 @@ public class ClientExample {
                 ushort(MAX_QUEUED_REQUESTS),
                 new RetryStrategy(),
                 tlsConfig,
-                new DecodeLevel(AppDecodeLevel.DATA_HEADERS, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
+                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
                 new PrintingClientStateListener()
         );
         // ANCHOR_END: create_tls_channel
@@ -217,7 +217,7 @@ public class ClientExample {
                 channel.disable();
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("ed")) {
-                channel.setDecodeLevel(new DecodeLevel(AppDecodeLevel.DATA_VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
+                channel.setDecodeLevel(new DecodeLevel(AppDecodeLevel.VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("dd")) {
                 channel.setDecodeLevel(DecodeLevel.nothing());

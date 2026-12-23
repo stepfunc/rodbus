@@ -133,7 +133,7 @@ rodbus::Server create_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpo
         filter,
         MAX_SESSIONS,
         map,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
     );
     // ANCHOR_END: tcp_server_create
 
@@ -151,7 +151,7 @@ rodbus::Server create_rtu_server(rodbus::Runtime &runtime, const std::string &pa
         rodbus::SerialPortSettings(),
         rodbus::RetryStrategy(),
         map,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
     );
     // ANCHOR_END: rtu_server_create
 
@@ -173,7 +173,7 @@ rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpo
         map,
         tls_config,
         create_auth_handler(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
     );
     // ANCHOR_END: tls_server_create
 
@@ -259,7 +259,7 @@ void run_command(rodbus::Server &server, const std::string &cmd)
 {
     // the decode level commands only queue the change
     if (cmd == "ed") {
-        server.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
+        server.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "dd") {

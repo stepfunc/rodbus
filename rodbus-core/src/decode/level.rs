@@ -25,10 +25,10 @@ pub enum AppDecodeLevel {
     Nothing,
     /// Decode a message to one line: its function, and the addresses it's for, the value of a
     /// single write or the exception code
-    DataHeaders,
-    /// Decode a message as `DataHeaders` does, and each value of a read or of a write of multiple
+    Header,
+    /// Decode a message as `Header` does, and each value of a read or of a write of multiple
     /// values on a line of its own
-    DataValues,
+    Values,
 }
 
 /// Controls how the transmitted and received frames are decoded at the INFO log level
@@ -108,14 +108,14 @@ impl AppDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
         match self {
             AppDecodeLevel::Nothing => false,
-            AppDecodeLevel::DataHeaders | AppDecodeLevel::DataValues => true,
+            AppDecodeLevel::Header | AppDecodeLevel::Values => true,
         }
     }
 
-    pub(crate) fn data_values(&self) -> bool {
+    pub(crate) fn values(&self) -> bool {
         match self {
-            AppDecodeLevel::Nothing | AppDecodeLevel::DataHeaders => false,
-            AppDecodeLevel::DataValues => true,
+            AppDecodeLevel::Nothing | AppDecodeLevel::Header => false,
+            AppDecodeLevel::Values => true,
         }
     }
 }
@@ -142,27 +142,27 @@ mod tests {
 
     #[test]
     fn each_setter_changes_only_its_own_level() {
-        use AppDecodeLevel::*;
+        use AppDecodeLevel as App;
         use FrameDecodeLevel::{Header, Payload};
         use PhysDecodeLevel::{Data, Length};
 
-        let level = DecodeLevel::new(DataValues, Payload, Data);
+        let level = DecodeLevel::new(App::Values, Payload, Data);
         assert_eq!(
-            level.application(DataHeaders),
-            DecodeLevel::new(DataHeaders, Payload, Data)
+            level.application(App::Header),
+            DecodeLevel::new(App::Header, Payload, Data)
         );
         assert_eq!(
             level.frame(Header),
-            DecodeLevel::new(DataValues, Header, Data)
+            DecodeLevel::new(App::Values, Header, Data)
         );
         assert_eq!(
             level.physical(Length),
-            DecodeLevel::new(DataValues, Payload, Length)
+            DecodeLevel::new(App::Values, Payload, Length)
         );
         assert_eq!(
-            DecodeLevel::from(DataHeaders),
+            DecodeLevel::from(App::Header),
             DecodeLevel::new(
-                DataHeaders,
+                App::Header,
                 FrameDecodeLevel::Nothing,
                 PhysDecodeLevel::Nothing
             )

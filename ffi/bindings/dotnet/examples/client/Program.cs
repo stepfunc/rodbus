@@ -122,7 +122,7 @@ namespace example
                 port,
                 MaxQueuedRequests,
                 new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
                 new ClientStateListener()
             );
             // ANCHOR_END: create_tcp_channel
@@ -139,7 +139,7 @@ namespace example
                 new SerialPortSettings(), // 9600 baud, 8 data bits, no parity, 1 stop bit
                 MaxQueuedRequests,
                 new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
                 new PortStateListener()
             );
             // ANCHOR_END: create_rtu_channel
@@ -159,7 +159,7 @@ namespace example
                 MaxQueuedRequests,
                 new RetryStrategy(),
                 tlsConfig,
-                new DecodeLevel(AppDecodeLevel.DataHeaders, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
+                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
                 new ClientStateListener()
             );
             // ANCHOR_END: create_tls_channel
@@ -234,7 +234,7 @@ namespace example
                 }
                 else if (cmd == "ed")
                 {
-                    channel.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.DataValues, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
+                    channel.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Values, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "dd")

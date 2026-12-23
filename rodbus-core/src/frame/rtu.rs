@@ -1187,7 +1187,7 @@ mod tests {
     #[test]
     fn decoding_does_not_change_what_is_read() {
         let decode_level = DecodeLevel::new(
-            AppDecodeLevel::DataValues,
+            AppDecodeLevel::Values,
             FrameDecodeLevel::Payload,
             PhysDecodeLevel::Data,
         );

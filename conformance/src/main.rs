@@ -87,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
     // the server runs for as long as its handle lives
     let (_server, task) = TcpServer::from_listener(listener)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))

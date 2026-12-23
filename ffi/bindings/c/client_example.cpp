@@ -118,7 +118,7 @@ rodbus::ClientChannel create_tcp_channel(rodbus::Runtime &runtime, const Endpoin
         endpoint.port,
         MAX_QUEUED_REQUESTS,
         rodbus::RetryStrategy(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
         create_client_state_listener()
     );
     // ANCHOR_END: create_tcp_channel
@@ -135,7 +135,7 @@ rodbus::ClientChannel create_rtu_channel(rodbus::Runtime &runtime, const std::st
         rodbus::SerialPortSettings(),
         MAX_QUEUED_REQUESTS,
         rodbus::RetryStrategy(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
         create_port_state_listener()
     );
     // ANCHOR_END: create_rtu_channel
@@ -153,7 +153,7 @@ rodbus::ClientChannel create_tls_channel(rodbus::Runtime &runtime, const Endpoin
         MAX_QUEUED_REQUESTS,
         rodbus::RetryStrategy(),
         tls_config,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_headers, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
+        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
         create_client_state_listener()
     );
     // ANCHOR_END: create_tls_channel
@@ -267,7 +267,7 @@ void run_command(rodbus::ClientChannel &channel, const rodbus::RequestParam &par
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "ed") {
-        channel.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::data_values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
+        channel.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "dd") {

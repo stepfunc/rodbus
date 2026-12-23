@@ -139,7 +139,7 @@ rodbus_client_channel_t *create_tcp_channel(rodbus_runtime_t *runtime, const cha
 {
     // ANCHOR: create_tcp_channel
     rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_param_error_t err = rodbus_client_channel_create_tcp(runtime,
         host,                         // host
         port,                         // port
@@ -162,7 +162,7 @@ rodbus_client_channel_t *create_rtu_channel(rodbus_runtime_t *runtime, const cha
 {
     // ANCHOR: create_rtu_channel
     rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_param_error_t err = rodbus_client_channel_create_rtu(runtime,
         path,                               // path
         rodbus_serial_port_settings_init(), // serial settings
@@ -185,7 +185,7 @@ rodbus_client_channel_t *create_tls_channel(rodbus_runtime_t *runtime, const cha
 {
     // ANCHOR: create_tls_channel
     rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_HEADERS, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
+    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_param_error_t err = rodbus_client_channel_create_tls(runtime,
         host,                         // host
         port,                         // port
@@ -304,7 +304,7 @@ void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param,
         print_requested(cmd, rodbus_client_channel_disable(channel));
     }
     else if (strcmp(cmd, "ed") == 0) {
-        rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_DATA_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
+        rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
         print_requested(cmd, rodbus_client_channel_set_decode_level(channel, level));
     }
     else if (strcmp(cmd, "dd") == 0) {

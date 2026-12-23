@@ -104,7 +104,7 @@ async fn create_tcp_server(
     let (server, task) = TcpServer::new(endpoint)
         .max_sessions(MAX_SESSIONS)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -120,7 +120,7 @@ fn create_rtu_server(path: &str, map: ServerHandlerMap<SimpleHandler>) -> Server
     // ANCHOR: rtu_server_create
     let (server, task) = RtuServer::new(path, SerialSettings::default())
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -141,7 +141,7 @@ async fn create_tls_server(
         .tls_with_authorization(tls_config, ExampleAuthorizationHandler.wrap())
         .max_sessions(MAX_SESSIONS)
         .decode_level(DecodeLevel::new(
-            AppDecodeLevel::DataHeaders,
+            AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
@@ -202,7 +202,7 @@ async fn run_command(
         // sessions take the new decode level at their next step
         "ed" => {
             server.set_decode_level(DecodeLevel::new(
-                AppDecodeLevel::DataValues,
+                AppDecodeLevel::Values,
                 FrameDecodeLevel::Header,
                 PhysDecodeLevel::Length,
             ));

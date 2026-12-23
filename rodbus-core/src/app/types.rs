@@ -305,7 +305,7 @@ where
 {
     core::fmt::from_fn(move |f| {
         write!(f, "{range}")?;
-        if level.data_values() {
+        if level.values() {
             for x in values.clone() {
                 write!(f, "\n{x}")?;
             }
