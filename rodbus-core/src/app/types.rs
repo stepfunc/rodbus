@@ -397,8 +397,8 @@ impl AddressRange {
     ///
     /// Fails with [`InvalidRange::CountOfZero`] if `count` is zero, or with
     /// [`InvalidRange::AddressOverflow`] if the range runs past address 0xFFFF.
-    #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
-    pub fn try_new(start: u16, count: u16) -> Result<Self, InvalidRange> {
+    // no_panic can't mark a `const fn`: its proof is in the harnesses that call this
+    pub const fn try_new(start: u16, count: u16) -> Result<Self, InvalidRange> {
         // the last address of the range
         let Some(last) = count.checked_sub(1) else {
             return Err(InvalidRange::CountOfZero);
@@ -794,8 +794,10 @@ mod tests {
 
     #[test]
     fn correctly_iterates_over_low_order_bits() {
+        // a range can be a constant
+        const RANGE: Result<AddressRange, InvalidRange> = AddressRange::try_new(1, 3);
         check_bits(
-            AddressRange::try_new(1, 3).unwrap(),
+            RANGE.unwrap(),
             &[0x03],
             &[
                 Indexed::new(1, true),
