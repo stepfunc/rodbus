@@ -48,19 +48,19 @@ impl FfiChannel {
     }
 
     /// Enable the channel, as [`Channel::enable`] does. This never fails
-    pub fn enable(&mut self) -> Result<(), FfiChannelError> {
+    pub fn enable(&self) -> Result<(), FfiChannelError> {
         self.tx.control().enable();
         Ok(())
     }
 
     /// Disable the channel, as [`Channel::disable`] does. This never fails
-    pub fn disable(&mut self) -> Result<(), FfiChannelError> {
+    pub fn disable(&self) -> Result<(), FfiChannelError> {
         self.tx.control().disable();
         Ok(())
     }
 
     /// Set the decode level for the channel
-    pub fn set_decode_level(&mut self, level: DecodeLevel) -> Result<(), FfiChannelError> {
+    pub fn set_decode_level(&self, level: DecodeLevel) -> Result<(), FfiChannelError> {
         self.send(|| Command::DecodeLevel(level))
     }
 
@@ -69,7 +69,7 @@ impl FfiChannel {
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_coils<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         range: AddressRange,
         callback: C,
@@ -88,7 +88,7 @@ impl FfiChannel {
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_discrete_inputs<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         range: AddressRange,
         callback: C,
@@ -107,7 +107,7 @@ impl FfiChannel {
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_holding_registers<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         range: AddressRange,
         callback: C,
@@ -126,7 +126,7 @@ impl FfiChannel {
     /// On success, the result contains exactly `range.count()` values in ascending address order
     /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_input_registers<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         range: AddressRange,
         callback: C,
@@ -142,7 +142,7 @@ impl FfiChannel {
 
     /// Write a single coil to the server
     pub fn write_single_coil<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         value: Indexed<bool>,
         callback: C,
@@ -157,7 +157,7 @@ impl FfiChannel {
 
     /// Write a single register to the server
     pub fn write_single_register<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         value: Indexed<u16>,
         callback: C,
@@ -172,7 +172,7 @@ impl FfiChannel {
 
     /// Write multiple contiguous registers to the server
     pub fn write_multiple_registers<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         value: WriteMultiple<u16>,
         callback: C,
@@ -188,7 +188,7 @@ impl FfiChannel {
 
     /// Write multiple contiguous coils to the server
     pub fn write_multiple_coils<C>(
-        &mut self,
+        &self,
         param: RequestParam,
         value: WriteMultiple<bool>,
         callback: C,
@@ -204,7 +204,7 @@ impl FfiChannel {
 
     /// Queue the request `make` makes for the unit and timeout of `param`, as [`Self::send`] does.
     /// `make` runs only once there is room for the request
-    fn queue<F>(&mut self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
+    fn queue<F>(&self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
     where
         F: FnOnce(UnitId, Period) -> Request,
     {
@@ -213,7 +213,7 @@ impl FfiChannel {
 
     /// Queue the command `build` makes. A callback only becomes a promise, which completes it
     /// however the request ends, inside `build`, so a refused request never calls it.
-    fn send<F: FnOnce() -> Command>(&mut self, build: F) -> Result<(), FfiChannelError> {
+    fn send<F: FnOnce() -> Command>(&self, build: F) -> Result<(), FfiChannelError> {
         self.tx.try_send_with(build).map_err(|err| match err {
             TrySendError::Full(()) => FfiChannelError::ChannelFull,
             TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
@@ -234,6 +234,8 @@ mod tests {
     use tokio::sync::mpsc::error::TryRecvError;
 
     use rodbus_core::decode::AppDecodeLevel;
+
+    use crate::server::ServerHandle;
 
     use super::*;
     use crate::client::queue::Receiver;
@@ -506,7 +508,7 @@ mod tests {
     fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
         let timeout = Duration::from_millis(7300);
         let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
-        let (mut channel, mut rx) = channel(1);
+        let (channel, mut rx) = channel(1);
         assert_eq!(
             outcome(channel.read_coils(param, range(0, 1), |_| {})),
             Ok(())
@@ -517,7 +519,7 @@ mod tests {
 
     #[test]
     fn reads_past_their_limit_are_rejected_before_queueing_without_a_callback() {
-        let (mut channel, mut rx) = channel(1);
+        let (channel, mut rx) = channel(1);
 
         let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
         let bits = Completions::new();
@@ -549,7 +551,7 @@ mod tests {
     // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12
     #[test]
     fn writes_past_their_limit_are_rejected_before_queueing_without_a_callback() {
-        let (mut channel, mut rx) = channel(2);
+        let (channel, mut rx) = channel(2);
 
         let coils = Completions::new();
         assert_eq!(
@@ -602,5 +604,14 @@ mod tests {
             registers.take(),
             [Ok(AddressRange::try_new(0, 123).unwrap())]
         );
+    }
+
+    // catches a type that threads can't share: the bindings share both through raw pointers, where
+    // the compiler doesn't check it
+    #[test]
+    fn threads_can_share_a_channel_and_a_server_handle() {
+        fn shared<T: Send + Sync>() {}
+        shared::<FfiChannel>();
+        shared::<ServerHandle>();
     }
 }
