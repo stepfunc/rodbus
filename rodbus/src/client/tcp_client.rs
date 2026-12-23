@@ -13,7 +13,8 @@ use rodbus_core::decode::DecodeLevel;
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
 use crate::retry::RetryStrategy;
 use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
-use crate::ChannelLoggingMode;
+use crate::tcp::connector::TcpConnector;
+use crate::{ChannelLoggingMode, Period};
 
 /// A Modbus TCP client, or a TLS one once `tls` selects it
 ///
@@ -37,7 +38,7 @@ use crate::ChannelLoggingMode;
 /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). To know when the
 /// client is connected, set a [`listener`](Self::listener) and wait for [`ClientState::Connected`].
 pub struct TcpClient {
-    host: HostAddr,
+    connector: TcpConnector,
     pub(crate) config: TcpClientConfig,
 }
 
@@ -45,7 +46,10 @@ impl TcpClient {
     /// A client of the server at `host`
     pub fn new(host: HostAddr) -> Self {
         Self {
-            host,
+            connector: TcpConnector {
+                host,
+                timeout: None,
+            },
             config: TcpClientConfig::new(),
         }
     }
@@ -56,6 +60,20 @@ impl TcpClient {
     #[must_use]
     pub fn retry(mut self, retry: Box<dyn RetryStrategy>) -> Self {
         self.config.retry = retry;
+        self
+    }
+
+    /// Set how long to wait for the server to accept a TCP connection
+    ///
+    /// A host name that resolves to several addresses gives each of them this long. The time to
+    /// look up the name isn't included, nor is the TLS handshake, which has a limit of its own.
+    /// When no address connects in time, the attempt has failed, and the
+    /// [`retry`](Self::retry) strategy sets when the next one starts.
+    ///
+    /// Note: defaults to the operating system's limit, which can be minutes
+    #[must_use]
+    pub fn connect_timeout(mut self, timeout: Period) -> Self {
+        self.connector.timeout = Some(timeout);
         self
     }
 
@@ -121,7 +139,7 @@ impl TcpClient {
     /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
-        let span = self.config.connection.span(&self.host);
+        let span = self.config.connection.span(&self.connector.host);
         self.with_span(span)
     }
 
@@ -133,7 +151,7 @@ impl TcpClient {
 
     /// Create a channel and the task that serves it
     pub(crate) fn build(self) -> (Channel, TcpChannelTask) {
-        self.config.build(self.host)
+        self.config.build(self.connector)
     }
 }
 
@@ -141,7 +159,8 @@ impl std::fmt::Debug for TcpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let options = &self.config.options;
         f.debug_struct("TcpClient")
-            .field("host", &self.host)
+            .field("host", &self.connector.host)
+            .field("connect_timeout", &self.connector.timeout)
             .field("mode", &format_args!("{}", self.config.connection.mode()))
             .field("decode_level", &options.decode_level)
             .field("max_queued_requests", &options.max_queued_requests)

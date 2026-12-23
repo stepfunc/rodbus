@@ -6,6 +6,7 @@
 
 pub(crate) mod accept;
 pub(crate) mod client;
+pub(crate) mod connector;
 pub(crate) mod server;
 
 #[cfg(feature = "enable-tls")]

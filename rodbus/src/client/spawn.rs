@@ -254,12 +254,12 @@ mod tests {
         let options = ClientOptions::default()
             .max_queued_requests(3)
             .decode_level(decode_every_layer());
-        assert_built_with(client, events, options, "plain").await;
+        assert_built_with(client, events, options, None, "plain").await;
 
         let (recorder, events) = Recorder::new();
         let retry = Box::new(recorder.clone());
         let client = tcp_with_options(host(), retry, Some(Box::new(recorder)), every_option());
-        assert_built_with(client, events, every_option(), "plain").await;
+        assert_built_with(client, events, every_option(), None, "plain").await;
     }
 
     // catches a TLS function that connects without TLS, and what the test above does
@@ -281,7 +281,7 @@ mod tests {
         let options = ClientOptions::default()
             .max_queued_requests(3)
             .decode_level(decode_every_layer());
-        assert_built_with(client, events, options, "TLS").await;
+        assert_built_with(client, events, options, None, "TLS").await;
 
         let (recorder, events) = Recorder::new();
         let retry = Box::new(recorder.clone());
@@ -292,7 +292,7 @@ mod tests {
             Some(Box::new(recorder)),
             every_option(),
         );
-        assert_built_with(client, events, every_option(), "TLS").await;
+        assert_built_with(client, events, every_option(), None, "TLS").await;
     }
 
     // catches an RTU function that drops or replaces the path or a setting, or takes a queue of
