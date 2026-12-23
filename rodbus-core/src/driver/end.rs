@@ -57,8 +57,7 @@ type IoRepr = std::io::ErrorKind;
 
 /// What an [`IoFault`] holds: nothing, since only `std` has I/O errors
 #[cfg(not(feature = "std"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-enum IoRepr {}
+type IoRepr = !;
 
 #[cfg(feature = "std")]
 impl From<std::io::ErrorKind> for IoFault {

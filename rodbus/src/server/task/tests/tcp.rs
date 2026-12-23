@@ -6,6 +6,7 @@
 
 //! Server sessions over TCP framing: what the handle sets, and replies that can't be written
 
+use std::assert_matches;
 use std::future::Future;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -242,7 +243,7 @@ async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_sessio
         let mut written = Vec::new();
         peer.read_to_end(&mut written).await.unwrap();
         assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
-        assert!(matches!(task.await.unwrap(), SessionEnd::Fault(_)));
+        assert_matches!(task.await.unwrap(), SessionEnd::Fault(_));
     })
     .await;
 }

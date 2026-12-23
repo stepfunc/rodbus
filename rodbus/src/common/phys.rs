@@ -159,7 +159,7 @@ impl PhysLayer {
 
         if logs_reads_and_writes(decode_level) {
             if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", PhysDisplay::new(decode_level, x))
+                tracing::info!("PHYS RX - {}", display_phys(decode_level, x))
             }
         }
 
@@ -235,29 +235,19 @@ fn logs_data(level: PhysDecodeLevel) -> bool {
 /// Log a write of `data` at `level`
 fn log_tx(level: PhysDecodeLevel, data: &[u8]) {
     if logs_reads_and_writes(level) {
-        tracing::info!("PHYS TX - {}", PhysDisplay::new(level, data));
+        tracing::info!("PHYS TX - {}", display_phys(level, data));
     }
 }
 
-pub(crate) struct PhysDisplay<'a> {
-    level: PhysDecodeLevel,
-    data: &'a [u8],
-}
-
-impl<'a> PhysDisplay<'a> {
-    pub(crate) fn new(level: PhysDecodeLevel, data: &'a [u8]) -> Self {
-        PhysDisplay { level, data }
-    }
-}
-
-impl<'a> std::fmt::Display for PhysDisplay<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} bytes", self.data.len())?;
-        if logs_data(self.level) {
-            format_bytes(f, self.data)?;
+/// What a read or a write of `data` logs at `level`
+fn display_phys(level: PhysDecodeLevel, data: &[u8]) -> impl std::fmt::Display + '_ {
+    std::fmt::from_fn(move |f| {
+        write!(f, "{} bytes", data.len())?;
+        if logs_data(level) {
+            format_bytes(f, data)?;
         }
         Ok(())
-    }
+    })
 }
 
 /// How many bytes a line of decoded bytes shows
@@ -288,11 +278,8 @@ mod tests {
 
     fn lines(level: PhysDecodeLevel, count: u8) -> Vec<String> {
         let bytes: Vec<u8> = (0..count).collect();
-        PhysDisplay::new(level, &bytes)
-            .to_string()
-            .split('\n')
-            .map(String::from)
-            .collect()
+        let text = display_phys(level, &bytes).to_string();
+        text.split('\n').map(String::from).collect()
     }
 
     #[tokio::test]

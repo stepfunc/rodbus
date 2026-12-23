@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::future::Future;
-
 use sfio_rustls_config::ProtocolVersions;
 use thiserror::Error;
 use tokio::time::{sleep, sleep_until, Instant};
@@ -69,10 +67,9 @@ pub(crate) fn handshake_deadline() -> Instant {
 /// It takes the function that begins the handshake, not the handshake's future: a future passed
 /// in would be held twice while it runs, as the argument and in the race. A handshake that is
 /// complete when the deadline passes succeeds.
-pub(crate) async fn handshake<S, F, H>(deadline: Instant, start: H) -> Result<S, HandshakeError>
+pub(crate) async fn handshake<S, H>(deadline: Instant, start: H) -> Result<S, HandshakeError>
 where
-    F: Future<Output = std::io::Result<S>>,
-    H: FnOnce() -> F,
+    H: AsyncFnOnce() -> std::io::Result<S>,
 {
     tokio::select! {
         biased;
@@ -223,6 +220,7 @@ pub(crate) mod test_util {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -237,7 +235,7 @@ mod tests {
             std::future::pending::<std::io::Result<()>>,
         )
         .await;
-        assert!(matches!(result, Err(HandshakeError::Timeout)));
+        assert_matches!(result, Err(HandshakeError::Timeout));
         assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
     }
 
@@ -249,7 +247,7 @@ mod tests {
             std::io::Result::<()>::Err(failure.into())
         })
         .await;
-        assert!(matches!(result, Err(HandshakeError::Failed(err)) if err.kind() == failure));
+        assert_matches!(result, Err(HandshakeError::Failed(err)) if err.kind() == failure);
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 

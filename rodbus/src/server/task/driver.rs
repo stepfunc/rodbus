@@ -104,7 +104,7 @@ where
     /// Serve requests over `io` until the session ends. Its core goes with it, so nothing read
     /// on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
-        let end = self.serve(io).await;
+        let Err(end) = self.serve(io).await;
         // a stop isn't an error
         if end != SessionEnd::Shutdown {
             tracing::warn!("session error: {}", end);
@@ -112,13 +112,11 @@ where
         end
     }
 
-    async fn serve(&mut self, io: &mut PhysLayer) -> SessionEnd {
+    async fn serve(&mut self, io: &mut PhysLayer) -> Result<!, SessionEnd> {
         let clock = TokioClock::new();
         let mut server = self.framing.server();
         loop {
-            if let Err(end) = self.step(&mut server, io, clock).await {
-                return end;
-            }
+            self.step(&mut server, io, clock).await?;
             // a step can complete without waiting on anything that spends the budget, as when it
             // handles a request that gets no reply
             consume_budget().await;

@@ -55,15 +55,11 @@ impl FromStr for WildcardIPv4 {
 impl WildcardIPv4 {
     /// Whether each octet of `addr` is the one this names or a wildcard
     fn matches(&self, addr: std::net::Ipv4Addr) -> bool {
-        fn bm(b: u8, other: Option<u8>) -> bool {
-            match other {
-                Some(x) => b == x,
-                None => true,
-            }
-        }
-
         let [b3, b2, b1, b0] = addr.octets();
-        bm(b3, self.b3) && bm(b2, self.b2) && bm(b1, self.b1) && bm(b0, self.b0)
+        self.b3.is_none_or(|b| b == b3)
+            && self.b2.is_none_or(|b| b == b2)
+            && self.b1.is_none_or(|b| b == b1)
+            && self.b0.is_none_or(|b| b == b0)
     }
 }
 

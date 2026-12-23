@@ -450,43 +450,24 @@ pub(crate) fn format_rtu_pdu<T: Serialize>(
     ))
 }
 
-pub(crate) struct RtuDisplay<'a> {
+/// What a frame with the PDU `payload` logs at `level`
+pub(crate) fn display_rtu(
     level: FrameDecodeLevel,
     destination: FrameDestination,
-    payload: &'a [u8],
+    payload: &[u8],
     crc: u16,
-}
-
-impl<'a> RtuDisplay<'a> {
-    pub(crate) fn new(
-        level: FrameDecodeLevel,
-        destination: FrameDestination,
-        payload: &'a [u8],
-        crc: u16,
-    ) -> Self {
-        RtuDisplay {
-            level,
-            destination,
-            payload,
-            crc,
-        }
-    }
-}
-
-impl<'a> core::fmt::Display for RtuDisplay<'a> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+) -> impl core::fmt::Display + '_ {
+    core::fmt::from_fn(move |f| {
         write!(
             f,
-            "dest: {} crc: {:#06X} (payload len = {})",
-            self.destination,
-            self.crc,
-            self.payload.len(),
+            "dest: {destination} crc: {crc:#06X} (payload len = {})",
+            payload.len(),
         )?;
-        if self.level.payload_enabled() {
-            format_bytes(f, self.payload)?;
+        if level.payload_enabled() {
+            format_bytes(f, payload)?;
         }
         Ok(())
-    }
+    })
 }
 
 #[cfg(test)]

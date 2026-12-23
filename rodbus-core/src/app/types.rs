@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::fmt::Display;
+
 use crate::app::bits::num_bytes_for_bits;
 use crate::app::constants::limits::{
     MAX_READ_COILS_COUNT, MAX_READ_REGISTERS_COUNT, MAX_WRITE_COILS_COUNT,
@@ -201,11 +203,6 @@ pub struct BitIterator<'a> {
     pos: u16,
 }
 
-pub(crate) struct BitIteratorDisplay<'a> {
-    iterator: BitIterator<'a>,
-    level: AppDecodeLevel,
-}
-
 /// Zero-copy type used to iterate over a collection of registers
 ///
 /// Values are yielded in ascending address order. See [`Indexed`] for details.
@@ -215,11 +212,6 @@ pub struct RegisterIterator<'a> {
     bytes: &'a [u8],
     range: AddressRange,
     addresses: AddressIterator,
-}
-
-pub(crate) struct RegisterIteratorDisplay<'a> {
-    iterator: RegisterIterator<'a>,
-    level: AppDecodeLevel,
 }
 
 impl core::fmt::Display for UnitId {
@@ -269,25 +261,10 @@ impl<'a> BitIterator<'a> {
         let bytes = read_counted(cursor, num_bytes_for_bits(range.count))?;
         Ok(Self::new(range, bytes))
     }
-}
 
-impl<'a> BitIteratorDisplay<'a> {
-    pub(crate) fn new(level: AppDecodeLevel, iterator: BitIterator<'a>) -> Self {
-        Self { iterator, level }
-    }
-}
-
-impl core::fmt::Display for BitIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{}", self.iterator.range)?;
-
-        if self.level.data_values() {
-            for x in self.iterator {
-                write!(f, "\n{x}")?;
-            }
-        }
-
-        Ok(())
+    /// The range and the values, as `level` logs them
+    pub(crate) fn display(self, level: AppDecodeLevel) -> impl Display + 'a {
+        display_block(level, self.range, self)
     }
 }
 
@@ -310,26 +287,27 @@ impl<'a> RegisterIterator<'a> {
         let bytes = read_counted(cursor, num_bytes_for_registers(range.count))?;
         Ok(Self::new(range, bytes))
     }
-}
 
-impl<'a> RegisterIteratorDisplay<'a> {
-    pub(crate) fn new(level: AppDecodeLevel, iterator: RegisterIterator<'a>) -> Self {
-        Self { iterator, level }
+    /// The range and the values, as `level` logs them
+    pub(crate) fn display(self, level: AppDecodeLevel) -> impl Display + 'a {
+        display_block(level, self.range, self)
     }
 }
 
-impl core::fmt::Display for RegisterIteratorDisplay<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{}", self.iterator.range)?;
-
-        if self.level.data_values() {
-            for x in self.iterator {
+/// `range`, and each of its `values` on a line of its own if `level` shows them
+fn display_block<I>(level: AppDecodeLevel, range: AddressRange, values: I) -> impl Display
+where
+    I: Iterator<Item: Display> + Copy,
+{
+    core::fmt::from_fn(move |f| {
+        write!(f, "{range}")?;
+        if level.data_values() {
+            for x in values {
                 write!(f, "\n{x}")?;
             }
         }
-
         Ok(())
-    }
+    })
 }
 
 impl<'a> Iterator for BitIterator<'a> {

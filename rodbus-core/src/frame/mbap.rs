@@ -160,36 +160,25 @@ pub(crate) fn format_mbap<T: Serialize>(
     ))
 }
 
-pub(crate) struct MbapDisplay<'a> {
+/// What a frame with `header` and the PDU `bytes` logs at `level`
+pub(crate) fn display_mbap(
     level: FrameDecodeLevel,
     header: MbapHeader,
-    bytes: &'a [u8],
-}
-
-impl<'a> MbapDisplay<'a> {
-    pub(crate) fn new(level: FrameDecodeLevel, header: MbapHeader, bytes: &'a [u8]) -> Self {
-        MbapDisplay {
-            level,
-            header,
-            bytes,
-        }
-    }
-}
-
-impl<'a> core::fmt::Display for MbapDisplay<'a> {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+    bytes: &[u8],
+) -> impl core::fmt::Display + '_ {
+    core::fmt::from_fn(move |f| {
         write!(
             f,
             "tx_id: {} unit: {} len: {}",
-            self.header.tx_id,
-            self.header.unit_id,
-            self.header.length_field()
+            header.tx_id,
+            header.unit_id,
+            header.length_field()
         )?;
-        if self.level.payload_enabled() {
-            format_bytes(f, self.bytes)?;
+        if level.payload_enabled() {
+            format_bytes(f, bytes)?;
         }
         Ok(())
-    }
+    })
 }
 
 #[cfg(test)]

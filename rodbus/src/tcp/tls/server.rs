@@ -201,10 +201,7 @@ impl TcpServer {
 }
 
 /// How many TLS handshakes a server built without [`TcpServer::max_handshakes`] runs at once
-pub(crate) const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = match NonZeroUsize::new(16) {
-    Some(max) => max,
-    None => NonZeroUsize::MIN,
-};
+pub(crate) const DEFAULT_MAX_HANDSHAKES: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// The TLS handshakes a server runs for its new connections, at most a configured number at once
 ///

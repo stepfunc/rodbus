@@ -8,7 +8,7 @@ use core::fmt::Display;
 
 use super::read::ReadKind;
 use crate::app::error::AduParseError;
-use crate::app::types::{AddressRange, BitIterator, BitIteratorDisplay, ReadBitsRange};
+use crate::app::types::{AddressRange, BitIterator, ReadBitsRange};
 use crate::decode::AppDecodeLevel;
 
 use scursor::ReadCursor;
@@ -32,6 +32,6 @@ impl ReadKind for Bits {
     }
 
     fn display(level: AppDecodeLevel, iter: Self::Iter<'_>) -> impl Display {
-        BitIteratorDisplay::new(level, iter)
+        iter.display(level)
     }
 }

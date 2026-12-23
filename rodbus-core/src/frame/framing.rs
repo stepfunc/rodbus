@@ -4,18 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::fmt::Write;
+use core::fmt::{from_fn, Write};
 use core::ops::Range;
 
 use crate::app::error::FrameParseError;
 use crate::app::exception::ExceptionCode;
 use crate::app::function::{as_exception, FunctionCode};
-use crate::app::traits::{FormatError, Loggable, LoggableDisplay, Serialize};
+use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::{DecodeLevel, FrameDecodeLevel};
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::mbap::{MbapDisplay, MbapHeader, MbapParser};
+use crate::frame::mbap::{display_mbap, MbapHeader, MbapParser};
 use crate::frame::rtu::DiscardReason;
 
 use scursor::WriteCursor;
@@ -265,15 +265,12 @@ impl FrameType {
     fn log(&self, direction: &str, level: FrameDecodeLevel, bytes: &[u8]) {
         match self {
             FrameType::Mbap(header) => {
-                info!(
-                    "MBAP {direction} - {}",
-                    MbapDisplay::new(level, *header, bytes)
-                );
+                info!("MBAP {direction} - {}", display_mbap(level, *header, bytes));
             }
             FrameType::Rtu(dest, crc) => {
                 info!(
                     "RTU {direction} - {}",
-                    crate::frame::rtu::RtuDisplay::new(level, *dest, bytes, *crc)
+                    crate::frame::rtu::display_rtu(level, *dest, bytes, *crc)
                 );
             }
         }
@@ -340,7 +337,7 @@ impl TxLog for DecodeLevel {
             info!(
                 "PDU TX - {} {}",
                 function,
-                LoggableDisplay::new(body, pdu_body, self.application)
+                from_fn(|f| body.log(pdu_body, self.application, f))
             );
         }
 

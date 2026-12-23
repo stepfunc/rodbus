@@ -324,27 +324,10 @@ impl<S: Completions> Loggable for RequestDetails<S> {
         level: AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        write!(f, "{}", RequestDetailsDisplay::new(level, self))
-    }
-}
-
-struct RequestDetailsDisplay<'a, S: Completions> {
-    request: &'a RequestDetails<S>,
-    level: AppDecodeLevel,
-}
-
-impl<'a, S: Completions> RequestDetailsDisplay<'a, S> {
-    fn new(level: AppDecodeLevel, request: &'a RequestDetails<S>) -> Self {
-        Self { request, level }
-    }
-}
-
-impl<S: Completions> core::fmt::Display for RequestDetailsDisplay<'_, S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        if !self.level.data_headers() {
+        if !level.data_headers() {
             return Ok(());
         }
-        match self.request {
+        match self {
             RequestDetails::ReadCoils(details) | RequestDetails::ReadDiscreteInputs(details) => {
                 write!(f, "{}", details.request.get())
             }
@@ -354,8 +337,8 @@ impl<S: Completions> core::fmt::Display for RequestDetailsDisplay<'_, S> {
             }
             RequestDetails::WriteSingleCoil(details) => write!(f, "{}", details.request),
             RequestDetails::WriteSingleRegister(details) => write!(f, "{}", details.request),
-            RequestDetails::WriteMultipleCoils(details) => details.request.log(self.level, f),
-            RequestDetails::WriteMultipleRegisters(details) => details.request.log(self.level, f),
+            RequestDetails::WriteMultipleCoils(details) => details.request.log(level, f),
+            RequestDetails::WriteMultipleRegisters(details) => details.request.log(level, f),
         }
     }
 }
