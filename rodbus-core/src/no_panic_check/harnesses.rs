@@ -185,7 +185,7 @@ fn framed<T: Serialize>(
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
         Ok(info) => {
-            core::hint::black_box(info.pdu_body);
+            core::hint::black_box(info.pdu);
             cursor.position()
         }
         Err(_) => 0,

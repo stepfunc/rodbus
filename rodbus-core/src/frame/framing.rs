@@ -279,16 +279,13 @@ impl FrameType {
 pub(crate) struct FrameInfo {
     /// Information about the frame header
     pub(crate) frame_type: FrameType,
-    /// Range that represents where the PDU body (after function) resides within the buffer
-    pub(crate) pdu_body: Range<usize>,
+    /// Where the PDU, the function code and the body, resides within the buffer
+    pub(crate) pdu: Range<usize>,
 }
 
 impl FrameInfo {
-    pub(crate) fn new(frame_type: FrameType, pdu_body: Range<usize>) -> Self {
-        Self {
-            frame_type,
-            pdu_body,
-        }
+    pub(crate) fn new(frame_type: FrameType, pdu: Range<usize>) -> Self {
+        Self { frame_type, pdu }
     }
 }
 
@@ -388,8 +385,9 @@ impl FrameWriter {
         let info = format(&mut cursor, header, function, body)?;
         let len = cursor.position();
 
+        let pdu = self.buffer.get(info.pdu).unwrap_or_default();
         if level.application.enabled() {
-            let pdu_body = self.buffer.get(info.pdu_body).unwrap_or_default();
+            let pdu_body = pdu.get(1..).unwrap_or_default();
             info!(
                 "PDU TX - {} {}",
                 function,
@@ -397,7 +395,7 @@ impl FrameWriter {
             );
         }
         if level.frame.enabled() {
-            info.frame_type.log("TX", level.frame, self.frame(len));
+            info.frame_type.log("TX", level.frame, pdu);
         }
 
         Ok(len)

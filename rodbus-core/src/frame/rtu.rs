@@ -499,19 +499,19 @@ pub(crate) fn format_rtu_pdu<T: Serialize>(
 ) -> Result<FrameInfo, FormatError> {
     let start_frame = cursor.position();
     cursor.write_u8(destination.value())?;
+    let start_pdu = cursor.position();
     cursor.write_u8(function.get_value())?;
-    let start_pdu_body = cursor.position();
     msg.serialize(cursor)?;
-    let end_pdu_body = cursor.position();
+    let end_pdu = cursor.position();
     // Write the CRC
     let crc = crc(cursor
-        .get(start_frame..end_pdu_body)
+        .get(start_frame..end_pdu)
         .ok_or(InternalError::BadSeekOperation)?);
     cursor.write_u16_le(crc)?;
 
     Ok(FrameInfo::new(
         FrameType::Rtu(destination, crc),
-        start_pdu_body..end_pdu_body,
+        start_pdu..end_pdu,
     ))
 }
 

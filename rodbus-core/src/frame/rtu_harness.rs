@@ -247,10 +247,10 @@ pub(super) fn assert_frame_formatting(
         FrameType::Rtu(x, y) => assert_eq!((x, y), (destination, crc)),
         FrameType::Mbap(_) => panic!("not an RTU frame"),
     }
-    // after the unit id and function code, before the CRC
+    // after the unit id, before the CRC
     assert_eq!(
-        info.pdu_body,
-        offset.checked_add(2).unwrap()..end.checked_sub(2).unwrap()
+        info.pdu,
+        offset.checked_add(1).unwrap()..end.checked_sub(2).unwrap()
     );
     buffer[offset..end].to_vec()
 }

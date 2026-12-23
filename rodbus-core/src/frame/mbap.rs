@@ -131,7 +131,6 @@ pub(crate) fn format_mbap<T: Serialize>(
 
     let start_function = cursor.position();
     cursor.write_u8(function.get_value())?;
-    let start_pdu_body = cursor.position();
     msg.serialize(cursor)?;
     let end_pdu = cursor.position();
 
@@ -156,7 +155,7 @@ pub(crate) fn format_mbap<T: Serialize>(
 
     Ok(FrameInfo::new(
         FrameType::Mbap(header),
-        start_pdu_body..end_pdu,
+        start_function..end_pdu,
     ))
 }
 

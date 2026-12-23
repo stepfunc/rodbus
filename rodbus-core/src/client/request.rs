@@ -22,6 +22,7 @@ use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
 use crate::decode::AppDecodeLevel;
 use crate::driver::EndReason;
+use crate::frame::FunctionField;
 
 /// One request, and where its result goes
 ///
@@ -162,7 +163,7 @@ impl<S: Completions> Request<S> {
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
         let function = self.details.function();
-        match Self::body(payload, function) {
+        match Self::body(payload, function, decode) {
             Ok(body) => self.details.handle_response(body, function, decode),
             Err(err) => {
                 self.details.fail(err);
@@ -203,7 +204,11 @@ impl<S: Completions> Request<S> {
     }
 
     /// What follows the function code of the response in `payload`, which must be `expected`
-    fn body(payload: &[u8], expected: FunctionCode) -> Result<ReadCursor<'_>, RequestError> {
+    fn body(
+        payload: &[u8],
+        expected: FunctionCode,
+        decode: AppDecodeLevel,
+    ) -> Result<ReadCursor<'_>, RequestError> {
         let mut cursor = ReadCursor::new(payload);
         let function = cursor
             .read_u8()
@@ -211,7 +216,7 @@ impl<S: Completions> Request<S> {
             .map_err(AduParseError::from)?;
 
         if function != expected.get_value() {
-            return Err(Self::get_error_for(function, expected, cursor));
+            return Err(Self::get_error_for(function, expected, cursor, decode));
         }
         Ok(cursor)
     }
@@ -220,6 +225,7 @@ impl<S: Completions> Request<S> {
         function: u8,
         expected_function: FunctionCode,
         mut cursor: ReadCursor,
+        decode: AppDecodeLevel,
     ) -> RequestError {
         if function != expected_function.as_error() {
             debug!(
@@ -242,11 +248,10 @@ impl<S: Completions> Request<S> {
             debug!("invalid modbus exception");
             return AduParseError::TrailingBytes(cursor.remaining()).into();
         }
-        debug!(
-            "PDU RX - Modbus exception {:?} ({:#04X})",
-            exception,
-            u8::from(exception)
-        );
+        if decode.enabled() {
+            let function = FunctionField::Exception(expected_function);
+            info!("PDU RX - {} {:?}", function, exception);
+        }
         exception.into()
     }
 }
@@ -323,9 +328,6 @@ impl<S: Completions> Loggable for RequestDetails<S> {
         level: AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        if !level.data_headers() {
-            return Ok(());
-        }
         match self {
             RequestDetails::ReadCoils(details) | RequestDetails::ReadDiscreteInputs(details) => {
                 write!(f, "{}", details.request.get())

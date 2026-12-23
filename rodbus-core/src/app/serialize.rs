@@ -12,18 +12,6 @@ use crate::server::response::{BitWriter, RegisterWriter};
 
 use scursor::{ReadCursor, WriteCursor};
 
-/// Write `value` when `level` shows data headers
-fn log_header<T: core::fmt::Display>(
-    value: &T,
-    level: crate::decode::AppDecodeLevel,
-    f: &mut core::fmt::Formatter,
-) -> core::fmt::Result {
-    if level.data_headers() {
-        write!(f, "{value}")?;
-    }
-    Ok(())
-}
-
 impl Serialize for AddressRange {
     fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
         cur.write_u16_be(self.start())?;
@@ -36,10 +24,10 @@ impl Loggable for AddressRange {
     fn log(
         &self,
         _payload: &[u8],
-        level: crate::decode::AppDecodeLevel,
+        _level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        log_header(self, level, f)
+        write!(f, "{self}")
     }
 }
 
@@ -73,10 +61,10 @@ where
     fn log(
         &self,
         _payload: &[u8],
-        level: crate::decode::AppDecodeLevel,
+        _level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        log_header(self, level, f)
+        write!(f, "{self}")
     }
 }
 
@@ -135,18 +123,11 @@ where
         level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        if level.data_headers() {
-            let mut cursor = ReadCursor::new(payload);
-
-            let iterator = match BitIterator::parse_counted(self.range.get(), &mut cursor) {
-                Ok(it) => it,
-                Err(_) => return Ok(()),
-            };
-
-            write!(f, "{}", iterator.display(level))?;
+        let mut cursor = ReadCursor::new(payload);
+        match BitIterator::parse_counted(self.range.get(), &mut cursor) {
+            Ok(values) => write!(f, "{}", values.display(level)),
+            Err(_) => Ok(()),
         }
-
-        Ok(())
     }
 }
 
@@ -178,18 +159,11 @@ where
         level: crate::decode::AppDecodeLevel,
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
-        if level.data_headers() {
-            let mut cursor = ReadCursor::new(payload);
-
-            let iterator = match RegisterIterator::parse_counted(self.range.get(), &mut cursor) {
-                Ok(it) => it,
-                Err(_) => return Ok(()),
-            };
-
-            write!(f, "{}", iterator.display(level))?;
+        let mut cursor = ReadCursor::new(payload);
+        match RegisterIterator::parse_counted(self.range.get(), &mut cursor) {
+            Ok(values) => write!(f, "{}", values.display(level)),
+            Err(_) => Ok(()),
         }
-
-        Ok(())
     }
 }
 

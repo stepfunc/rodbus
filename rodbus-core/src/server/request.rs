@@ -242,37 +242,28 @@ impl From<scursor::TrailingBytes> for Rejection {
     }
 }
 
-/// What a request logs at `level`
+/// What a request logs at `level`, which isn't `Nothing`
 pub(crate) fn display_request<'a>(
     level: AppDecodeLevel,
     request: &'a Request<'a>,
 ) -> impl Display + 'a {
     from_fn(move |f| {
-        write!(f, "{}", request.get_function())?;
-
-        if level.data_headers() {
-            match request {
-                Request::ReadCoils(range) | Request::ReadDiscreteInputs(range) => {
-                    write!(f, " {}", range.get())?;
-                }
-                Request::ReadHoldingRegisters(range) | Request::ReadInputRegisters(range) => {
-                    write!(f, " {}", range.get())?;
-                }
-                Request::Write(WriteRequest::SingleCoil(request)) => {
-                    write!(f, " {request}")?;
-                }
-                Request::Write(WriteRequest::SingleRegister(request)) => {
-                    write!(f, " {request}")?;
-                }
-                Request::Write(WriteRequest::MultipleCoils(items)) => {
-                    write!(f, " {}", items.iterator.display(level))?;
-                }
-                Request::Write(WriteRequest::MultipleRegisters(items)) => {
-                    write!(f, " {}", items.iterator.display(level))?;
-                }
+        write!(f, "{} ", request.get_function())?;
+        match request {
+            Request::ReadCoils(range) | Request::ReadDiscreteInputs(range) => {
+                write!(f, "{}", range.get())
+            }
+            Request::ReadHoldingRegisters(range) | Request::ReadInputRegisters(range) => {
+                write!(f, "{}", range.get())
+            }
+            Request::Write(WriteRequest::SingleCoil(request)) => write!(f, "{request}"),
+            Request::Write(WriteRequest::SingleRegister(request)) => write!(f, "{request}"),
+            Request::Write(WriteRequest::MultipleCoils(items)) => {
+                write!(f, "{}", items.iterator.display(level))
+            }
+            Request::Write(WriteRequest::MultipleRegisters(items)) => {
+                write!(f, "{}", items.iterator.display(level))
             }
         }
-
-        Ok(())
     })
 }
