@@ -8,7 +8,7 @@ use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
 
-use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
+use crate::app::error::{AduParseError, RequestError, RequestErrorDetail, RequestErrorKind};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
@@ -163,9 +163,12 @@ impl<S: Completions> Request<S> {
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
         let function = self.details.function();
-        match Self::body(payload, function, decode) {
+        match Self::body(payload, function) {
             Ok(body) => self.details.handle_response(body, function, decode),
             Err(err) => {
+                if let (true, RequestErrorKind::Exception(ex)) = (decode.enabled(), err.kind()) {
+                    info!("PDU RX - {} {:?}", FunctionField::Exception(function), ex);
+                }
                 self.details.fail(err);
                 Err(err)
             }
@@ -204,11 +207,7 @@ impl<S: Completions> Request<S> {
     }
 
     /// What follows the function code of the response in `payload`, which must be `expected`
-    fn body(
-        payload: &[u8],
-        expected: FunctionCode,
-        decode: AppDecodeLevel,
-    ) -> Result<ReadCursor<'_>, RequestError> {
+    fn body(payload: &[u8], expected: FunctionCode) -> Result<ReadCursor<'_>, RequestError> {
         let mut cursor = ReadCursor::new(payload);
         let function = cursor
             .read_u8()
@@ -216,7 +215,7 @@ impl<S: Completions> Request<S> {
             .map_err(AduParseError::from)?;
 
         if function != expected.get_value() {
-            return Err(Self::get_error_for(function, expected, cursor, decode));
+            return Err(Self::get_error_for(function, expected, cursor));
         }
         Ok(cursor)
     }
@@ -225,7 +224,6 @@ impl<S: Completions> Request<S> {
         function: u8,
         expected_function: FunctionCode,
         mut cursor: ReadCursor,
-        decode: AppDecodeLevel,
     ) -> RequestError {
         if function != expected_function.as_error() {
             debug!(
@@ -247,10 +245,6 @@ impl<S: Completions> Request<S> {
         if !cursor.is_empty() {
             debug!("invalid modbus exception");
             return AduParseError::TrailingBytes(cursor.remaining()).into();
-        }
-        if decode.enabled() {
-            let function = FunctionField::Exception(expected_function);
-            info!("PDU RX - {} {:?}", function, exception);
         }
         exception.into()
     }

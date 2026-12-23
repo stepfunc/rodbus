@@ -295,14 +295,18 @@ impl<'a> RegisterIterator<'a> {
 }
 
 /// `range`, and each of its `values` on a line of its own if `level` shows them
-fn display_block<I>(level: AppDecodeLevel, range: AddressRange, values: I) -> impl Display
+pub(crate) fn display_block<I>(
+    level: AppDecodeLevel,
+    range: AddressRange,
+    values: I,
+) -> impl Display
 where
-    I: Iterator<Item: Display> + Copy,
+    I: Iterator<Item: Display> + Clone,
 {
     core::fmt::from_fn(move |f| {
         write!(f, "{range}")?;
         if level.data_values() {
-            for x in values {
+            for x in values.clone() {
                 write!(f, "\n{x}")?;
             }
         }

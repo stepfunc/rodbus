@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use crate::app::error::{InvalidRange, InvalidRequest};
 use crate::app::types::{
-    write_coils_byte_count, write_registers_byte_count, AddressIterator, AddressRange, Indexed,
-    LimitedRange,
+    display_block, write_coils_byte_count, write_registers_byte_count, AddressIterator,
+    AddressRange, Indexed, LimitedRange,
 };
 use crate::decode::AppDecodeLevel;
 
@@ -24,6 +24,7 @@ pub struct WriteMultiple<T> {
     values: Vec<T>,
 }
 
+#[derive(Clone)]
 pub(crate) struct WriteMultipleIterator<'a, T> {
     addresses: AddressIterator,
     values: core::slice::Iter<'a, T>,
@@ -113,13 +114,7 @@ where
         level: AppDecodeLevel,
         f: &mut core::fmt::Formatter<'_>,
     ) -> core::fmt::Result {
-        write!(f, "{}", self.range())?;
-        if level.data_values() {
-            for x in self.iter() {
-                write!(f, "\n{x}")?;
-            }
-        }
-        Ok(())
+        write!(f, "{}", display_block(level, self.range(), self.iter()))
     }
 }
 

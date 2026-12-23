@@ -246,9 +246,7 @@ impl FrameParser {
             FrameParser::Rtu(x) => x.received(frame.header.destination()),
             FrameParser::Tcp(_) => {}
         }
-        if level.enabled() {
-            frame_type.log("RX", level, frame.payload());
-        }
+        frame_type.log("RX", level, frame.payload());
     }
 }
 
@@ -261,15 +259,19 @@ pub(crate) enum FrameType {
 
 impl FrameType {
     /// Log the frame's header and `bytes`, "TX" or "RX" given by `direction`
-    fn log(&self, direction: &str, level: FrameDecodeLevel, bytes: &[u8]) {
+    /// Log a frame of this type with the PDU `pdu`, if `level` shows frames
+    fn log(&self, direction: &str, level: FrameDecodeLevel, pdu: &[u8]) {
+        if !level.enabled() {
+            return;
+        }
         match self {
             FrameType::Mbap(header) => {
-                info!("MBAP {direction} - {}", display_mbap(level, *header, bytes));
+                info!("MBAP {direction} - {}", display_mbap(level, *header, pdu));
             }
             FrameType::Rtu(dest, crc) => {
                 info!(
                     "RTU {direction} - {}",
-                    crate::frame::rtu::display_rtu(level, *dest, bytes, *crc)
+                    crate::frame::rtu::display_rtu(level, *dest, pdu, *crc)
                 );
             }
         }
@@ -394,9 +396,7 @@ impl FrameWriter {
                 from_fn(|f| body.log(pdu_body, level.application, f))
             );
         }
-        if level.frame.enabled() {
-            info.frame_type.log("TX", level.frame, pdu);
-        }
+        info.frame_type.log("TX", level.frame, pdu);
 
         Ok(len)
     }

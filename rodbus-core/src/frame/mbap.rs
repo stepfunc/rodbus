@@ -135,8 +135,9 @@ pub(crate) fn format_mbap<T: Serialize>(
     let end_pdu = cursor.position();
 
     // the PDU: the function code and the body
+    let pdu = start_function..end_pdu;
     let pdu_length = cursor
-        .get(start_function..end_pdu)
+        .get(pdu.clone())
         .ok_or(InternalError::BadSeekOperation)?
         .len();
     let header = MbapHeader {
@@ -153,10 +154,7 @@ pub(crate) fn format_mbap<T: Serialize>(
     cursor.write_u16_be(header.length_field())?;
     cursor.seek_to(end_pdu)?;
 
-    Ok(FrameInfo::new(
-        FrameType::Mbap(header),
-        start_function..end_pdu,
-    ))
+    Ok(FrameInfo::new(FrameType::Mbap(header), pdu))
 }
 
 /// What a frame with `header` and the PDU `bytes` logs at `level`
