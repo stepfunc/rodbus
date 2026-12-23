@@ -335,7 +335,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
         match state {
             ClientState::Disabled | ClientState::Connecting => {}
             ClientState::Connected => break 'connect,
-            _ => return Err("unable to connect".into()),
+            _ => return Err("the connection attempt failed".into()),
         }
     }
     Ok(channel)
@@ -363,7 +363,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
         match state {
             PortState::Disabled => {}
             PortState::Open => break 'connect,
-            _ => return Err("unable to open the serial port".into()),
+            _ => return Err("the serial port did not open".into()),
         }
     }
 
