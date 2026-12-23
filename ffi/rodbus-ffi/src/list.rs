@@ -8,7 +8,8 @@ use rodbus::constants::limits::{MAX_WRITE_COILS_COUNT, MAX_WRITE_REGISTERS_COUNT
 
 /// An empty list with room for `size_hint` values, or for the `limit` a write carries if that's less
 fn with_room<T>(size_hint: u32, limit: u16) -> Vec<T> {
-    Vec::with_capacity(size_hint.min(limit.into()) as usize)
+    let room = u16::try_from(size_hint).unwrap_or(limit).min(limit);
+    Vec::with_capacity(room.into())
 }
 
 pub struct BitList {
