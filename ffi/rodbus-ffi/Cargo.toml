@@ -20,7 +20,6 @@ tracing-subscriber = { workspace = true, features = ["json", "chrono"] }
 rodbus = { path = "../../rodbus", default-features = false, features = ["ffi"] }
 tokio = { workspace = true, features = ["rt-multi-thread"]}
 num_cpus = "1"
-sfio-promise = "0.2"
 
 [build-dependencies]
 rodbus-schema = { path = "../rodbus-schema" }

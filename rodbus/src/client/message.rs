@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::mem::DropGuard;
+
 use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
 use rodbus_core::app::{RequestError, Shutdown};
 use rodbus_core::client::{Complete, Completions};
@@ -36,7 +38,11 @@ pub(crate) trait Callback<T>:
 
 impl<F, T> Callback<T> for F where F: FnOnce(Result<T, RequestError>) + Send + Sync + 'static {}
 
-enum PromiseInner<T>
+/// The promise of a write
+///
+/// Dropped before it completes, it fails its request with `Shutdown`: a oneshot's receiver sees
+/// that no result can come, and a callback has a guard that calls it.
+pub(crate) enum Promise<T>
 where
     T: 'static,
 {
@@ -48,17 +54,11 @@ where
     Boxed(Box<dyn Callback<T>>),
 }
 
-pub(crate) struct Promise<T>
-where
-    T: 'static,
-{
-    inner: Option<PromiseInner<T>>,
-}
-
 impl<T> Promise<T>
 where
     T: 'static,
 {
+    /// A promise that calls `callback` exactly once, with `Shutdown` if it's dropped
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
         expect(dead_code, reason = "only `FfiChannel` takes callbacks")
@@ -67,27 +67,8 @@ where
     where
         F: Callback<T>,
     {
-        Self {
-            inner: Some(PromiseInner::Boxed(Box::new(callback))),
-        }
-    }
-
-    pub(crate) fn channel(tx: tokio::sync::oneshot::Sender<Result<T, RequestError>>) -> Self {
-        Self {
-            inner: Some(PromiseInner::Oneshot(tx)),
-        }
-    }
-
-    /// Deliver `result`, unless a result was delivered already
-    fn deliver(&mut self, result: Result<T, RequestError>) {
-        if let Some(inner) = self.inner.take() {
-            match inner {
-                PromiseInner::Oneshot(tx) => {
-                    tx.send(result).ok();
-                }
-                PromiseInner::Boxed(callback) => callback(result),
-            }
-        }
+        let pending = DropGuard::new(callback, |callback| callback(Err(Shutdown.into())));
+        Self::Boxed(Box::new(move |result| DropGuard::dismiss(pending)(result)))
     }
 }
 
@@ -95,8 +76,11 @@ impl<T> Complete<Result<T, RequestError>> for Promise<T>
 where
     T: 'static,
 {
-    fn complete(mut self, result: Result<T, RequestError>) {
-        self.deliver(result);
+    fn complete(self, result: Result<T, RequestError>) {
+        match self {
+            Self::Oneshot(tx) => drop(tx.send(result)),
+            Self::Boxed(callback) => callback(result),
+        }
     }
 }
 
@@ -105,16 +89,7 @@ where
     T: 'static,
 {
     fn from(tx: tokio::sync::oneshot::Sender<Result<T, RequestError>>) -> Self {
-        Self::channel(tx)
-    }
-}
-
-impl<T> Drop for Promise<T>
-where
-    T: 'static,
-{
-    fn drop(&mut self) {
-        self.deliver(Err(Shutdown.into()));
+        Self::Oneshot(tx)
     }
 }
 
@@ -145,7 +120,10 @@ type ReadSender<V> = tokio::sync::oneshot::Sender<Result<Vec<Indexed<V>>, Reques
 type ReadCallback<V> =
     Box<dyn for<'a> FnOnce(Result<<V as ReadValues>::Iter<'a>, RequestError>) + Send + Sync>;
 
-enum ReadPromiseInner<V: ReadValues> {
+/// The promise of a read, which borrows the values from their frame until it delivers them
+///
+/// Dropped before it completes, it fails its request as a [`Promise`] does.
+pub(crate) enum ReadPromise<V: ReadValues> {
     Oneshot(ReadSender<V>),
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
@@ -154,18 +132,8 @@ enum ReadPromiseInner<V: ReadValues> {
     Boxed(ReadCallback<V>),
 }
 
-/// The promise of a read, which borrows the values from their frame until it delivers them
-pub(crate) struct ReadPromise<V: ReadValues> {
-    inner: Option<ReadPromiseInner<V>>,
-}
-
-impl<V: ReadValues> Drop for ReadPromise<V> {
-    fn drop(&mut self) {
-        self.deliver(Err(Shutdown.into()));
-    }
-}
-
 impl<V: ReadValues> ReadPromise<V> {
+    /// A promise that calls `callback` exactly once, with `Shutdown` if it's dropped
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
         expect(dead_code, reason = "only `FfiChannel` takes callbacks")
@@ -174,39 +142,23 @@ impl<V: ReadValues> ReadPromise<V> {
     where
         T: for<'a> FnOnce(Result<V::Iter<'a>, RequestError>) + Send + Sync + 'static,
     {
-        Self {
-            inner: Some(ReadPromiseInner::Boxed(Box::new(callback))),
-        }
-    }
-
-    fn oneshot(tx: ReadSender<V>) -> Self {
-        Self {
-            inner: Some(ReadPromiseInner::Oneshot(tx)),
-        }
-    }
-
-    /// Deliver `result`, unless a result was delivered already
-    fn deliver(&mut self, result: Result<V::Iter<'_>, RequestError>) {
-        if let Some(inner) = self.inner.take() {
-            match inner {
-                ReadPromiseInner::Oneshot(tx) => {
-                    tx.send(result.map(Iterator::collect)).ok();
-                }
-                ReadPromiseInner::Boxed(callback) => callback(result),
-            }
-        }
+        let pending = DropGuard::new(callback, |callback| callback(Err(Shutdown.into())));
+        Self::Boxed(Box::new(move |result| DropGuard::dismiss(pending)(result)))
     }
 }
 
 impl<'a, V: ReadValues> Complete<Result<V::Iter<'a>, RequestError>> for ReadPromise<V> {
-    fn complete(mut self, result: Result<V::Iter<'a>, RequestError>) {
-        self.deliver(result);
+    fn complete(self, result: Result<V::Iter<'a>, RequestError>) {
+        match self {
+            Self::Oneshot(tx) => drop(tx.send(result.map(Iterator::collect))),
+            Self::Boxed(callback) => callback(result),
+        }
     }
 }
 
 impl<V: ReadValues> From<ReadSender<V>> for ReadPromise<V> {
     fn from(tx: ReadSender<V>) -> Self {
-        Self::oneshot(tx)
+        Self::Oneshot(tx)
     }
 }
 

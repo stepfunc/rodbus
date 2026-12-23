@@ -7,14 +7,8 @@
 use crate::ffi;
 use rodbus::{BitIterator, RegisterIterator, RequestError};
 
-impl<'a> sfio_promise::FutureType<Result<BitIterator<'a>, rodbus::RequestError>>
-    for ffi::BitReadCallback
-{
-    fn on_drop() -> Result<BitIterator<'a>, rodbus::RequestError> {
-        Err(rodbus::Shutdown.into())
-    }
-
-    fn complete(self, result: Result<BitIterator, rodbus::RequestError>) {
+impl ffi::BitReadCallback {
+    pub(crate) fn complete(self, result: Result<BitIterator, RequestError>) {
         match result {
             Ok(x) => {
                 let mut iter = crate::iterator::BitValueIterator::new(x);
@@ -27,14 +21,8 @@ impl<'a> sfio_promise::FutureType<Result<BitIterator<'a>, rodbus::RequestError>>
     }
 }
 
-impl<'a> sfio_promise::FutureType<Result<RegisterIterator<'a>, rodbus::RequestError>>
-    for ffi::RegisterReadCallback
-{
-    fn on_drop() -> Result<RegisterIterator<'a>, rodbus::RequestError> {
-        Err(rodbus::Shutdown.into())
-    }
-
-    fn complete(self, result: Result<RegisterIterator, rodbus::RequestError>) {
+impl ffi::RegisterReadCallback {
+    pub(crate) fn complete(self, result: Result<RegisterIterator, RequestError>) {
         match result {
             Ok(x) => {
                 let mut iter = crate::iterator::RegisterValueIterator::new(x);
@@ -47,12 +35,8 @@ impl<'a> sfio_promise::FutureType<Result<RegisterIterator<'a>, rodbus::RequestEr
     }
 }
 
-impl<T> sfio_promise::FutureType<Result<T, rodbus::RequestError>> for ffi::WriteCallback {
-    fn on_drop() -> Result<T, RequestError> {
-        Err(rodbus::Shutdown.into())
-    }
-
-    fn complete(self, result: Result<T, RequestError>) {
+impl ffi::WriteCallback {
+    pub(crate) fn complete<T>(self, result: Result<T, RequestError>) {
         match result {
             Ok(_) => {
                 self.on_complete(ffi::Nothing::Nothing);
