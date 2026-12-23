@@ -279,19 +279,16 @@ impl Handshakes {
         let authorizer = self.authorizer.clone();
         let timeout = handshake_timeout();
         async move {
-            match config.handle_connection(timeout, socket, authorizer).await {
-                Ok((phys, auth)) => {
-                    if let AuthorizationType::Handler(authorizer) = &auth {
-                        tracing::info!("client role of {}: {}", peer, authorizer.role);
-                    }
-                    tracing::info!("completed TLS handshake with {}", peer);
-                    Some((phys, auth, peer))
-                }
-                Err(err) => {
-                    tracing::warn!("error from {}: {}", peer, err);
-                    None
-                }
+            let (phys, auth) = config
+                .handle_connection(timeout, socket, authorizer)
+                .await
+                .inspect_err(|err| tracing::warn!("error from {}: {}", peer, err))
+                .ok()?;
+            if let AuthorizationType::Handler(authorizer) = &auth {
+                tracing::info!("client role of {}: {}", peer, authorizer.role);
             }
+            tracing::info!("completed TLS handshake with {}", peer);
+            Some((phys, auth, peer))
         }
     }
 
@@ -428,13 +425,17 @@ fn tbs_roles<'a>(tbs: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
     while !tbs.is_finished() {
         let field = AnyRef::decode(tbs)?;
         if field.tag() == EXTENSIONS {
-            AnyRef::from_der(field.value())?.sequence(|list| {
-                while !list.is_finished() {
-                    roles.extend(list.sequence(extension_role)?);
-                }
-                Ok::<_, der::Error>(())
-            })?;
+            roles.extend(AnyRef::from_der(field.value())?.sequence(extension_roles)?);
         }
+    }
+    Ok(roles)
+}
+
+/// The Modbus roles in a certificate's list of extensions
+fn extension_roles<'a>(list: &mut SliceReader<'a>) -> der::Result<Vec<&'a str>> {
+    let mut roles = Vec::new();
+    while !list.is_finished() {
+        roles.extend(list.sequence(extension_role)?);
     }
     Ok(roles)
 }
