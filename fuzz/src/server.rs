@@ -171,7 +171,7 @@ impl Memory {
         self.coils
             .get(&address)
             .copied()
-            .unwrap_or(address % 3 == 0)
+            .unwrap_or(address.is_multiple_of(3))
     }
 
     fn register(&self, address: u16) -> u16 {
@@ -196,7 +196,7 @@ impl RequestHandler for Memory {
     }
 
     fn read_discrete_input(&self, address: u16) -> Result<bool, ExceptionCode> {
-        self.check(address).map(|()| address % 5 == 0)
+        self.check(address).map(|()| address.is_multiple_of(5))
     }
 
     fn read_holding_register(&self, address: u16) -> Result<u16, ExceptionCode> {
@@ -337,7 +337,7 @@ fn answer(function: u8, body: &[u8], memory: &mut Memory, denied: u8) -> Result<
                 if function == 1 {
                     memory.coil(x)
                 } else {
-                    x % 5 == 0
+                    x.is_multiple_of(5)
                 }
             };
             reply.push(size as u8);
