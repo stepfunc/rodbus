@@ -9,6 +9,8 @@ use std::future::Future;
 use tracing::{Instrument, Span};
 
 use crate::server::RequestHandler;
+#[cfg(doc)]
+use crate::server::ServerHandle;
 use crate::tcp::server::ServerTask as TcpServerTask;
 
 /// A server's task, which serves nothing until it runs
