@@ -166,7 +166,7 @@ pub(crate) unsafe fn client_channel_read_coils(
     range: crate::ffi::AddressRange,
     callback: crate::ffi::BitReadCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
@@ -181,7 +181,7 @@ pub(crate) unsafe fn client_channel_read_discrete_inputs(
     range: crate::ffi::AddressRange,
     callback: crate::ffi::BitReadCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
@@ -196,7 +196,7 @@ pub(crate) unsafe fn client_channel_read_holding_registers(
     range: crate::ffi::AddressRange,
     callback: crate::ffi::RegisterReadCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
@@ -211,7 +211,7 @@ pub(crate) unsafe fn client_channel_read_input_registers(
     range: crate::ffi::AddressRange,
     callback: crate::ffi::RegisterReadCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     let callback = sfio_promise::wrap(callback);
     channel
@@ -226,7 +226,7 @@ pub(crate) unsafe fn client_channel_write_single_coil(
     bit: crate::ffi::BitValue,
     callback: crate::ffi::WriteCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -240,7 +240,7 @@ pub(crate) unsafe fn client_channel_write_single_register(
     register: crate::ffi::RegisterValue,
     callback: crate::ffi::WriteCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let callback = sfio_promise::wrap(callback);
     channel
         .inner
@@ -255,7 +255,7 @@ pub(crate) unsafe fn client_channel_write_multiple_coils(
     items: *mut crate::BitList,
     callback: crate::ffi::WriteCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
     let callback = sfio_promise::wrap(callback);
@@ -272,7 +272,7 @@ pub(crate) unsafe fn client_channel_write_multiple_registers(
     items: *mut crate::RegisterList,
     callback: crate::ffi::WriteCallback,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
     let callback = sfio_promise::wrap(callback);
@@ -285,7 +285,7 @@ pub(crate) unsafe fn client_channel_write_multiple_registers(
 pub(crate) unsafe fn client_channel_enable(
     channel: *mut crate::ClientChannel,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     channel.inner.enable()?;
     Ok(())
 }
@@ -293,7 +293,7 @@ pub(crate) unsafe fn client_channel_enable(
 pub(crate) unsafe fn client_channel_disable(
     channel: *mut crate::ClientChannel,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     channel.inner.disable()?;
     Ok(())
 }
@@ -302,7 +302,7 @@ pub(crate) unsafe fn client_channel_set_decode_level(
     channel: *mut crate::ClientChannel,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     channel.inner.set_decode_level(level.into())?;
     Ok(())
 }

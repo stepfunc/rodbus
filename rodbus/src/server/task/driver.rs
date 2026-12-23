@@ -247,7 +247,7 @@ impl<T: RequestHandler> Units for SessionUnits<T> {
     type Handler = T;
 
     fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = T> + '_> {
-        let handler = self.handlers.handler(id)?;
+        let handler = self.handlers.get(id)?;
         Some(SessionUnit {
             id,
             handler,
