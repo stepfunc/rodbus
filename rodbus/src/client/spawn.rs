@@ -233,7 +233,7 @@ mod tests {
     #[cfg(feature = "serial")]
     use crate::serial::client::test_util as port;
     #[cfg(feature = "serial")]
-    use crate::serial::test_util::OTHER_SETTINGS;
+    use crate::serial::test_util::other_settings;
     use crate::tcp::client::test_util::{assert_built_with, every_option, host, Event, Recorder};
 
     use super::*;
@@ -305,7 +305,7 @@ mod tests {
             let (retry, listener, recorded) = port::recorders();
             let client = rtu(
                 port::PATH,
-                OTHER_SETTINGS,
+                other_settings(),
                 max_queued_requests,
                 retry,
                 decode_every_layer(),

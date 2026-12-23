@@ -6,16 +6,18 @@
 
 use tokio_serial::{SerialPortBuilder, SerialStream};
 
-/// Number of data bits per character
+/// How many data bits a character on the line has
+///
+/// Modbus RTU needs eight, since a frame carries whole bytes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataBits {
-    /// 5 bits per character
+    /// Five data bits
     Five,
-    /// 6 bits per character
+    /// Six data bits
     Six,
-    /// 7 bits per character
+    /// Seven data bits
     Seven,
-    /// 8 bits per character
+    /// Eight data bits
     Eight,
 }
 
@@ -30,14 +32,14 @@ impl DataBits {
     }
 }
 
-/// Flow control modes
+/// How a device pauses the one sending to it
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FlowControl {
-    /// No flow control
+    /// Nothing pauses the sender
     None,
-    /// Flow control using XON/XOFF bytes
+    /// With XON and XOFF characters in the data
     Software,
-    /// Flow control using RTS/CTS signals
+    /// With the RTS and CTS lines
     Hardware,
 }
 
@@ -51,14 +53,14 @@ impl FlowControl {
     }
 }
 
-/// Parity checking modes
+/// The parity bit that lets the receiver of a character detect an error in it
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Parity {
-    /// No parity bit
+    /// Characters have no parity bit
     None,
-    /// A parity bit makes the number of 1 bits odd
+    /// The bit makes the number of ones odd
     Odd,
-    /// A parity bit makes the number of 1 bits even
+    /// The bit makes the number of ones even
     Even,
 }
 
@@ -72,7 +74,7 @@ impl Parity {
     }
 }
 
-/// Number of stop bits
+/// How many stop bits end a character
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum StopBits {
     /// One stop bit
@@ -105,11 +107,11 @@ impl StopBits {
 /// devices on the line expect that format.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SerialSettings {
-    pub(crate) baud_rate: u32,
-    pub(super) data_bits: DataBits,
-    pub(super) flow_control: FlowControl,
-    pub(super) stop_bits: StopBits,
-    pub(super) parity: Parity,
+    pub(super) baud_rate: u32,
+    data_bits: DataBits,
+    flow_control: FlowControl,
+    stop_bits: StopBits,
+    parity: Parity,
 }
 
 impl SerialSettings {
@@ -193,7 +195,7 @@ mod tests {
     use super::*;
 
     // catches a setter that sets another field or resets one, which one of the orders shows, and a
-    // setting that isn't passed to the port or is passed as another value
+    // setting that isn't passed to the port
     #[test]
     fn the_port_is_configured_with_every_setting_in_whatever_order_they_are_set() {
         let mut setters: [fn(SerialSettings) -> SerialSettings; 5] = [
@@ -217,17 +219,52 @@ mod tests {
         }
     }
 
+    // catches another default, and a value passed to the port as another
+    #[test]
+    fn the_port_is_configured_with_the_value_of_each_setting() {
+        assert_eq!(
+            SerialSettings::default().builder("port"),
+            tokio_serial::new("port", 9600)
+                .data_bits(tokio_serial::DataBits::Eight)
+                .flow_control(tokio_serial::FlowControl::None)
+                .stop_bits(tokio_serial::StopBits::One)
+                .parity(tokio_serial::Parity::None)
+        );
+        assert_eq!(
+            SerialSettings::default()
+                .data_bits(DataBits::Five)
+                .flow_control(FlowControl::Software)
+                .parity(Parity::Odd)
+                .builder("port"),
+            tokio_serial::new("port", 9600)
+                .data_bits(tokio_serial::DataBits::Five)
+                .flow_control(tokio_serial::FlowControl::Software)
+                .parity(tokio_serial::Parity::Odd)
+        );
+        assert_eq!(
+            SerialSettings::default()
+                .data_bits(DataBits::Six)
+                .builder("port"),
+            tokio_serial::new("port", 9600).data_bits(tokio_serial::DataBits::Six)
+        );
+    }
+
     /// A pseudo-terminal's other end is a real port that `open` can reach by its path
     #[cfg(unix)]
     #[tokio::test]
-    async fn open_configures_the_baud_rate() {
+    async fn open_configures_the_port() {
         use tokio_serial::SerialPort;
 
         let (_peer, port) = SerialStream::pair().unwrap();
         let path = port.name().unwrap();
 
-        let opened = open(&path, SerialSettings::default().baud_rate(19200)).unwrap();
+        let settings = SerialSettings::default()
+            .baud_rate(19200)
+            .stop_bits(StopBits::Two);
+
+        let opened = open(&path, settings).unwrap();
 
         assert_eq!(opened.baud_rate().unwrap(), 19200);
+        assert_eq!(opened.stop_bits().unwrap(), tokio_serial::StopBits::Two);
     }
 }

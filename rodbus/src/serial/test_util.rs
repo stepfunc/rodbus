@@ -14,13 +14,14 @@ use crate::serial::settings::{DataBits, FlowControl, Parity, SerialSettings, Sto
 use crate::{Period, RetryStrategy};
 
 /// Settings that all differ from their defaults
-pub(crate) const OTHER_SETTINGS: SerialSettings = SerialSettings {
-    baud_rate: 19200,
-    data_bits: DataBits::Seven,
-    flow_control: FlowControl::Hardware,
-    stop_bits: StopBits::Two,
-    parity: Parity::Even,
-};
+pub(crate) fn other_settings() -> SerialSettings {
+    SerialSettings::default()
+        .baud_rate(19200)
+        .data_bits(DataBits::Seven)
+        .flow_control(FlowControl::Hardware)
+        .stop_bits(StopBits::Two)
+        .parity(Parity::Even)
+}
 
 /// How late tokio may wake a timer: it rounds deadlines up to the next millisecond
 pub(crate) const TIMER_RESOLUTION: Duration = Duration::from_millis(1);
