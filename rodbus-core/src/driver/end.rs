@@ -30,6 +30,11 @@ impl Fault {
     pub(crate) fn max_timeouts(max: usize) -> Self {
         Self(FaultDetail::MaxTimeouts(max))
     }
+
+    /// Whether the session reached its limit of consecutive response timeouts
+    pub(crate) fn is_max_timeouts(&self) -> bool {
+        matches!(self.0, FaultDetail::MaxTimeouts(_))
+    }
 }
 
 impl From<FrameParseError> for Fault {

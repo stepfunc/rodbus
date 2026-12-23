@@ -27,12 +27,11 @@ use crate::common::phys::PhysLayer;
 /// How a session ends: the channel stopped it, or it failed
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SessionEnd {
-    /// The channel was disabled or shut down. The transport closes the port or connection without
-    /// a retry delay, then waits to be enabled or ends
+    /// The channel was disabled or shut down. The transport waits to be enabled, or ends
     Stopped(StopReason),
-    /// Reading or writing failed, or the stream ended. The transport closes the port or connection,
-    /// then waits the retry strategy's `after_disconnect` delay, failing requests meanwhile, before
-    /// opening it again
+    /// Reading or writing failed, or the stream ended. The transport waits the retry strategy's
+    /// `after_disconnect` delay, failing requests meanwhile, before opening the port or connection
+    /// again
     Io(ErrorKind),
     /// The core closed the session. The transport retries as after [`Self::Io`]
     Fault(Fault),
@@ -168,9 +167,12 @@ impl ClientLoop {
         }
     }
 
-    /// Run requests over `io`, which just opened, until the session ends. Its core goes with it,
-    /// so nothing read on `io` carries over to the next
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
+    /// Run requests over `io`, which just opened, until the session ends, and close it. The core
+    /// goes with it, so nothing read on `io` carries over to the next
+    ///
+    /// `io` is closed before the request in progress fails, since its callback can be slow. That's
+    /// why [`Self::run_client`] owns it: it's then dropped before `client` even if this future is.
+    pub(crate) async fn run(&mut self, io: PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
         let mut client = self.framing.client(clock.now());
         let end = self.run_client(&mut client, io, clock).await;
@@ -186,11 +188,11 @@ impl ClientLoop {
     async fn run_client(
         &mut self,
         client: &mut Client<Promises>,
-        io: &mut PhysLayer,
+        mut io: PhysLayer,
         clock: TokioClock,
     ) -> SessionEnd {
         loop {
-            if let Err(end) = self.step(client, io, clock).await {
+            if let Err(end) = self.step(client, &mut io, clock).await {
                 return end;
             }
             // a step can complete without waiting on anything that spends the budget
@@ -313,6 +315,7 @@ mod tests {
     use std::io::ErrorKind;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
@@ -322,6 +325,7 @@ mod tests {
     use rodbus_core::decode::AppDecodeLevel;
 
     use super::*;
+    use crate::client::message::{Promise, Request};
     use crate::client::queue::bounded;
     use crate::client::test_support::{io_error, read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
@@ -409,8 +413,7 @@ mod tests {
         fn run(mut client_loop: ClientLoop, capacity: usize) -> Self {
             let (local, peer) = tokio::io::duplex(capacity);
             let task = tokio::spawn(async move {
-                let mut phys = PhysLayer::new_duplex(local);
-                let ended = client_loop.run(&mut phys).await;
+                let ended = client_loop.run(PhysLayer::new_duplex(local)).await;
                 (ended, client_loop)
             });
             Self { peer, task }
@@ -1039,6 +1042,77 @@ mod tests {
         .await;
     }
 
+    /// What the callback of a request in progress saw
+    #[derive(Debug, PartialEq)]
+    struct Failed {
+        error: RequestErrorKind,
+        /// how many bytes the peer had received
+        received: usize,
+        closed: bool,
+    }
+
+    /// Run a session with a request in progress, then `end` it. Returns what the request's callback
+    /// saw.
+    async fn end_in_progress<F: FnOnce(&Channel, &JoinHandle<(SessionEnd, ClientLoop)>)>(
+        end: F,
+    ) -> Failed {
+        let (channel, session) = Setup::new(ClientFraming::Tcp {
+            max_timeouts: NonZeroUsize::new(1),
+        })
+        .spawn();
+        let mut peer = session.peer;
+        let (tx, failed) = oneshot::channel();
+        let callback = move |result: Result<Indexed<bool>, RequestError>| {
+            let mut received = Vec::new();
+            let read = tokio_test::task::spawn(peer.read_to_end(&mut received)).poll();
+            let closed = read.is_ready();
+            let failed = Failed {
+                error: result.unwrap_err().kind(),
+                received: received.len(),
+                closed,
+            };
+            tx.send(failed).unwrap();
+        };
+        let request = Request::write_single_coil(
+            UnitId::new(1),
+            Period::saturating(TIMEOUT),
+            Indexed::new(0, true),
+            Promise::new(callback),
+        );
+        channel.tx.send(Command::Request(request)).await.unwrap();
+        // the request is written once nothing else can run
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        end(&channel, &session.task);
+        failed.await.unwrap()
+    }
+
+    // catches a request failed before the connection is closed, which a slow callback then holds
+    // open: by the session's end, by the poll that finds the timeout limit reached, or by dropping
+    // the task
+    #[tokio::test(start_paused = true)]
+    async fn the_connection_is_closed_before_the_request_in_progress_fails() {
+        watchdog(async {
+            let failed = |error| Failed {
+                error,
+                received: 12,
+                closed: true,
+            };
+            assert_eq!(
+                end_in_progress(|channel, _| channel.disable()).await,
+                failed(RequestErrorKind::NoConnection)
+            );
+            assert_eq!(
+                end_in_progress(|_, _| ()).await,
+                failed(RequestErrorKind::ResponseTimeout)
+            );
+            assert_eq!(
+                end_in_progress(|_, task| task.abort()).await,
+                failed(RequestErrorKind::Shutdown)
+            );
+        })
+        .await;
+    }
+
     // catches a read error reported as another kind; a pipe can't fail a read, so this one runs
     // over a socket
     #[tokio::test]
@@ -1049,11 +1123,10 @@ mod tests {
                 tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
             let (mut peer, _) = accepted.unwrap();
             let (channel, mut client_loop) = Setup::tcp().build();
-            let task = tokio::spawn(async move {
-                client_loop
-                    .run(&mut PhysLayer::new_tcp(local.unwrap()))
-                    .await
-            });
+            let task =
+                tokio::spawn(
+                    async move { client_loop.run(PhysLayer::new_tcp(local.unwrap())).await },
+                );
 
             let request = read_register_within(&channel, 1, Duration::from_secs(3600));
             // closing a socket that holds unread bytes resets the connection

@@ -90,10 +90,10 @@ async fn open_and_run<C: Connection>(connection: &mut C) -> Result<(), StopReaso
     connection.client().wait_to_retry(delay).await
 }
 
-/// Run a session over `phys` and close it. `Ok` means the session failed, and nothing stopped the
+/// Run a session over `phys`, which closes it. `Ok` means the session failed, and nothing stopped the
 /// channel meanwhile: failing the session's request can call back into code that disables it.
-async fn run_session(client: &mut ClientLoop, mut phys: PhysLayer) -> Result<(), StopReason> {
-    match client.run(&mut phys).await {
+async fn run_session(client: &mut ClientLoop, phys: PhysLayer) -> Result<(), StopReason> {
+    match client.run(phys).await {
         SessionEnd::Stopped(reason) => Err(reason),
         SessionEnd::Io(_) | SessionEnd::Fault(_) => client.stop().map_or(Ok(()), Err),
     }

@@ -271,7 +271,8 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
 }
 
 // catches a count that isn't of consecutive timeouts, that only some answers reset or a frame that
-// answers nothing does, or that is off by one from the limit
+// answers nothing does, or that is off by one from the limit; and a last request that fails before
+// the session ends, or with another error than its timeout
 #[test]
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
@@ -306,9 +307,14 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     // nor is a frame from another transaction, or from another unit
     harness.receive(&mbap(8, 1, &register_value(0x1111)));
     harness.receive(&mbap(7, 2, &register_value(0x1111)));
+    assert_eq!(reads.take(), [Err(TIMED_OUT)]);
     harness.advance(TIMEOUT);
-    assert_eq!(reads.take(), [Err(TIMED_OUT), Err(TIMED_OUT)]);
-    assert_eq!(harness.closed(), Some(Fault::max_timeouts(2)));
+    let limit = Fault::max_timeouts(2);
+    assert_eq!(harness.closed(), Some(limit));
+    // the driver closes the connection before the last request fails
+    assert_eq!(reads.take(), []);
+    harness.end(EndReason::Fault(limit));
+    assert_eq!(reads.take(), [Err(TIMED_OUT)]);
 }
 
 // catches a poll that closes the session before it completes the requests answered ahead of the
