@@ -228,7 +228,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         .define_method("set_decode_level", channel.clone())?
         .param("level", common.decode_level.clone(), "Decoding level")?
         .fails_with(common.error_type.clone())?
-        .doc("Set the decoding level for the channel")?
+        .doc(doc("Set the decoding level for the channel").details("The channel takes it at its next step. The call doesn't wait for that, and has no effect once the channel has shut down."))?
         .build()?;
 
     let enable_fn = lib

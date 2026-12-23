@@ -17,7 +17,7 @@ use rodbus_core::client::{Action, Client};
 use rodbus_core::decode::DecodeLevel;
 use rodbus_core::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
 
-use crate::client::message::{Command, Promises};
+use crate::client::message::{Promises, Request};
 use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
 use crate::common::clock::{sleep, TokioClock};
@@ -82,18 +82,13 @@ impl ClientFraming {
 /// Runs a channel's sessions over the connections or ports it's given, one at a time, and answers
 /// the handles in between
 pub(crate) struct ClientLoop {
-    rx: Receiver<Command>,
+    rx: Receiver<Request>,
     pub(crate) framing: ClientFraming,
-    pub(crate) decode: DecodeLevel,
 }
 
 impl ClientLoop {
-    pub(crate) fn new(rx: Receiver<Command>, framing: ClientFraming, decode: DecodeLevel) -> Self {
-        Self {
-            rx,
-            framing,
-            decode,
-        }
+    pub(crate) fn new(rx: Receiver<Request>, framing: ClientFraming) -> Self {
+        Self { rx, framing }
     }
 
     /// What stops the channel now, if anything
@@ -110,13 +105,13 @@ impl ClientLoop {
     /// `NoConnection`
     pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {
         loop {
-            let command = tokio::select! {
-                // an enable isn't held up by the commands queued behind it
+            let request = tokio::select! {
+                // an enable isn't held up by the requests queued behind it
                 biased;
                 result = self.rx.run.enabled() => return result,
-                command = self.rx.queue.recv() => command.ok_or(Shutdown)?,
+                request = self.rx.queue.recv() => request.ok_or(Shutdown)?,
             };
-            self.apply_offline(command);
+            request.fail(EndReason::Disconnected);
         }
     }
 
@@ -129,7 +124,7 @@ impl ClientLoop {
     /// Wait for `operation`, such as an attempt to connect, meanwhile failing requests with
     /// `NoConnection`. `Err` is what stopped the channel first
     ///
-    /// The caller pins the operation, so the commands taken meanwhile don't restart it. Biased: the
+    /// The caller pins the operation, so the requests taken meanwhile don't restart it. Biased: the
     /// operation completes once, so it can't starve the queue, and a request queued by the time it
     /// completes is left there, for the session if it connected.
     pub(crate) async fn offline_until<F: Future>(
@@ -137,13 +132,13 @@ impl ClientLoop {
         mut operation: Pin<&mut F>,
     ) -> Result<F::Output, StopReason> {
         loop {
-            let command = tokio::select! {
+            let request = tokio::select! {
                 biased;
                 reason = self.rx.run.stopped() => return Err(reason),
                 output = operation.as_mut() => return Ok(output),
-                command = self.rx.queue.recv() => command.ok_or(StopReason::Shutdown)?,
+                request = self.rx.queue.recv() => request.ok_or(StopReason::Shutdown)?,
             };
-            self.apply_offline(command);
+            request.fail(EndReason::Disconnected);
         }
     }
 
@@ -191,20 +186,21 @@ impl ClientLoop {
         io: &mut PhysLayer,
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
-        client.set_decode_level(self.decode);
-        let command = match client.poll(clock.now()) {
+        let decode = *self.rx.level.borrow_and_update();
+        client.set_decode_level(decode);
+        let request = match client.poll(clock.now()) {
             Action::Transmit { tx, .. } => {
                 tokio::select! {
                     biased;
                     reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
-                    result = write_from(io, self.decode.physical, clock, tx) => result?,
+                    result = write_from(io, decode.physical, clock, tx) => result?,
                 }
                 None
             }
             Action::Wait {
                 wait: Wait::Read { read, deadline, .. },
                 ..
-            } => self.wait(io, clock, read, deadline).await?,
+            } => self.wait(io, clock, decode, read, deadline).await?,
             Action::Wait {
                 wait: Wait::Until { deadline, .. },
                 ..
@@ -217,33 +213,37 @@ impl ClientLoop {
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         };
-        if let Some(command) = command {
-            self.apply(command, client);
+        if let Some(request) = request {
+            // requests are only taken while there is room
+            if let Err(request) = client.send(request) {
+                request.fail(EndReason::Disconnected);
+            }
         }
         Ok(())
     }
 
-    /// Wait for the first of a stop, bytes to read into `read`, a command if there is room for a
-    /// request, and the deadline. Returns the command, to apply once the read no longer borrows the
-    /// core
+    /// Wait for the first of a stop, bytes to read into `read`, a request if there is room for one, a
+    /// new decode level, and the deadline. Returns the request, to send once the read no longer
+    /// borrows the core
     ///
     /// Biased, in a fixed order: the stop first, so nothing holds it off; the read before the queue,
-    /// so requests can't starve the peer, and before the deadline, so what arrived by its deadline
-    /// counts. One ready command is taken with each read, so a peer that keeps the socket readable
-    /// can't starve the handles either. A dropped read loses nothing: what was read stays in the
-    /// core.
+    /// so requests can't starve the peer, and before the level and the deadline, so what arrived by
+    /// its deadline counts, even if a new level comes with it. One ready request is taken with each
+    /// read, so a peer that keeps the socket readable can't starve the handles either; the next step
+    /// takes the level anyway. A dropped read loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
         clock: TokioClock,
+        decode: DecodeLevel,
         read: Read<'_, Client<Promises>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Command>, SessionEnd> {
+    ) -> Result<Option<Request>, SessionEnd> {
         let has_room = read.has_room();
         tokio::select! {
             biased;
             reason = self.rx.run.stopped() => Err(SessionEnd::Stopped(reason)),
-            result = read_into(io, self.decode.physical, clock, read) => {
+            result = read_into(io, decode.physical, clock, read) => {
                 result?;
                 if has_room {
                     Ok(self.rx.recv_ready().await)
@@ -251,38 +251,15 @@ impl ClientLoop {
                     Ok(None)
                 }
             }
-            command = self.rx.queue.recv(), if has_room => match command {
-                Some(command) => Ok(Some(command)),
-                None => Err(SessionEnd::Stopped(StopReason::Shutdown)),
-            },
+            // the queue and the watch close only with the last handle, whose drop is a shutdown
+            request = self.rx.queue.recv(), if has_room => {
+                request.map(Some).ok_or(SessionEnd::Stopped(StopReason::Shutdown))
+            }
+            changed = self.rx.level.changed() => {
+                changed.map(|()| None).map_err(|_| SessionEnd::Stopped(StopReason::Shutdown))
+            }
             () = clock.wait(deadline) => Ok(None),
         }
-    }
-
-    /// Hand `client` a request, or change the decode level
-    fn apply(&mut self, command: Command, client: &mut Client<Promises>) {
-        match command {
-            Command::Request(request) => {
-                // commands are only taken while there is room
-                if let Err(request) = client.send(request) {
-                    request.fail(EndReason::Disconnected);
-                }
-            }
-            Command::DecodeLevel(level) => self.set_decode_level(level),
-        }
-    }
-
-    /// Fail a request for want of a connection, or change the decode level
-    fn apply_offline(&mut self, command: Command) {
-        match command {
-            Command::Request(request) => request.fail(EndReason::Disconnected),
-            Command::DecodeLevel(level) => self.set_decode_level(level),
-        }
-    }
-
-    fn set_decode_level(&mut self, level: DecodeLevel) {
-        tracing::info!("Decode level changed: {:?}", level);
-        self.decode = level;
     }
 }
 
@@ -294,6 +271,7 @@ mod tests {
     use std::assert_matches;
     use std::future::Future;
     use std::io::ErrorKind;
+    use std::task::Poll;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::oneshot;
@@ -303,10 +281,9 @@ mod tests {
     use rodbus_core::app::{
         AddressRange, ExceptionCode, Period, RequestError, RequestErrorKind, UnitId,
     };
-    use rodbus_core::decode::AppDecodeLevel;
 
     use super::*;
-    use crate::client::message::{Promise, Request};
+    use crate::client::message::Promise;
     use crate::client::test_support::{self, io_error, read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
@@ -333,6 +310,11 @@ mod tests {
         /// How many requests the channel queues
         pub(crate) fn max_queued_requests(&self) -> usize {
             self.rx.queue.max_capacity()
+        }
+
+        /// The decode level the handles set last
+        pub(crate) fn decode_level(&self) -> DecodeLevel {
+            *self.rx.level.borrow()
         }
     }
 
@@ -370,7 +352,8 @@ mod tests {
             let (channel, mut rx) = test_support::channel(16);
             channel.enable();
             assert!(rx.run.begin());
-            (channel, ClientLoop::new(rx, self.framing, self.decode))
+            channel.set_decode_level(self.decode);
+            (channel, ClientLoop::new(rx, self.framing))
         }
 
         /// A client loop running a session, and a channel to it
@@ -777,10 +760,7 @@ mod tests {
 
             a_read_of_coils_times_out(&channel, &mut second, 2).await;
             channel.enable();
-            channel
-                .set_decode_level(decode_every_layer())
-                .await
-                .unwrap();
+            channel.set_decode_level(decode_every_layer());
             a_read_of_coils_times_out(&channel, &mut second, 3).await;
             a_read_of_coils_times_out(&channel, &mut second, 4).await;
             // a session still running ends with a shutdown instead
@@ -920,34 +900,66 @@ mod tests {
         watchdog(async {
             let (channel, mut session) = Setup::tcp().spawn();
 
-            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
-            channel.set_decode_level(level).await.unwrap();
+            channel.set_decode_level(decode_every_layer());
             channel.enable();
             a_read_of_coils_is_answered(&channel, &mut session, 0).await;
 
             channel.disable();
             let (ended, client_loop) = session.task.await.unwrap();
             assert_matches!(ended, SessionEnd::Stopped(StopReason::Disable));
-            assert_eq!(client_loop.decode, level);
+            assert_eq!(client_loop.decode_level(), decode_every_layer());
         })
         .await;
     }
 
-    // catches a loop that loses a setting it takes with a read
-    #[tokio::test(start_paused = true)]
-    async fn a_decode_level_taken_with_a_read_is_set() {
-        watchdog(async {
-            let (channel, client_loop) = Setup::tcp().build();
-            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
-            channel.set_decode_level(level).await.unwrap();
+    /// Check that the step waits, and that setting `level` ends it
+    fn assert_a_level_ends_the_wait<F>(step: F, channel: &Channel, level: DecodeLevel)
+    where
+        F: Future<Output = Result<(), SessionEnd>>,
+    {
+        let mut step = tokio_test::task::spawn(step);
+        assert!(step.poll().is_pending());
+        channel.set_decode_level(level);
+        assert!(step.is_woken());
+        assert_matches!(step.poll(), Poll::Ready(Ok(())));
+    }
 
-            // the level is queued and the frame waits on the socket before the loop first runs
-            let mut session = Session::run(client_loop, PIPE);
-            session.send(&mbap(7, 1, &COILS_ON_OFF)).await;
-            // the peer closes the connection while the session is idle
-            let (ended, client_loop) = session.hang_up().await;
-            assert_eq!(client_loop.decode, level);
-            assert_matches!(ended, SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof);
+    // catches a wait, for a request or for a response, that a new level doesn't end, so what arrives
+    // next is logged at the old one
+    #[tokio::test(start_paused = true)]
+    async fn a_new_level_ends_a_wait() {
+        let (channel, mut client_loop) = Setup::tcp().build();
+        let clock = TokioClock::new();
+        let mut client = client_loop.framing.client(clock.now());
+        let (local, _peer) = tokio::io::duplex(PIPE);
+        let mut io = PhysLayer::new_duplex(local);
+
+        let idle = client_loop.step(&mut client, &mut io, clock);
+        assert_a_level_ends_the_wait(idle, &channel, decode_every_layer());
+
+        let _request = read_coils(&channel, TIMEOUT);
+        tokio::task::yield_now().await;
+        // one step takes the request and the next writes it
+        for _ in 0..2 {
+            client_loop.step(&mut client, &mut io, clock).await.unwrap();
+        }
+        let waiting = client_loop.step(&mut client, &mut io, clock);
+        assert_a_level_ends_the_wait(waiting, &channel, DecodeLevel::nothing());
+    }
+
+    // catches a wait that looks for a new level before it reads, so the next step finds the deadline
+    // passed and times the request out
+    #[tokio::test(start_paused = true)]
+    async fn a_response_that_arrives_with_a_new_level_by_its_deadline_counts() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let request = read_coils(&channel, TIMEOUT);
+            session.expect(&mbap(0, 1, &READ_COILS)).await;
+            // the session sees all three at once
+            session.send(&mbap(0, 1, &COILS_ON_OFF)).await;
+            channel.set_decode_level(decode_every_layer());
+            tokio::time::advance(TIMEOUT).await;
+            request.await.unwrap().unwrap();
         })
         .await;
     }
@@ -1063,7 +1075,7 @@ mod tests {
             Indexed::new(0, true),
             Promise::new(callback),
         );
-        channel.tx.send(Command::Request(request)).await.unwrap();
+        channel.tx.send(request).await.unwrap();
         // the request is written once nothing else can run
         tokio::time::sleep(Duration::from_millis(1)).await;
         end(&channel, &session.task);
@@ -1152,33 +1164,20 @@ mod tests {
         watchdog(async {
             let (channel, mut client_loop) = Setup::tcp().build();
             channel.disable();
-            let task = tokio::spawn(async move {
-                let waited = client_loop.wait_for_enabled().await;
-                (waited, client_loop)
-            });
-            assert_eq!(
-                read_register(&channel, 1)
-                    .await
-                    .unwrap()
-                    .map_err(|err| err.kind()),
-                Err(RequestErrorKind::NoConnection)
-            );
-
-            let level = DecodeLevel::default().application(AppDecodeLevel::Values);
-            channel.set_decode_level(level).await.unwrap();
-            // the loop takes the setting and still waits, so it fails the next request too
-            assert_eq!(
-                read_register(&channel, 1)
-                    .await
-                    .unwrap()
-                    .map_err(|err| err.kind()),
-                Err(RequestErrorKind::NoConnection)
-            );
+            let task = tokio::spawn(async move { client_loop.wait_for_enabled().await });
+            // it still waits after it failed one
+            for _ in 0..2 {
+                assert_eq!(
+                    read_register(&channel, 1)
+                        .await
+                        .unwrap()
+                        .map_err(|err| err.kind()),
+                    Err(RequestErrorKind::NoConnection)
+                );
+            }
 
             drop(channel);
-            let (waited, client_loop) = task.await.unwrap();
-            assert_eq!(waited, Err(Shutdown));
-            assert_eq!(client_loop.decode, level);
+            assert_eq!(task.await.unwrap(), Err(Shutdown));
         })
         .await;
     }

@@ -7,36 +7,51 @@
 use std::future::Future;
 use std::num::NonZeroUsize;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use rodbus_core::app::{RequestError, Shutdown};
+use rodbus_core::decode::DecodeLevel;
 
 use crate::client::run_state::{run_state, RunControl, RunObserver};
 
 /// Create a queue from a channel's handles to its task, with the channel's run state, which starts
-/// disabled
+/// disabled, and its decode level, which starts at `level`
 ///
 /// It holds up to `capacity` items, and at most the [`tokio::sync::Semaphore::MAX_PERMITS`] that
 /// tokio supports.
-pub(crate) fn bounded<T>(capacity: NonZeroUsize) -> (Sender<T>, Receiver<T>) {
+pub(crate) fn bounded<T>(capacity: NonZeroUsize, level: DecodeLevel) -> (Sender<T>, Receiver<T>) {
     let capacity = capacity.get().min(tokio::sync::Semaphore::MAX_PERMITS);
     let (inner, queue) = mpsc::channel(capacity);
     let (control, run) = run_state();
-    (Sender { inner, control }, Receiver { run, queue })
+    let (level, observed) = watch::channel(level);
+    let sender = Sender {
+        inner,
+        control,
+        level,
+    };
+    let receiver = Receiver {
+        run,
+        level: observed,
+        queue,
+    };
+    (sender, receiver)
 }
 
-/// Sending half of [`bounded`], which also enables, disables and shuts down the channel. Dropping
-/// every clone shuts it down too
+/// Sending half of [`bounded`], which also enables, disables and shuts down the channel, and sets
+/// its decode level. Dropping every clone shuts it down too
 pub(crate) struct Sender<T> {
     inner: mpsc::Sender<T>,
     control: RunControl,
+    level: watch::Sender<DecodeLevel>,
 }
 
-/// Receiving half of [`bounded`], owned by the task: two fields, so the task can wait on both at
-/// once
+/// Receiving half of [`bounded`], owned by the task: separate fields, so the task can wait on all
+/// of them at once
 pub(crate) struct Receiver<T> {
     /// the channel's run state, as its task observes it
     pub(crate) run: RunObserver,
+    /// the decode level the handles set last
+    pub(crate) level: watch::Receiver<DecodeLevel>,
     /// what the handles sent. It gives `None` once every sender is dropped, which is a shutdown
     pub(crate) queue: mpsc::Receiver<T>,
 }
@@ -46,6 +61,7 @@ impl<T> Clone for Sender<T> {
         Self {
             inner: self.inner.clone(),
             control: self.control.clone(),
+            level: self.level.clone(),
         }
     }
 }
@@ -63,6 +79,11 @@ impl<T> Sender<T> {
     /// The channel's run state: enables it, disables it and shuts it down
     pub(crate) fn control(&self) -> &RunControl {
         &self.control
+    }
+
+    /// Set the decode level, which the task takes at its next step
+    pub(crate) fn set_decode_level(&self, level: DecodeLevel) {
+        self.level.send_replace(level);
     }
 
     /// Queue `value`, waiting for room. Fails once shutdown was requested

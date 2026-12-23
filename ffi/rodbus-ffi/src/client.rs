@@ -295,7 +295,7 @@ pub(crate) unsafe fn client_channel_set_decode_level(
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.set_decode_level(level.into())?;
+    channel.inner.set_decode_level(level.into());
     Ok(())
 }
 

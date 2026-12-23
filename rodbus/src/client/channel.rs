@@ -10,12 +10,12 @@ use std::num::NonZeroUsize;
 use tracing::{Instrument, Span};
 
 use rodbus_core::app::{
-    AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, Shutdown, UnitId,
+    AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, UnitId,
 };
 use rodbus_core::client::{LimitedWrite, WriteMultiple};
 
 use crate::client::connection::run_connection;
-use crate::client::message::{Command, Request};
+use crate::client::message::Request;
 use crate::client::queue::Sender;
 use crate::{DecodeLevel, Period};
 
@@ -26,7 +26,7 @@ pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::new(1
 /// dropped or [`Channel::shutdown`] is called.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    pub(crate) tx: Sender<Command>,
+    pub(crate) tx: Sender<Request>,
 }
 
 /// A client's task, which neither connects nor answers requests until it runs
@@ -275,9 +275,13 @@ impl Channel {
         .await
     }
 
-    /// Dynamically change the protocol decoding level of the channel
-    pub async fn set_decode_level(&self, level: DecodeLevel) -> Result<(), Shutdown> {
-        self.tx.send(Command::DecodeLevel(level)).await
+    /// Change the decode level
+    ///
+    /// The channel takes the latest level at its next step: at once while it waits, or after the
+    /// request it is writing. The call doesn't wait for that, and has no effect once the channel has
+    /// shut down.
+    pub fn set_decode_level(&self, level: DecodeLevel) {
+        self.tx.set_decode_level(level);
     }
 
     /// Queue the request `make` makes from `param`, its validated `input` and a promise that
@@ -294,7 +298,7 @@ impl Channel {
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = make(param.id, param.response_timeout, input, P::from(tx));
-        self.tx.send(Command::Request(request)).await?;
+        self.tx.send(request).await?;
         self.tx.reply(rx).await
     }
 }
@@ -306,7 +310,7 @@ mod tests {
 
     use tokio::sync::mpsc::error::TryRecvError;
 
-    use rodbus_core::app::InvalidRange;
+    use rodbus_core::app::{InvalidRange, Shutdown};
 
     use super::*;
     use crate::client::queue::Receiver;
@@ -323,32 +327,29 @@ mod tests {
     }
 
     /// A [`Channel`] with no task: the test is the receiving end of its queue
-    fn channel() -> (Channel, Receiver<Command>) {
+    fn channel() -> (Channel, Receiver<Request>) {
         test_support::channel(1)
     }
 
     /// The next request in the queue
-    async fn next_request(rx: &mut Receiver<Command>) -> Request {
-        let Some(Command::Request(request)) = rx.queue.recv().await else {
-            panic!("expected a request");
-        };
-        request
+    async fn next_request(rx: &mut Receiver<Request>) -> Request {
+        rx.queue.recv().await.unwrap()
     }
 
     /// Answers the next request in the queue with `payload`
-    async fn answer(rx: &mut Receiver<Command>, payload: &[u8]) {
+    async fn answer(rx: &mut Receiver<Request>, payload: &[u8]) {
         test_support::answer(next_request(rx).await, payload);
     }
 
     /// Takes the next request in the queue and drops it unanswered
-    async fn drop_next_request(rx: &mut Receiver<Command>) {
+    async fn drop_next_request(rx: &mut Receiver<Request>) {
         drop(next_request(rx).await);
     }
 
     /// The PDU of the request `call` queues; the request is then dropped unanswered
     async fn sent<T>(
         call: impl Future<Output = Result<T, RequestError>>,
-        rx: &mut Receiver<Command>,
+        rx: &mut Receiver<Request>,
     ) -> Vec<u8> {
         let (_, pdu) = tokio::join!(call, async { pdu(next_request(rx).await) });
         pdu
@@ -497,7 +498,7 @@ mod tests {
                 let queued = async {
                     // the request, dropped unanswered, fails the read with Shutdown
                     match rx.queue.recv().await {
-                        Some(Command::Request(request)) => test_support::unit_and_timeout(request),
+                        Some(request) => test_support::unit_and_timeout(request),
                         _ => panic!("the read queued no request"),
                     }
                 };
@@ -534,6 +535,6 @@ mod tests {
     #[test]
     fn the_future_of_a_client_fits_its_budget() {
         let (_channel, task) = TcpClient::new(HostAddr::dns("localhost".to_owned(), 502)).task();
-        assert_fits(&task.run(), 2336);
+        assert_fits(&task.run(), 2432);
     }
 }

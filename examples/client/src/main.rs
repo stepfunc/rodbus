@@ -187,23 +187,24 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
         // these commands only request the change; the listener shows the channel's state
         "ec" => {
             channel.enable();
-            print_requested(cmd, Ok(()));
+            println!("{cmd}: requested");
         }
         "dc" => {
             channel.disable();
-            print_requested(cmd, Ok(()));
+            println!("{cmd}: requested");
         }
-        "ed" => print_requested(
-            cmd,
-            channel
-                .set_decode_level(DecodeLevel::new(
-                    AppDecodeLevel::Values,
-                    FrameDecodeLevel::Header,
-                    PhysDecodeLevel::Length,
-                ))
-                .await,
-        ),
-        "dd" => print_requested(cmd, channel.set_decode_level(DecodeLevel::nothing()).await),
+        "ed" => {
+            channel.set_decode_level(DecodeLevel::new(
+                AppDecodeLevel::Values,
+                FrameDecodeLevel::Header,
+                PhysDecodeLevel::Length,
+            ));
+            println!("{cmd}: requested");
+        }
+        "dd" => {
+            channel.set_decode_level(DecodeLevel::nothing());
+            println!("{cmd}: requested");
+        }
         "rc" => {
             // ANCHOR: read_coils
             let result = channel
@@ -297,13 +298,6 @@ impl Listener<PortState> for PortStateListener {
         };
         println!("port state: {state}");
         MaybeAsync::ready(())
-    }
-}
-
-fn print_requested(cmd: &str, result: Result<(), Shutdown>) {
-    match result {
-        Ok(()) => println!("{cmd}: requested"),
-        Err(err) => println!("{cmd}: {err}"),
     }
 }
 

@@ -9,7 +9,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use rodbus_core::app::{ReadBitsRange, ReadRegistersRange};
 use rodbus_core::client::LimitedWrite;
 
-use crate::client::message::{BitsPromise, Command, Promise, RegistersPromise, Request};
+use crate::client::message::{BitsPromise, Promise, RegistersPromise, Request};
 use crate::client::queue::Sender;
 use crate::client::{Channel, RequestParam, WriteMultiple};
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 /// No semver guarantees are applied to this type.
 #[derive(Debug, Clone)]
 pub struct FfiChannel {
-    tx: Sender<Command>,
+    tx: Sender<Request>,
 }
 
 /// Errors returned on methods of the [`FfiChannel`]
@@ -59,9 +59,9 @@ impl FfiChannel {
         Ok(())
     }
 
-    /// Set the decode level for the channel
-    pub fn set_decode_level(&self, level: DecodeLevel) -> Result<(), FfiChannelError> {
-        self.send(|| Command::DecodeLevel(level))
+    /// Set the decode level, as [`Channel::set_decode_level`] does
+    pub fn set_decode_level(&self, level: DecodeLevel) {
+        self.tx.set_decode_level(level);
     }
 
     /// Read coils from the server
@@ -202,22 +202,19 @@ impl FfiChannel {
         })
     }
 
-    /// Queue the request `make` makes for the unit and timeout of `param`, as [`Self::send`] does.
-    /// `make` runs only once there is room for the request
+    /// Queue the request `make` makes for the unit and timeout of `param`. A callback only becomes a
+    /// promise, which completes it however the request ends, inside `make`, which runs only once
+    /// there is room for the request, so a refused request never calls it.
     fn queue<F>(&self, param: RequestParam, make: F) -> Result<(), FfiChannelError>
     where
         F: FnOnce(UnitId, Period) -> Request,
     {
-        self.send(|| Command::Request(make(param.id, param.response_timeout)))
-    }
-
-    /// Queue the command `build` makes. A callback only becomes a promise, which completes it
-    /// however the request ends, inside `build`, so a refused request never calls it.
-    fn send<F: FnOnce() -> Command>(&self, build: F) -> Result<(), FfiChannelError> {
-        self.tx.try_send_with(build).map_err(|err| match err {
-            TrySendError::Full(()) => FfiChannelError::ChannelFull,
-            TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
-        })
+        self.tx
+            .try_send_with(|| make(param.id, param.response_timeout))
+            .map_err(|err| match err {
+                TrySendError::Full(()) => FfiChannelError::ChannelFull,
+                TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
+            })
     }
 }
 
@@ -233,14 +230,13 @@ mod tests {
 
     use tokio::sync::mpsc::error::TryRecvError;
 
-    use rodbus_core::decode::AppDecodeLevel;
-
     use crate::server::ServerHandle;
 
     use super::*;
     use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
     use crate::client::test_support::{self, pdu, Completions};
+    use crate::common::test_support::decode_every_layer;
     use crate::Shutdown;
 
     /// An [`FfiChannelError`] in a form the tests can compare
@@ -268,17 +264,13 @@ mod tests {
     }
 
     /// An [`FfiChannel`] with no task: the test is the receiving end of its queue
-    fn channel(capacity: usize) -> (FfiChannel, Receiver<Command>) {
+    fn channel(capacity: usize) -> (FfiChannel, Receiver<Request>) {
         let (channel, rx) = test_support::channel(capacity);
         (FfiChannel::new(channel), rx)
     }
 
-    fn next_request(rx: &mut Receiver<Command>) -> Request {
-        match rx.queue.try_recv() {
-            Ok(Command::Request(request)) => request,
-            Ok(Command::DecodeLevel(_)) => panic!("expected a request, got a decode level"),
-            Err(err) => panic!("expected a request, got {err:?}"),
-        }
+    fn next_request(rx: &mut Receiver<Request>) -> Request {
+        rx.queue.try_recv().unwrap()
     }
 
     fn fill(channel: &mut FfiChannel) -> Completions<Vec<Indexed<bool>>> {
@@ -342,9 +334,9 @@ mod tests {
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
-    // catches an enable or a disable that waits behind the queue
+    // catches an enable, a disable or a decode level that waits behind the queue
     #[test]
-    fn a_full_queue_still_takes_an_enable_and_a_disable_but_not_a_decode_level() {
+    fn a_full_queue_still_takes_an_enable_a_disable_and_a_decode_level() {
         let (mut channel, mut rx) = channel(1);
         let _queued = fill(&mut channel);
 
@@ -352,19 +344,8 @@ mod tests {
         assert!(rx.run.begin());
         assert_eq!(outcome(channel.disable()), Ok(()));
         assert_eq!(rx.run.stop(), Some(StopReason::Disable));
-        assert_eq!(
-            outcome(channel.set_decode_level(DecodeLevel::nothing())),
-            Err(Rejected::ChannelFull)
-        );
-
-        // once there is room, a decode level is queued
-        let _request = next_request(&mut rx);
-        let level = DecodeLevel::default().application(AppDecodeLevel::Values);
-        assert_eq!(outcome(channel.set_decode_level(level)), Ok(()));
-        let Ok(Command::DecodeLevel(queued)) = rx.queue.try_recv() else {
-            panic!("expected a decode level");
-        };
-        assert_eq!(queued, level);
+        channel.set_decode_level(decode_every_layer());
+        assert_eq!(*rx.level.borrow(), decode_every_layer());
     }
 
     // catches a refused request that calls its callback too, and an enable or a disable that fails
