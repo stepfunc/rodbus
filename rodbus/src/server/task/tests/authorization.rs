@@ -21,24 +21,23 @@ use crate::tcp::tls::test_util::ROLE;
 /// A unit with its high bit set, above the unit most tests serve
 const UNIT: UnitId = UnitId { value: 0x87 };
 
-/// A range whose address and count both have two bytes that differ
-const RANGE: AddressRange = AddressRange {
-    start: 0x1234,
-    count: 0x0156,
-};
-
 const INDEX: u16 = 0x5678;
 
-const REQUESTS: [RequestKind; 8] = [
-    RequestKind::ReadCoils(RANGE),
-    RequestKind::ReadDiscreteInputs(RANGE),
-    RequestKind::ReadHoldingRegisters(RANGE),
-    RequestKind::ReadInputRegisters(RANGE),
-    RequestKind::WriteSingleCoil(INDEX),
-    RequestKind::WriteSingleRegister(INDEX),
-    RequestKind::WriteMultipleCoils(RANGE),
-    RequestKind::WriteMultipleRegisters(RANGE),
-];
+/// A request of each function
+fn requests() -> [RequestKind; 8] {
+    // its address and count both have two bytes that differ
+    let range = AddressRange::try_new(0x1234, 0x0156).unwrap();
+    [
+        RequestKind::ReadCoils(range),
+        RequestKind::ReadDiscreteInputs(range),
+        RequestKind::ReadHoldingRegisters(range),
+        RequestKind::ReadInputRegisters(range),
+        RequestKind::WriteSingleCoil(INDEX),
+        RequestKind::WriteSingleRegister(INDEX),
+        RequestKind::WriteMultipleCoils(range),
+        RequestKind::WriteMultipleRegisters(range),
+    ]
+}
 
 // catches a request checked by another function's method, or for another unit, address, count or
 // role, and a decision that isn't the handler's
@@ -53,7 +52,7 @@ fn each_request_is_checked_by_its_method_for_the_role_and_gets_its_decision() {
         let auth = AuthorizationType::Handler(RoleAuthorizer::new(handler, ROLE.to_string()));
         let handlers = ServerHandlerMap::single(UNIT, Values.wrap());
         let mut units = SessionUnits::new(Arc::new(handlers), auth);
-        for request in REQUESTS {
+        for request in requests() {
             let decided = units.unit(UNIT).unwrap().authorize(request);
             assert_eq!(decided, decision, "{request:?}");
             let check = Check {

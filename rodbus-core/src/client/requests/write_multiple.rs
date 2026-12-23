@@ -9,7 +9,10 @@ use alloc::vec::Vec;
 use crate::app::error::{InvalidRange, InvalidRequest, RequestError};
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::{AddressIterator, AddressRange, Indexed, LimitedRange};
+use crate::app::types::{
+    write_coils_byte_count, write_registers_byte_count, AddressIterator, AddressRange, Indexed,
+    LimitedRange,
+};
 use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
 
@@ -32,7 +35,9 @@ pub(crate) struct WriteMultipleIterator<'a, T> {
 }
 
 impl<T> WriteMultiple<T> {
-    /// Create new collection of values
+    /// The `values` to write to consecutive addresses from `start`
+    ///
+    /// Fails if there are no values, more than 65535, or values for addresses past 0xFFFF.
     pub fn try_new(start: u16, values: Vec<T>) -> Result<Self, InvalidRequest> {
         let count = match u16::try_from(values.len()) {
             Ok(x) => x,
@@ -128,7 +133,7 @@ impl LimitedWrite<bool> {
     // MODBUS Application Protocol Specification V1.1b3 6.11
     pub fn coils(write: WriteMultiple<bool>) -> Result<Self, InvalidRange> {
         Ok(Self {
-            range: write.range.of_write_coils()?,
+            range: LimitedRange::new(write.range, write_coils_byte_count)?,
             values: write.values,
         })
     }
@@ -139,7 +144,7 @@ impl LimitedWrite<u16> {
     // MODBUS Application Protocol Specification V1.1b3 6.12
     pub fn registers(write: WriteMultiple<u16>) -> Result<Self, InvalidRange> {
         Ok(Self {
-            range: write.range.of_write_registers()?,
+            range: LimitedRange::new(write.range, write_registers_byte_count)?,
             values: write.values,
         })
     }
@@ -243,11 +248,8 @@ mod tests {
     #[test]
     fn more_than_65535_values_are_rejected_with_their_count() {
         assert_eq!(
-            WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range),
-            Ok(AddressRange {
-                start: 0,
-                count: 65535
-            })
+            WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range.count()),
+            Ok(65535)
         );
         assert_eq!(
             WriteMultiple::try_new(0, vec![0u16; 65536]),

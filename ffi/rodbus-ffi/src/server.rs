@@ -96,7 +96,7 @@ impl RequestHandler for RequestHandlerWrapper {
         let mut iterator = crate::BitValueIterator::new(values.iterator);
 
         match self.write_handler.write_multiple_coils(
-            values.range.start,
+            values.range.start(),
             &mut iterator,
             &mut self.database,
         ) {
@@ -109,7 +109,7 @@ impl RequestHandler for RequestHandlerWrapper {
         let mut iterator = crate::RegisterValueIterator::new(values.iterator);
 
         match self.write_handler.write_multiple_registers(
-            values.range.start,
+            values.range.start(),
             &mut iterator,
             &mut self.database,
         ) {

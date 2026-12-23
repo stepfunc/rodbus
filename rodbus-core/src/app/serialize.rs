@@ -33,8 +33,8 @@ fn log_parsed<T: Parse + core::fmt::Display>(
 
 impl Serialize for AddressRange {
     fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
-        cur.write_u16_be(self.start)?;
-        cur.write_u16_be(self.count)?;
+        cur.write_u16_be(self.start())?;
+        cur.write_u16_be(self.count())?;
         Ok(())
     }
 }

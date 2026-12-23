@@ -164,8 +164,8 @@ impl Channel {
 
     /// Read coils from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_coils(
         &self,
         param: RequestParam,
@@ -177,8 +177,8 @@ impl Channel {
 
     /// Read discrete inputs from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_discrete_inputs(
         &self,
         param: RequestParam,
@@ -194,8 +194,8 @@ impl Channel {
 
     /// Read holding registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_holding_registers(
         &self,
         param: RequestParam,
@@ -211,8 +211,8 @@ impl Channel {
 
     /// Read input registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub async fn read_input_registers(
         &self,
         param: RequestParam,

@@ -138,10 +138,12 @@ fn range(start: u16, quantity: u16) -> Result<AddressRange, Fault> {
     if end > 0x1_0000 {
         return Err(Fault::PastTheEnd);
     }
-    Ok(AddressRange {
-        start,
-        count: quantity,
-    })
+    Ok(valid_range(start, quantity))
+}
+
+/// The range of `count` values from `start`, which the model has found valid
+fn valid_range(start: u16, count: u16) -> AddressRange {
+    AddressRange::try_new(start, count).unwrap()
 }
 
 /// How the model decodes `body` for `function`, or why it refuses it: the values it

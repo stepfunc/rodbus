@@ -66,8 +66,8 @@ impl FfiChannel {
 
     /// Read coils from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_coils<C>(
         &mut self,
         param: RequestParam,
@@ -85,8 +85,8 @@ impl FfiChannel {
 
     /// Read discrete inputs from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_discrete_inputs<C>(
         &mut self,
         param: RequestParam,
@@ -104,8 +104,8 @@ impl FfiChannel {
 
     /// Read holding registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_holding_registers<C>(
         &mut self,
         param: RequestParam,
@@ -123,8 +123,8 @@ impl FfiChannel {
 
     /// Read input registers from the server
     ///
-    /// On success, the result contains exactly `range.count` values in ascending address order
-    /// starting at `range.start`. See [`Indexed`] for details.
+    /// On success, the result contains exactly `range.count()` values in ascending address order
+    /// starting at `range.start()`. See [`Indexed`] for details.
     pub fn read_input_registers<C>(
         &mut self,
         param: RequestParam,
@@ -262,7 +262,7 @@ mod tests {
     }
 
     fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange { start, count }
+        AddressRange::try_new(start, count).unwrap()
     }
 
     /// An [`FfiChannel`] with no task: the test is the receiving end of its queue
@@ -516,47 +516,32 @@ mod tests {
     }
 
     #[test]
-    fn bad_read_ranges_are_rejected_before_queueing_without_a_callback() {
+    fn reads_past_their_limit_are_rejected_before_queueing_without_a_callback() {
         let (mut channel, mut rx) = channel(1);
 
-        let bit_cases = [
-            (range(0, 0), InvalidRange::CountOfZero),
-            (range(0xFFFF, 2), InvalidRange::AddressOverflow(0xFFFF, 2)),
-            (
-                range(0, 2001),
-                InvalidRange::CountTooLargeForType(2001, 2000),
-            ),
-        ];
-        for (range, err) in bit_cases {
-            let bits = Completions::new();
-            assert_eq!(
-                outcome(channel.read_coils(param(), range, bits.bits())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(
-                outcome(channel.read_discrete_inputs(param(), range, bits.bits())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(bits.take(), []);
-        }
+        let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
+        let bits = Completions::new();
+        assert_eq!(
+            outcome(channel.read_coils(param(), range(0, 2001), bits.bits())),
+            Err(Rejected::BadRange(too_many_bits))
+        );
+        assert_eq!(
+            outcome(channel.read_discrete_inputs(param(), range(0, 2001), bits.bits())),
+            Err(Rejected::BadRange(too_many_bits))
+        );
+        assert_eq!(bits.take(), []);
 
-        let register_cases = [
-            (range(0, 0), InvalidRange::CountOfZero),
-            (range(0xFFFF, 2), InvalidRange::AddressOverflow(0xFFFF, 2)),
-            (range(0, 126), InvalidRange::CountTooLargeForType(126, 125)),
-        ];
-        for (range, err) in register_cases {
-            let registers = Completions::new();
-            assert_eq!(
-                outcome(channel.read_holding_registers(param(), range, registers.registers())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(
-                outcome(channel.read_input_registers(param(), range, registers.registers())),
-                Err(Rejected::BadRange(err))
-            );
-            assert_eq!(registers.take(), []);
-        }
+        let too_many_registers = InvalidRange::CountTooLargeForType(126, 125);
+        let registers = Completions::new();
+        assert_eq!(
+            outcome(channel.read_holding_registers(param(), range(0, 126), registers.registers())),
+            Err(Rejected::BadRange(too_many_registers))
+        );
+        assert_eq!(
+            outcome(channel.read_input_registers(param(), range(0, 126), registers.registers())),
+            Err(Rejected::BadRange(too_many_registers))
+        );
+        assert_eq!(registers.take(), []);
 
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
