@@ -163,11 +163,15 @@ impl Pipe {
         }
     }
 
-    /// Read what is pending into the space `read` lends, unless this poll is to `skip`, and return
-    /// whether anything was pending
+    /// Read what is pending into the space `read` lends, or nothing if this poll is to `skip`, and
+    /// return whether anything was pending
     pub(crate) fn read<C: Core>(&mut self, mut read: Read<'_, C>, skip: bool) -> bool {
-        if self.pending.is_empty() || skip {
-            return !self.pending.is_empty();
+        if self.pending.is_empty() {
+            return false;
+        }
+        if skip {
+            read.received(0, self.now);
+            return true;
         }
         let chunk = match self.chunks.len() {
             0 => usize::MAX,

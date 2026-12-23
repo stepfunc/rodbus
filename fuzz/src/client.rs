@@ -107,11 +107,11 @@ enum Answer {
         seed: u8,
         length: u8,
     },
-    /// the right answer or an exception, with more after it in the same frame
-    Long {
+    /// the right answer or an exception, up to 3 bytes shorter or longer, in a valid frame
+    Resized {
         seed: u8,
         exception: bool,
-        extra: u8,
+        change: u8,
     },
 }
 
@@ -564,16 +564,17 @@ impl Harness {
                 frame[index] ^= mask;
                 frame
             }
-            Answer::Long {
+            Answer::Resized {
                 seed,
                 exception,
-                extra,
+                change,
             } => {
                 let mut pdu = match exception {
                     true => vec![call.kind.function() | 0x80, *seed],
                     false => right(seed),
                 };
-                pdu = padded(&pdu, extra % 4 + 1);
+                let length = pdu.len() + usize::from(change % 7);
+                pdu.resize(length.saturating_sub(3).min(253), *seed);
                 self.frame(tx_id, call.unit, &pdu)
             }
             Answer::Cut { seed, length } => {
