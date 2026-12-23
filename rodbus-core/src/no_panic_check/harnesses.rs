@@ -14,19 +14,20 @@
 //!   loop from any state and at any time. A step is a poll and what it asks for: writing a reply,
 //!   reading, or handling a request, from its parsing and authorization to the formatted reply,
 //!   broadcasts included
-//! - for a client: finding the frames of responses, parsing the values in one or checking its echo,
-//!   and formatting a request
+//! - a client session over the same: making one, giving it any request, any step of its I/O loop,
+//!   and ending it for any reason. A step writes a request, or reads, matches a response to its
+//!   request, parses it and completes the request with its values, an exception or a timeout
 //! - framing a request or a reply into a buffer that is too small
 //!
 //! These are outside the check:
 //!
 //! - the application's handlers and authorizer and whatever locks a handler, which `InputHandler`
-//!   and `InputUnit` stand in for. The session is generic over them, so it's proven with these
-//!   stand-ins, not with the types `rodbus` uses
+//!   and `InputUnit` stand in for, and whatever a client's results go to, which `InputSinks` stands
+//!   in for. The sessions are generic over them, so they're proven with these stand-ins, not with
+//!   the types `rodbus` uses
 //! - logging, since formatting through `tracing` can't be checked: the check links the crate
 //!   without a logging feature, so every log statement compiles to nothing
-//! - the rest of a client's session: matching a response to its request, exceptions, timeouts and
-//!   completing requests
+//! - making a request, which can allocate for the values it writes
 //! - everything in `rodbus`: its I/O loops, connections, TLS and serial ports
 //!
 //! It links the test build, which differs from the library's in this crate's test-only code.
@@ -44,29 +45,23 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("the no-panic check requires panic unwinding");
 
-use core::time::Duration;
+use core::hint::black_box;
+use core::num::NonZeroUsize;
 
-use scursor::{ReadCursor, WriteCursor};
+use scursor::WriteCursor;
 
+use crate::app::error::RequestError;
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
 use crate::app::traits::Serialize;
-use crate::app::types::{
-    AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
-};
-use crate::client::requests::write::check_echo;
+use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::client::{self, Recorded, RequestDetails, Results};
+use crate::client::{self, Client, Complete, Completions};
 use crate::decode::DecodeLevel;
-use crate::driver::{MonotonicTime, Read, Wait};
-use crate::frame::buffer::ReadBuffer;
+use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
-use crate::frame::mbap::MbapParser;
-use crate::frame::rtu::RtuParser;
-use crate::frame::{
-    format, FrameDestination, FrameHeader, FrameParser, FrameWriter, FunctionField, TxId,
-};
+use crate::frame::{format, FrameDestination, FrameHeader, FunctionField, TxId};
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
@@ -77,98 +72,6 @@ fn input() -> Vec<u8> {
     match std::env::var_os("RODBUS_NO_PANIC_INPUT") {
         Some(path) => std::fs::read(path).unwrap_or_default(),
         None => Vec::new(),
-    }
-}
-
-/// one simulated read of `chunk` into the buffer, returning how much it took
-#[no_panic::no_panic]
-fn fill(buffer: &mut ReadBuffer, chunk: &[u8]) -> usize {
-    buffer.fill(chunk)
-}
-
-/// every frame the parser finds in the buffer, returning how many
-#[no_panic::no_panic]
-fn read_frames(parser: &mut FrameParser, buffer: &mut ReadBuffer) -> usize {
-    let mut frames: usize = 0;
-    loop {
-        match parser.parse(buffer) {
-            Ok(Some((frame, frame_type))) => {
-                core::hint::black_box((frame.header, frame.payload(), frame_type));
-                frames = frames.saturating_add(1);
-            }
-            Ok(None) | Err(_) => return frames,
-        }
-    }
-}
-
-/// a frame reader given input-sized chunks of the input
-fn frames(mut parser: FrameParser, mut data: &[u8]) {
-    let mut buffer = ReadBuffer::new();
-    while let [length, rest @ ..] = data {
-        let (chunk, next) = rest
-            .split_at_checked(usize::from(*length))
-            .unwrap_or((rest, &[]));
-        core::hint::black_box(fill(&mut buffer, chunk));
-        core::hint::black_box(read_frames(&mut parser, &mut buffer));
-        data = next;
-    }
-}
-
-/// the reader of a client's responses on an RTU channel at `baud_rate`
-#[no_panic::no_panic]
-fn rtu_response_parser(baud_rate: u32) -> FrameParser {
-    FrameParser::Rtu(RtuParser::new_response_parser(baud_rate))
-}
-
-/// a read response's byte count and values as the client parses them, for a range from the input
-#[no_panic::no_panic]
-fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
-    let Ok(range) = AddressRange::try_new(start, count) else {
-        return 0;
-    };
-    let mut values: usize = 0;
-    let mut cursor = ReadCursor::new(pdu);
-    if let Ok(bits) = BitIterator::parse_counted(range, &mut cursor) {
-        for bit in bits {
-            core::hint::black_box(bit);
-            values = values.saturating_add(1);
-        }
-    }
-    let mut cursor = ReadCursor::new(pdu);
-    if let Ok(registers) = RegisterIterator::parse_counted(range, &mut cursor) {
-        for register in registers {
-            core::hint::black_box(register);
-            values = values.saturating_add(1);
-        }
-    }
-    values
-}
-
-/// a write response's echo as the client checks it, for what each kind of write sent, from the input
-#[no_panic::no_panic]
-fn write_response(start: u16, count: u16, pdu: &[u8]) -> (bool, bool, bool) {
-    let range = AddressRange::try_new(start, count)
-        .is_ok_and(|range| check_echo(ReadCursor::new(pdu), &range).is_ok());
-    let coil = Indexed::new(start, count != 0);
-    let coil = check_echo(ReadCursor::new(pdu), &coil).is_ok();
-    let register = Indexed::new(start, count);
-    let register = check_echo(ReadCursor::new(pdu), &register).is_ok();
-    (range, coil, register)
-}
-
-#[test]
-fn parsers_with_unknown_input() {
-    let data = core::hint::black_box(input());
-
-    frames(FrameParser::Tcp(MbapParser::new()), &data);
-    // the parser is checked for any baud rate, not only for this one
-    frames(rtu_response_parser(core::hint::black_box(9600)), &data);
-
-    if let [start_0, start_1, count_0, count_1, pdu @ ..] = data.as_slice() {
-        let start = u16::from_be_bytes([*start_0, *start_1]);
-        let count = u16::from_be_bytes([*count_0, *count_1]);
-        core::hint::black_box(read_response(start, count, pdu));
-        core::hint::black_box(write_response(start, count, pdu));
     }
 }
 
@@ -185,7 +88,7 @@ fn framed<T: Serialize>(
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
         Ok(info) => {
-            core::hint::black_box(info.pdu);
+            black_box(info.pdu);
             cursor.position()
         }
         Err(_) => 0,
@@ -210,13 +113,13 @@ fn written<T: Serialize>(
     len: usize,
 ) {
     for header in headers(unit_id, tx_id) {
-        core::hint::black_box(framed(header, function, body, len));
+        black_box(framed(header, function, body, len));
     }
 }
 
 /// a decode level the compiler can't know
 fn decode_level() -> DecodeLevel {
-    core::hint::black_box(DecodeLevel::nothing())
+    black_box(DecodeLevel::nothing())
 }
 
 /// a handler that reads the input (a register from each two bytes), fails past its end, and
@@ -280,17 +183,42 @@ impl RequestHandler for InputHandler {
     }
 }
 
-/// a request formatted as a client does, returning its length
-#[no_panic::no_panic]
-fn requested(
-    writer: &mut FrameWriter,
-    header: FrameHeader,
-    details: &RequestDetails<Recorded>,
-) -> usize {
-    let function = FunctionField::Valid(details.function());
-    writer
-        .format(header, function, details, decode_level())
-        .unwrap_or(0)
+/// the sinks of a client's requests, which take every value of a result
+enum InputSinks {}
+
+impl Completions for InputSinks {
+    type Sink<T: 'static> = InputSink;
+    type Bits = ValuesSink;
+    type Registers = ValuesSink;
+}
+
+/// takes a write's result
+struct InputSink;
+
+impl<T> Complete<Result<T, RequestError>> for InputSink {
+    fn complete(self, result: Result<T, RequestError>) {
+        black_box(&result);
+    }
+}
+
+/// takes a read's result, and each value in it
+struct ValuesSink;
+
+impl<T, I: Iterator<Item = Indexed<T>>> Complete<Result<I, RequestError>> for ValuesSink {
+    fn complete(self, result: Result<I, RequestError>) {
+        match result {
+            Ok(values) => {
+                // `collect` asks for it
+                black_box(values.size_hint());
+                for value in values {
+                    black_box(value);
+                }
+            }
+            Err(err) => {
+                black_box(err);
+            }
+        }
+    }
 }
 
 /// the request a client sends for `function`, with a range or values from the input
@@ -300,45 +228,45 @@ fn client_request(
     start: u16,
     count: u16,
     values: &[u8],
-) -> Option<client::Request<Recorded>> {
+) -> Option<client::Request<InputSinks>> {
     let range = AddressRange::try_new(start, count).ok();
     let timeout = Period::from_secs(1);
     let request = match function {
         FunctionCode::ReadCoils => {
             let range = ReadBitsRange::new(range?).ok()?;
-            client::Request::read_coils(unit, timeout, range, Results::new())
+            client::Request::read_coils(unit, timeout, range, ValuesSink)
         }
         FunctionCode::ReadDiscreteInputs => {
             let range = ReadBitsRange::new(range?).ok()?;
-            client::Request::read_discrete_inputs(unit, timeout, range, Results::new())
+            client::Request::read_discrete_inputs(unit, timeout, range, ValuesSink)
         }
         FunctionCode::ReadHoldingRegisters => {
             let range = ReadRegistersRange::new(range?).ok()?;
-            client::Request::read_holding_registers(unit, timeout, range, Results::new())
+            client::Request::read_holding_registers(unit, timeout, range, ValuesSink)
         }
         FunctionCode::ReadInputRegisters => {
             let range = ReadRegistersRange::new(range?).ok()?;
-            client::Request::read_input_registers(unit, timeout, range, Results::new())
+            client::Request::read_input_registers(unit, timeout, range, ValuesSink)
         }
         FunctionCode::WriteSingleCoil => {
             let coil = Indexed::new(start, count != 0);
-            client::Request::write_single_coil(unit, timeout, coil, Results::new())
+            client::Request::write_single_coil(unit, timeout, coil, InputSink)
         }
         FunctionCode::WriteSingleRegister => {
             let register = Indexed::new(start, count);
-            client::Request::write_single_register(unit, timeout, register, Results::new())
+            client::Request::write_single_register(unit, timeout, register, InputSink)
         }
         FunctionCode::WriteMultipleCoils => {
             let coils = values.iter().map(|x| x & 1 == 1).collect();
             let write = LimitedWrite::coils(WriteMultiple::try_new(start, coils).ok()?).ok()?;
-            client::Request::write_multiple_coils(unit, timeout, write, Results::new())
+            client::Request::write_multiple_coils(unit, timeout, write, InputSink)
         }
         FunctionCode::WriteMultipleRegisters => {
             let (pairs, _) = values.as_chunks::<2>();
             let registers = pairs.iter().map(|x| u16::from_be_bytes(*x)).collect();
             let write =
                 LimitedWrite::registers(WriteMultiple::try_new(start, registers).ok()?).ok()?;
-            client::Request::write_multiple_registers(unit, timeout, write, Results::new())
+            client::Request::write_multiple_registers(unit, timeout, write, InputSink)
         }
     };
     Some(request)
@@ -401,7 +329,7 @@ fn reply(
 
 #[test]
 fn writers_with_unknown_input() {
-    let data = core::hint::black_box(input());
+    let data = black_box(input());
     let [len_0, len_1, unit, tx_0, tx_1, function, exception, start_0, start_1, count_0, count_1, values @ ..] =
         data.as_slice()
     else {
@@ -415,14 +343,10 @@ fn writers_with_unknown_input() {
 
     match FunctionCode::get(*function) {
         Some(function) => {
-            let mut writer = FrameWriter::new();
             if let Some(request) = client_request(unit_id, function, start, count, values) {
                 let details = &request.details;
                 let field = FunctionField::Valid(details.function());
                 written(unit_id, tx_id, field, details, len);
-                for header in headers(unit_id, tx_id) {
-                    core::hint::black_box(requested(&mut writer, header, details));
-                }
             }
             reply(unit_id, tx_id, function, start, count, values, len);
             let field = FunctionField::Exception(function);
@@ -458,7 +382,7 @@ impl Unit for &mut InputUnit {
     type Handler = InputHandler;
 
     fn authorize(&self, request: RequestKind) -> Authorization {
-        core::hint::black_box(request);
+        black_box(request);
         self.authorization
     }
 
@@ -468,7 +392,7 @@ impl Unit for &mut InputUnit {
 }
 
 /// a read of as much of `chunk` as the session has space for, which completes at `now`
-fn read_chunk(mut read: Read<'_, Server>, chunk: &[u8], now: MonotonicTime) {
+fn read_chunk<C: Core>(mut read: Read<'_, C>, chunk: &[u8], now: MonotonicTime) {
     let mut count: usize = 0;
     for (to, from) in read.space().iter_mut().zip(chunk) {
         *to = *from;
@@ -498,68 +422,139 @@ fn session_step(
 ) {
     match server.poll(polled) {
         Action::Transmit { tx } => {
-            core::hint::black_box(tx.chunk());
+            black_box(tx.chunk());
             tx.written(done);
         }
         Action::Input { input } => {
-            core::hint::black_box(input.handle(units).is_ok());
+            black_box(input.handle(units).is_ok());
         }
         Action::Wait {
             wait: Wait::Read { read, deadline },
         } => {
-            core::hint::black_box(deadline);
+            black_box(deadline);
             read_chunk(read, chunk, done);
         }
         Action::Wait {
             wait: Wait::Until { deadline },
         } => {
-            core::hint::black_box(deadline);
+            black_box(deadline);
         }
         Action::Close { fault } => {
-            core::hint::black_box(&fault);
+            black_box(&fault);
         }
-    }
-}
-
-/// a session that reads input-sized chunks of the input, at times from the input
-fn session(mut server: Server, mut units: InputUnit, mut data: &[u8]) {
-    use core::hint::black_box;
-
-    while let [polled, done, length, rest @ ..] = data {
-        let (chunk, next) = rest
-            .split_at_checked(usize::from(*length))
-            .unwrap_or((rest, &[]));
-        let time = |ms: u8| MonotonicTime::from_elapsed(Duration::from_millis(u64::from(ms)));
-        // the step is checked for any arguments, not only for the short reads and times made here
-        session_step(
-            black_box(&mut server),
-            black_box(&mut units),
-            black_box(chunk),
-            black_box(time(*polled)),
-            black_box(time(*done)),
-        );
-        data = next;
     }
 }
 
 #[test]
 fn server_session_with_unknown_input() {
-    let data = core::hint::black_box(input());
-    let [b0, b1, b2, b3, unit, allow, values @ ..] = data.as_slice() else {
-        return;
-    };
-    let baud_rate = u32::from_be_bytes([*b0, *b1, *b2, *b3]);
-    for server in servers(baud_rate, decode_level()) {
-        let units = InputUnit {
-            id: UnitId::new(*unit),
-            handler: InputHandler {
-                values: values.to_vec(),
-            },
-            authorization: match allow {
-                0 => Authorization::Deny,
-                _ => Authorization::Allow,
-            },
+    // each call is checked for any arguments of these types, since `black_box` hides these ones
+    for mut server in servers(black_box(9600), decode_level()) {
+        let mut units = InputUnit {
+            id: UnitId::new(1),
+            handler: InputHandler { values: Vec::new() },
+            authorization: Authorization::Allow,
         };
-        session(server, units, values);
+        session_step(
+            black_box(&mut server),
+            black_box(&mut units),
+            black_box(&[]),
+            black_box(MonotonicTime::default()),
+            black_box(MonotonicTime::default()),
+        );
+    }
+}
+
+/// a session for each transport, which log at `level`
+#[no_panic::no_panic]
+fn clients(
+    baud_rate: u32,
+    opened: MonotonicTime,
+    max_timeouts: Option<NonZeroUsize>,
+    level: DecodeLevel,
+) -> [Client<InputSinks>; 2] {
+    let mut clients = [Client::tcp(max_timeouts), Client::rtu(baud_rate, opened)];
+    for client in &mut clients {
+        client.set_decode_level(level);
+    }
+    clients
+}
+
+/// one step of a client's I/O loop: a poll at `polled`, then what it asks for, done at `done`
+#[no_panic::no_panic]
+fn client_step(
+    client: &mut Client<InputSinks>,
+    chunk: &[u8],
+    polled: MonotonicTime,
+    done: MonotonicTime,
+) {
+    match client.poll(polled) {
+        client::Action::Transmit { tx } => {
+            black_box(tx.chunk());
+            tx.written(done);
+        }
+        client::Action::Wait {
+            wait: Wait::Read { read, deadline },
+        } => {
+            black_box((deadline, read.has_room()));
+            read_chunk(read, chunk, done);
+        }
+        client::Action::Wait {
+            wait: Wait::Until { deadline },
+        } => {
+            black_box(deadline);
+        }
+        client::Action::Close { fault } => {
+            black_box(&fault);
+        }
+    }
+}
+
+/// a request the client takes, or gives back to fail for `reason`
+#[no_panic::no_panic]
+fn client_send(
+    client: &mut Client<InputSinks>,
+    request: client::Request<InputSinks>,
+    reason: EndReason,
+) {
+    if let Err(request) = client.send(request) {
+        request.fail(reason);
+    }
+}
+
+/// the end of a session, for any reason
+#[no_panic::no_panic]
+fn client_end(client: Client<InputSinks>, reason: EndReason) {
+    client.end(reason);
+}
+
+#[test]
+fn client_session_with_unknown_input() {
+    // each call is checked for any arguments of these types, since `black_box` hides these ones
+    let clients = clients(
+        black_box(9600),
+        black_box(MonotonicTime::default()),
+        black_box(None),
+        decode_level(),
+    );
+    let coil = Indexed::new(0, true);
+    for mut client in clients {
+        let request = client::Request::write_single_coil(
+            UnitId::new(1),
+            Period::from_secs(1),
+            coil,
+            InputSink,
+        );
+        client_send(
+            black_box(&mut client),
+            black_box(request),
+            black_box(EndReason::Shutdown),
+        );
+        client_step(
+            black_box(&mut client),
+            black_box(&[]),
+            black_box(MonotonicTime::default()),
+            black_box(MonotonicTime::default()),
+        );
+        client_end(black_box(client), black_box(EndReason::Shutdown));
     }
 }
