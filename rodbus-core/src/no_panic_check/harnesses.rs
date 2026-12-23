@@ -14,8 +14,8 @@
 //!   loop from any state and at any time. A step is a poll and what it asks for: writing a reply,
 //!   reading, or handling a request, from its parsing and authorization to the formatted reply,
 //!   broadcasts included
-//! - for a client: finding the frames of responses, parsing the values or the echo in one, and
-//!   formatting a request
+//! - for a client: finding the frames of responses, parsing the values in one or checking its echo,
+//!   and formatting a request
 //! - framing a request or a reply into a buffer that is too small
 //!
 //! These are outside the check:
@@ -51,10 +51,11 @@ use scursor::{ReadCursor, WriteCursor};
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
-use crate::app::traits::{Parse, Serialize};
+use crate::app::traits::Serialize;
 use crate::app::types::{
     AddressRange, BitIterator, Indexed, ReadBitsRange, ReadRegistersRange, RegisterIterator, UnitId,
 };
+use crate::client::requests::write::check_echo;
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::client::{self, Recorded, RequestDetails, Results};
 use crate::decode::DecodeLevel;
@@ -143,16 +144,16 @@ fn read_response(start: u16, count: u16, pdu: &[u8]) -> usize {
     values
 }
 
-/// a write response's echo as the client parses it
+/// a write response's echo as the client checks it, for what each kind of write sent, from the input
 #[no_panic::no_panic]
-fn write_response(pdu: &[u8]) -> bool {
-    let mut cursor = ReadCursor::new(pdu);
-    let range = AddressRange::parse(&mut cursor).is_ok();
-    let mut cursor = ReadCursor::new(pdu);
-    let coil = Indexed::<bool>::parse(&mut cursor).is_ok();
-    let mut cursor = ReadCursor::new(pdu);
-    let register = Indexed::<u16>::parse(&mut cursor).is_ok();
-    range && coil && register
+fn write_response(start: u16, count: u16, pdu: &[u8]) -> (bool, bool, bool) {
+    let range = AddressRange::try_new(start, count)
+        .is_ok_and(|range| check_echo(ReadCursor::new(pdu), &range).is_ok());
+    let coil = Indexed::new(start, count != 0);
+    let coil = check_echo(ReadCursor::new(pdu), &coil).is_ok();
+    let register = Indexed::new(start, count);
+    let register = check_echo(ReadCursor::new(pdu), &register).is_ok();
+    (range, coil, register)
 }
 
 #[test]
@@ -167,7 +168,7 @@ fn parsers_with_unknown_input() {
         let start = u16::from_be_bytes([*start_0, *start_1]);
         let count = u16::from_be_bytes([*count_0, *count_1]);
         core::hint::black_box(read_response(start, count, pdu));
-        core::hint::black_box(write_response(pdu));
+        core::hint::black_box(write_response(start, count, pdu));
     }
 }
 

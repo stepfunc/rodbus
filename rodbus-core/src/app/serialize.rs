@@ -224,11 +224,11 @@ mod tests {
     use crate::app::function::FunctionCode;
     use crate::app::types::strategies::{packed_bits, packed_registers};
     use crate::app::types::{ReadBitsRange, ReadRegistersRange};
-    use crate::client::requests::write_multiple::{LimitedWrite, MultipleWriteRequest};
-    use crate::client::requests::write_single::SingleWrite;
+    use crate::client::requests::write::WriteRequest;
+    use crate::client::requests::write_multiple::LimitedWrite;
     use crate::client::WriteMultiple;
     use crate::client::{Recorded, RequestDetails, Results};
-    use crate::server::request::{Rejection, Request, WriteRequest};
+    use crate::server::request::{self, Rejection, Request};
     use crate::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
 
     fn bytes_of(value: &dyn Serialize) -> Vec<u8> {
@@ -275,12 +275,12 @@ mod tests {
         const LIMIT: u16 = 1968;
 
         fn single(write: Indexed<bool>) -> RequestDetails<Recorded> {
-            RequestDetails::WriteSingleCoil(SingleWrite::new(write, Results::new()))
+            RequestDetails::WriteSingleCoil(WriteRequest::new(write, Results::new()))
         }
 
         fn multiple(write: WriteMultiple<bool>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::coils(write).unwrap();
-            RequestDetails::WriteMultipleCoils(MultipleWriteRequest::new(write, Results::new()))
+            RequestDetails::WriteMultipleCoils(WriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.5
@@ -298,14 +298,14 @@ mod tests {
 
         fn single_written(request: Request) -> Option<Indexed<bool>> {
             match request {
-                Request::Write(WriteRequest::SingleCoil(write)) => Some(write),
+                Request::Write(request::WriteRequest::SingleCoil(write)) => Some(write),
                 _ => None,
             }
         }
 
         fn multiple_written(request: Request) -> Option<(AddressRange, Vec<Indexed<bool>>)> {
             match request {
-                Request::Write(WriteRequest::MultipleCoils(write)) => {
+                Request::Write(request::WriteRequest::MultipleCoils(write)) => {
                     Some((write.range, write.iterator.collect()))
                 }
                 _ => None,
@@ -317,12 +317,12 @@ mod tests {
         const LIMIT: u16 = 123;
 
         fn single(write: Indexed<u16>) -> RequestDetails<Recorded> {
-            RequestDetails::WriteSingleRegister(SingleWrite::new(write, Results::new()))
+            RequestDetails::WriteSingleRegister(WriteRequest::new(write, Results::new()))
         }
 
         fn multiple(write: WriteMultiple<u16>) -> RequestDetails<Recorded> {
             let write = LimitedWrite::registers(write).unwrap();
-            RequestDetails::WriteMultipleRegisters(MultipleWriteRequest::new(write, Results::new()))
+            RequestDetails::WriteMultipleRegisters(WriteRequest::new(write, Results::new()))
         }
 
         // MODBUS Application Protocol Specification V1.1b3 6.6
@@ -336,14 +336,14 @@ mod tests {
 
         fn single_written(request: Request) -> Option<Indexed<u16>> {
             match request {
-                Request::Write(WriteRequest::SingleRegister(write)) => Some(write),
+                Request::Write(request::WriteRequest::SingleRegister(write)) => Some(write),
                 _ => None,
             }
         }
 
         fn multiple_written(request: Request) -> Option<(AddressRange, Vec<Indexed<u16>>)> {
             match request {
-                Request::Write(WriteRequest::MultipleRegisters(write)) => {
+                Request::Write(request::WriteRequest::MultipleRegisters(write)) => {
                     Some((write.range, write.iterator.collect()))
                 }
                 _ => None,
