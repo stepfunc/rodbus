@@ -168,12 +168,14 @@ impl ClientLoop {
         }
     }
 
-    /// Run requests over `io`, which just opened, until the session ends. Its core goes with it,
-    /// so nothing read on `io` carries over to the next
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
+    /// Run requests over `io`, which just opened, until the session ends, and close it. The core
+    /// goes with it, so nothing read on `io` carries over to the next
+    pub(crate) async fn run(&mut self, mut io: PhysLayer) -> SessionEnd {
         let clock = TokioClock::new();
         let mut client = self.framing.client(clock.now());
-        let end = self.run_client(&mut client, io, clock).await;
+        let end = self.run_client(&mut client, &mut io, clock).await;
+        // closed before the request in progress fails, since its callback can be slow
+        drop(io);
         client.end(end.into());
         match end {
             // the application asked for it
@@ -312,7 +314,8 @@ mod tests {
     use std::future::Future;
     use std::io::ErrorKind;
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, WriteHalf};
+    use tokio::sync::oneshot;
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
@@ -322,6 +325,7 @@ mod tests {
     use rodbus_core::decode::AppDecodeLevel;
 
     use super::*;
+    use crate::client::message::{Promise, Request};
     use crate::client::queue::bounded;
     use crate::client::test_support::{io_error, read_coils, stop};
     use crate::client::{Channel, RequestParam, WriteMultiple};
@@ -409,8 +413,7 @@ mod tests {
         fn run(mut client_loop: ClientLoop, capacity: usize) -> Self {
             let (local, peer) = tokio::io::duplex(capacity);
             let task = tokio::spawn(async move {
-                let mut phys = PhysLayer::new_duplex(local);
-                let ended = client_loop.run(&mut phys).await;
+                let ended = client_loop.run(PhysLayer::new_duplex(local)).await;
                 (ended, client_loop)
             });
             Self { peer, task }
@@ -1039,6 +1042,50 @@ mod tests {
         .await;
     }
 
+    /// A session whose request in progress has a callback that tells whether the connection was
+    /// closed by then, with a channel to it and the end that the peer writes to
+    async fn request_in_progress() -> (Channel, WriteHalf<DuplexStream>, oneshot::Receiver<bool>) {
+        let (channel, session) = Setup::tcp().spawn();
+        let (mut reader, writer) = tokio::io::split(session.peer);
+        let (tx, closed) = oneshot::channel();
+        let callback = move |_: Result<Indexed<bool>, RequestError>| {
+            let mut sent = Vec::new();
+            let read = tokio_test::task::spawn(reader.read_to_end(&mut sent)).poll();
+            tx.send(read.is_ready()).ok();
+        };
+        let request = Request::write_single_coil(
+            UnitId::new(1),
+            Period::from_secs(60),
+            Indexed::new(0, true),
+            Promise::new(callback),
+        );
+        channel.tx.send(Command::Request(request)).await.unwrap();
+        // the request is written once nothing else can run
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        (channel, writer, closed)
+    }
+
+    // catches a request failed before the connection is closed, which a slow callback then holds
+    // open, however the session ends
+    #[tokio::test(start_paused = true)]
+    async fn the_connection_is_closed_before_the_request_in_progress_fails() {
+        watchdog(async {
+            let (channel, _peer, closed) = request_in_progress().await;
+            channel.disable();
+            assert_eq!(closed.await, Ok(true));
+
+            let (channel, _peer, closed) = request_in_progress().await;
+            channel.shutdown();
+            assert_eq!(closed.await, Ok(true));
+
+            let (_channel, mut peer, closed) = request_in_progress().await;
+            // not a frame: protocol id 0xCAFE
+            peer.write_all(&[0, 0, 0xCA, 0xFE, 0, 1, 1]).await.unwrap();
+            assert_eq!(closed.await, Ok(true));
+        })
+        .await;
+    }
+
     // catches a read error reported as another kind; a pipe can't fail a read, so this one runs
     // over a socket
     #[tokio::test]
@@ -1049,11 +1096,10 @@ mod tests {
                 tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
             let (mut peer, _) = accepted.unwrap();
             let (channel, mut client_loop) = Setup::tcp().build();
-            let task = tokio::spawn(async move {
-                client_loop
-                    .run(&mut PhysLayer::new_tcp(local.unwrap()))
-                    .await
-            });
+            let task =
+                tokio::spawn(
+                    async move { client_loop.run(PhysLayer::new_tcp(local.unwrap())).await },
+                );
 
             let request = read_register_within(&channel, 1, Duration::from_secs(3600));
             // closing a socket that holds unread bytes resets the connection

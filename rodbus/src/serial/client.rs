@@ -479,10 +479,7 @@ mod tests {
             channel.enable();
             task.client_loop.wait_for_enabled().await.unwrap();
             let (port, mut peer) = tokio::io::duplex(64);
-            tokio::spawn(async move {
-                let mut port = PhysLayer::new_duplex(port);
-                task.client_loop.run(&mut port).await
-            });
+            tokio::spawn(async move { task.client_loop.run(PhysLayer::new_duplex(port)).await });
             let opened = Instant::now();
 
             let (result, ()) = tokio::join!(
