@@ -198,43 +198,6 @@ impl FrameParser {
             FrameParser::Tcp(x) => x.parse(cursor),
         }
     }
-
-    /// The bytes in `buffer` are seen at `now`, before a read adds to them: an RTU parser drops a
-    /// partial frame that the line's silence ended by `now`, and times the silence anew from it
-    fn observe(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match self {
-            FrameParser::Rtu(x) => x.observe(buffer, now),
-            // MBAP frames carry their length, so time changes nothing
-            FrameParser::Tcp(_) => {}
-        }
-    }
-
-    /// `buffer` holds no whole frame: an RTU parser drops a partial frame that the line's silence
-    /// ended by `now`
-    fn expire(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
-        match self {
-            FrameParser::Rtu(x) => x.expire(buffer, now),
-            FrameParser::Tcp(_) => {}
-        }
-    }
-
-    /// A request was sent, after every whole frame in `buffer` was taken: an RTU parser drops what
-    /// is left
-    fn request_sent(&mut self, buffer: &mut ReadBuffer) {
-        match self {
-            FrameParser::Rtu(x) => x.discard_all(buffer, DiscardReason::RequestSent),
-            FrameParser::Tcp(_) => {}
-        }
-    }
-
-    /// When the line's silence will end the partial frame in `buffer`, for an RTU parser holding
-    /// one
-    fn silent_at(&self, buffer: &ReadBuffer) -> Option<MonotonicTime> {
-        match self {
-            FrameParser::Rtu(x) => x.silent_at(buffer.len()),
-            FrameParser::Tcp(_) => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -420,7 +383,10 @@ impl FramedReader {
         if count == 0 {
             return;
         }
-        self.parser.observe(&mut self.buffer, now);
+        // MBAP frames carry their length, so time changes nothing for them
+        if let FrameParser::Rtu(x) = &mut self.parser {
+            x.observe(&mut self.buffer, now);
+        }
         self.buffer.filled(count);
     }
 
@@ -436,7 +402,9 @@ impl FramedReader {
         level: DecodeLevel,
     ) -> Result<Option<Frame>, FrameParseError> {
         let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
-            self.parser.expire(&mut self.buffer, now);
+            if let FrameParser::Rtu(x) = &mut self.parser {
+                x.expire(&mut self.buffer, now);
+            }
             return Ok(None);
         };
         frame_type.log("RX", level.frame, frame.payload());
@@ -451,7 +419,9 @@ impl FramedReader {
     /// their own. A TCP reader keeps it, since the frame it starts names its request, and the bytes
     /// after it have to be found.
     pub(crate) fn request_sent(&mut self) {
-        self.parser.request_sent(&mut self.buffer);
+        if let FrameParser::Rtu(x) = &mut self.parser {
+            x.discard_all(&mut self.buffer, DiscardReason::RequestSent);
+        }
     }
 
     /// The request in `frame` was to `unit_id`, which isn't served here: on a serial line the device that
@@ -464,7 +434,10 @@ impl FramedReader {
 
     /// When the line's silence will end the partial RTU frame read so far, if there is one
     pub(crate) fn silent_at(&self) -> Option<MonotonicTime> {
-        self.parser.silent_at(&self.buffer)
+        match &self.parser {
+            FrameParser::Rtu(x) => x.silent_at(self.buffer.len()),
+            FrameParser::Tcp(_) => None,
+        }
     }
 
     /// The parser, for the RTU reader tests to inspect

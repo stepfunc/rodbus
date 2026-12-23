@@ -39,6 +39,10 @@ impl MbapHeader {
     }
 }
 
+/// What was read of the next frame
+///
+/// A header is consumed before its PDU arrives, which leaves the next read room for a whole frame.
+/// Left in the buffer until then, it would cost frames sent back to back an extra read at some sizes.
 #[derive(Clone, Copy)]
 enum ParseState {
     Begin,
