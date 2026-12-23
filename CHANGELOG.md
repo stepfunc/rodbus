@@ -40,6 +40,7 @@
 * :bug: `ServerTask::run` for a TCP or TLS server waits for its sessions to end. It could return while a handler was still running on another thread. See [#443](https://github.com/stepfunc/rodbus/pull/443).
 * :bug: A client request made just as the connection completes is sent. It could fail with `NoConnection`. See [#402](https://github.com/stepfunc/rodbus/issues/402).
 * :bug: A client request no longer hangs when the runtime of the client's task is shut down as it is made. It fails with `Shutdown`. See [#402](https://github.com/stepfunc/rodbus/issues/402).
+* :bug: A `HostAddr` made from a `SocketAddr` keeps an IPv6 address's scope, so a client can connect to a link-local address. See [#494](https://github.com/stepfunc/rodbus/pull/494).
 * :bug: In the bindings, using a client channel or a server from several threads or callbacks at once no longer breaks Rust's aliasing rules, which was undefined behavior. No failure from it is known. See [#471](https://github.com/stepfunc/rodbus/pull/471).
 * :bug: However a client's session ends, its connection or port is closed before the callback of the request in progress runs. In the bindings, a slow callback held it open. See [#463](https://github.com/stepfunc/rodbus/pull/463).
 * :bug: Bindings: enabling or disabling a client channel no longer fails when its request queue is full or after a shutdown. See [#402](https://github.com/stepfunc/rodbus/issues/402).

@@ -8,6 +8,7 @@
 
 use std::net::{AddrParseError, SocketAddr};
 use std::num::{NonZeroUsize, ParseIntError};
+use std::process::ExitCode;
 use std::str::{FromStr, ParseBoolError};
 use std::time::Duration;
 
@@ -263,18 +264,20 @@ where
 }
 
 #[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<(), Error> {
+async fn main() -> ExitCode {
     // Initialize logging
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
         .init();
 
-    if let Err(ref e) = run().await {
-        println!("error: {e}");
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
-
-    Ok(())
 }
 
 async fn run() -> Result<(), Error> {
@@ -358,9 +361,9 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
         let state = rx.recv().await.expect("should never be empty");
         tracing::info!("state: {state:?}");
         match state {
-            PortState::Disabled | PortState::Wait(_) => {}
+            PortState::Disabled => {}
             PortState::Open => break 'connect,
-            PortState::Shutdown => return Err("unable to connect".into()),
+            _ => return Err("unable to open the serial port".into()),
         }
     }
 
