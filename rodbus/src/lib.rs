@@ -12,6 +12,15 @@
     test,
     expect(clippy::disallowed_macros, reason = "tests check results with asserts")
 )]
+// keep library functions short and shallow, at the limits clippy.toml sets; tests are exempt
+#![cfg_attr(not(test), deny(clippy::too_many_lines, clippy::excessive_nesting))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::excessive_nesting,
+        reason = "tests are exempt from the nesting limit"
+    )
+)]
 // deny unwrap, expect, the panic macros, indexing, unchecked arithmetic, as conversions, the std
 // methods and types that can panic (listed in clippy.toml), output and discarded values;
 // clippy.toml allows unwrap, expect, panic and indexing in test code
