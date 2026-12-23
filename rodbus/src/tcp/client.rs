@@ -89,9 +89,9 @@ impl TcpTaskConnectionHandler {
     /// The span a client's task runs in, which names the host it connects to
     pub(crate) fn span(&self, host: &HostAddr) -> tracing::Span {
         match self {
-            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = ?host),
+            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = %host),
             #[cfg(feature = "enable-tls")]
-            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = ?host),
+            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = %host),
         }
     }
 
@@ -140,12 +140,14 @@ impl<C: Connect> TcpChannelTask<C> {
         connection_handler: &TcpTaskConnectionHandler,
     ) -> std::io::Result<PhysLayer> {
         let stream = host.connect().await?;
-        if let Ok(addr) = stream.peer_addr() {
+        let peer = stream.peer_addr();
+        stream.set_nodelay();
+        let phys = connection_handler.handle(stream, host).await?;
+        if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
         }
-        stream.set_nodelay();
-        connection_handler.handle(stream, host).await
+        Ok(phys)
     }
 
     async fn connected(&mut self) {

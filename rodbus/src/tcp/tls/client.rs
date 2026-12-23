@@ -168,12 +168,11 @@ impl TlsClientConfig {
     ) -> std::io::Result<PhysLayer> {
         match self.connect(socket).await {
             Err(HandshakeError::Timeout) => {
-                tracing::warn!(
-                    "TLS handshake with {} didn't complete within {} seconds",
-                    endpoint,
+                let msg = format!(
+                    "TLS handshake with {endpoint} didn't complete within {} seconds",
                     TLS_HANDSHAKE_TIMEOUT.as_secs()
                 );
-                Err(std::io::ErrorKind::TimedOut.into())
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, msg))
             }
             Err(HandshakeError::Failed(err)) => {
                 let msg = format!("TLS error ({endpoint}): {err}");

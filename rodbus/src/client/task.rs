@@ -175,7 +175,11 @@ impl ClientLoop {
         let mut client = self.framing.client(clock.now());
         let end = self.run_client(&mut client, io, clock).await;
         client.end(end.into());
-        tracing::warn!("ending session: {end}");
+        match end {
+            // the application asked for it
+            SessionEnd::Stopped(_) => tracing::info!("ending session: {end}"),
+            SessionEnd::Io(_) | SessionEnd::Fault(_) => tracing::warn!("ending session: {end}"),
+        }
         end
     }
 
