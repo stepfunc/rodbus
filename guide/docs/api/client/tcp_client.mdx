@@ -82,6 +82,12 @@ resolves. In Rust, pass a `HostAddr`, created with `HostAddr::ip` or `HostAddr::
 The `RetryStrategy` controls how often the client retries. After each failed connection attempt it waits, doubling the
 wait from `min_delay` up to `max_delay`; after an established connection closes, it waits `min_delay`.
 
+## Connect timeout
+
+A server that is switched off, or behind a firewall that drops packets, doesn't answer a connection attempt at all. By default the
+attempt then lasts until the operating system gives up, which can take minutes. In Rust, `TcpClient::connect_timeout` sets a shorter
+limit, which applies to each address that a DNS name resolves to.
+
 ## Maximum queued requests
 
 The channel sends one request at a time and queues the rest, up to `max_queued_requests`. When the queue is full, a request

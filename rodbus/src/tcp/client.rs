@@ -13,12 +13,12 @@ use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
 use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
+use crate::tcp::connector::TcpConnector;
 use crate::{ChannelLoggingMode, ClientOptions};
 
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
-use tokio::net::TcpStream;
 
 fn log_channel_event(mode: ChannelLoggingMode, args: std::fmt::Arguments<'_>) {
     match mode {
@@ -46,14 +46,14 @@ impl TcpClientConfig {
         }
     }
 
-    /// Create a channel, and the task that serves it by connecting to `host`
-    pub(crate) fn build<C: Connect>(self, host: C) -> (Channel, TcpChannelTask<C>) {
+    /// Create a channel, and the task that serves it by connecting through `connector`
+    pub(crate) fn build<C: Connect>(self, connector: C) -> (Channel, TcpChannelTask<C>) {
         let (tx, rx) = bounded(self.options.max_queued_requests);
         let framing = ClientFraming::Tcp {
             max_timeouts: self.options.max_timeouts,
         };
         let task = TcpChannelTask {
-            host,
+            connector,
             connect_retry: self.retry,
             connection_handler: self.connection,
             client_loop: ClientLoop::new(rx, framing, self.options.decode_level),
@@ -69,14 +69,6 @@ pub(crate) trait Connect: std::fmt::Display + Send + Sync + 'static {
     type Stream: Socket;
 
     fn connect(&self) -> impl Future<Output = std::io::Result<Self::Stream>> + Send;
-}
-
-impl Connect for HostAddr {
-    type Stream = TcpStream;
-
-    fn connect(&self) -> impl Future<Output = std::io::Result<TcpStream>> + Send {
-        self.connect_tcp()
-    }
 }
 
 pub(crate) enum TcpTaskConnectionHandler {
@@ -117,8 +109,8 @@ impl TcpTaskConnectionHandler {
     }
 }
 
-pub(crate) struct TcpChannelTask<C = HostAddr> {
-    host: C,
+pub(crate) struct TcpChannelTask<C = TcpConnector> {
+    connector: C,
     connect_retry: Box<dyn RetryStrategy>,
     connection_handler: TcpTaskConnectionHandler,
     client_loop: ClientLoop,
@@ -130,19 +122,19 @@ impl<C: Connect> TcpChannelTask<C> {
     /// Establish a connection, meanwhile failing requests with `NoConnection`. A disable or a
     /// shutdown abandons the attempt.
     async fn connect(&mut self) -> Result<std::io::Result<PhysLayer>, StopReason> {
-        let attempt = pin!(Self::establish(&self.host, &self.connection_handler));
+        let attempt = pin!(Self::establish(&self.connector, &self.connection_handler));
         self.client_loop.offline_until(attempt).await
     }
 
-    /// Connect to `host` and run the connection handler, e.g. a TLS handshake
+    /// Connect through `connector` and run the connection handler, e.g. a TLS handshake
     async fn establish(
-        host: &C,
+        connector: &C,
         connection_handler: &TcpTaskConnectionHandler,
     ) -> std::io::Result<PhysLayer> {
-        let stream = host.connect().await?;
+        let stream = connector.connect().await?;
         let peer = stream.peer_addr();
         stream.set_nodelay();
-        let phys = connection_handler.handle(stream, host).await?;
+        let phys = connection_handler.handle(stream, connector).await?;
         if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
@@ -297,16 +289,18 @@ pub(crate) mod test_util {
         }
     }
 
-    /// Check that `client`, a client of [`host`], builds a task with `options` that connects as
-    /// `mode` says, and whose retry strategy and listener are the [`Recorder`] of `events`
+    /// Check that `client`, a client of [`host`], builds a task with `options` and `connect_timeout`
+    /// that connects as `mode` says, and whose retry strategy and listener are the [`Recorder`] of `events`
     pub(crate) async fn assert_built_with(
         client: TcpClient,
         mut events: mpsc::UnboundedReceiver<Event>,
         options: ClientOptions,
+        connect_timeout: Option<Period>,
         mode: &str,
     ) {
         let (_channel, mut task) = client.build();
-        assert_eq!(task.host, host());
+        assert_eq!(task.connector.host, host());
+        assert_eq!(task.connector.timeout, connect_timeout);
         assert_eq!(task.connection_handler.mode(), mode);
         assert_eq!(
             task.client_loop.max_queued_requests(),
@@ -799,7 +793,7 @@ mod tests {
     }
 
     // catches another default of any option but the listener: a queue of another capacity, a limit
-    // on response timeouts, another decode level or logging mode, TLS, and other retry delays or a
+    // on response timeouts or on connecting, another decode level or logging mode, TLS, and other retry delays or a
     // strategy already advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
@@ -809,6 +803,7 @@ mod tests {
         assert_eq!(max_timeouts(&task.client_loop), None);
         assert_eq!(task.client_loop.decode, DecodeLevel::default());
         assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
+        assert_eq!(task.connector.timeout, None);
         assert_eq!(task.connection_handler.mode(), "plain");
         assert_default_retry(task.connect_retry);
     }
@@ -819,6 +814,7 @@ mod tests {
     async fn the_task_has_every_option_in_whatever_order_they_are_set() {
         type Setter = fn(TcpClient, &Recorder) -> TcpClient;
         const TIMEOUTS: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+        const CONNECT: Period = Period::from_secs(7);
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
         let mode = if cfg!(feature = "enable-tls") {
             "TLS"
@@ -829,6 +825,7 @@ mod tests {
             |client, recorder| client.retry(Box::new(recorder.clone())),
             |client, recorder| client.listener(Box::new(recorder.clone())),
             |client, _| client.decode_level(every_option().decode_level),
+            |client, _| client.connect_timeout(CONNECT),
             |client, _| client.max_queued_requests(QUEUED),
             |client, _| client.max_response_timeouts(TIMEOUTS),
             |client, _| client.channel_logging(ChannelLoggingMode::StateChanges),
@@ -840,7 +837,7 @@ mod tests {
             let client = setters
                 .iter()
                 .fold(in_memory(), |client, set| set(client, &recorder));
-            assert_built_with(client, events, every_option(), mode).await;
+            assert_built_with(client, events, every_option(), Some(CONNECT), mode).await;
             setters.reverse();
         }
     }

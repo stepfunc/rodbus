@@ -52,10 +52,14 @@ impl HostAddr {
         }
     }
 
-    pub(crate) async fn connect_tcp(&self) -> std::io::Result<tokio::net::TcpStream> {
+    /// The addresses of the host, in the order to try them, which are looked up for a DNS name
+    pub(crate) async fn resolve(&self) -> std::io::Result<Vec<SocketAddr>> {
         match &self.addr {
-            HostType::Dns(x) => tokio::net::TcpStream::connect((x.as_str(), self.port)).await,
-            HostType::IpAddr(x) => tokio::net::TcpStream::connect((*x, self.port)).await,
+            HostType::Dns(x) => {
+                let addrs = tokio::net::lookup_host((x.as_str(), self.port)).await?;
+                Ok(addrs.collect())
+            }
+            HostType::IpAddr(x) => Ok(vec![SocketAddr::new(*x, self.port)]),
         }
     }
 }
