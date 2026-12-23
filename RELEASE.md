@@ -69,6 +69,8 @@ their environments (`crates-io`, `nuget` and `release`) on the run's page. First
 NuGet, Maven Central and the docs publish, and `release-maven` waits until the
 version is published on Maven Central. Last, `create-github-release` asks for
 approval again, attests the release files and creates the draft release with them.
+They include `conformance-results.zip`, the evidence of the `conformance` job, which
+runs `conformance/run.py` on every PR and has to pass before anything publishes.
 
 ## 4. After CI completes
 
