@@ -38,6 +38,7 @@ pub(crate) struct LimitedRange {
 
 impl LimitedRange {
     /// The range of a request a client makes, once `byte_count` allows its count
+    #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn new<F>(range: AddressRange, byte_count: F) -> Result<Self, InvalidRange>
     where
         F: FnOnce(u16) -> Result<u8, InvalidRange>,
@@ -412,12 +413,12 @@ impl AddressRange {
     }
 
     /// The first address
-    pub fn start(self) -> u16 {
+    pub const fn start(self) -> u16 {
         self.start
     }
 
     /// How many addresses the range holds, at least one
-    pub fn count(self) -> u16 {
+    pub const fn count(self) -> u16 {
         self.count
     }
 
@@ -794,10 +795,8 @@ mod tests {
 
     #[test]
     fn correctly_iterates_over_low_order_bits() {
-        // a range can be a constant
-        const RANGE: Result<AddressRange, InvalidRange> = AddressRange::try_new(1, 3);
         check_bits(
-            RANGE.unwrap(),
+            AddressRange::try_new(1, 3).unwrap(),
             &[0x03],
             &[
                 Indexed::new(1, true),

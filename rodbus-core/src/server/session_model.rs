@@ -1730,87 +1730,87 @@ mod authorized_cases {
         calls: &'static [Call],
     }
 
-    fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange::try_new(start, count).unwrap()
+    const fn range(start: u16, count: u16) -> AddressRange {
+        match AddressRange::try_new(start, count) {
+            Ok(range) => range,
+            Err(_) => panic!("the range isn't valid"),
+        }
     }
 
     /// One request of each function to unit 1, each to its own addresses
-    fn authorized() -> [Authorized; 8] {
-        [
-            // coils 0x10 off, 0x11 on
-            Authorized {
-                request: &[0x01, 0x00, 0x10, 0x00, 0x02],
-                asked: RequestKind::ReadCoils(range(0x10, 2)),
-                reply: &[0x01, 0x01, 0b10],
-                kind: Kind::Read,
-                calls: &[
-                    Call::Read(Table::Coils, 0x10),
-                    Call::Read(Table::Coils, 0x11),
-                ],
-            },
-            // discrete inputs 0x20 on, 0x21 off
-            Authorized {
-                request: &[0x02, 0x00, 0x20, 0x00, 0x02],
-                asked: RequestKind::ReadDiscreteInputs(range(0x20, 2)),
-                reply: &[0x02, 0x01, 0b01],
-                kind: Kind::Read,
-                calls: &[
-                    Call::Read(Table::DiscreteInputs, 0x20),
-                    Call::Read(Table::DiscreteInputs, 0x21),
-                ],
-            },
-            Authorized {
-                request: &[0x03, 0x00, 0x30, 0x00, 0x01],
-                asked: RequestKind::ReadHoldingRegisters(range(0x30, 1)),
-                reply: &[0x03, 0x02, 0x01, 0x30],
-                kind: Kind::Read,
-                calls: &[Call::Read(Table::HoldingRegisters, 0x30)],
-            },
-            Authorized {
-                request: &[0x04, 0x00, 0x40, 0x00, 0x01],
-                asked: RequestKind::ReadInputRegisters(range(0x40, 1)),
-                reply: &[0x04, 0x02, 0xFF, 0xBE],
-                kind: Kind::Read,
-                calls: &[Call::Read(Table::InputRegisters, 0x40)],
-            },
-            Authorized {
-                request: &[0x05, 0x00, 0x50, 0xFF, 0x00],
-                asked: RequestKind::WriteSingleCoil(0x50),
-                reply: &[0x05, 0x00, 0x50, 0xFF, 0x00],
-                kind: Kind::Write,
-                calls: &[Call::WriteCoil(0x50, true)],
-            },
-            Authorized {
-                request: &[0x06, 0x00, 0x60, 0x12, 0x34],
-                asked: RequestKind::WriteSingleRegister(0x60),
-                reply: &[0x06, 0x00, 0x60, 0x12, 0x34],
-                kind: Kind::Write,
-                calls: &[Call::WriteRegister(0x60, 0x1234)],
-            },
-            // coils 0x70 on, 0x71 off
-            Authorized {
-                request: &[0x0F, 0x00, 0x70, 0x00, 0x02, 0x01, 0b01],
-                asked: RequestKind::WriteMultipleCoils(range(0x70, 2)),
-                reply: &[0x0F, 0x00, 0x70, 0x00, 0x02],
-                kind: Kind::Write,
-                calls: &[Call::WriteCoil(0x70, true), Call::WriteCoil(0x71, false)],
-            },
-            Authorized {
-                request: &[0x10, 0x00, 0x80, 0x00, 0x01, 0x02, 0xAB, 0xCD],
-                asked: RequestKind::WriteMultipleRegisters(range(0x80, 1)),
-                reply: &[0x10, 0x00, 0x80, 0x00, 0x01],
-                kind: Kind::Write,
-                calls: &[Call::WriteRegister(0x80, 0xABCD)],
-            },
-        ]
-    }
+    const AUTHORIZED: [Authorized; 8] = [
+        // coils 0x10 off, 0x11 on
+        Authorized {
+            request: &[0x01, 0x00, 0x10, 0x00, 0x02],
+            asked: RequestKind::ReadCoils(range(0x10, 2)),
+            reply: &[0x01, 0x01, 0b10],
+            kind: Kind::Read,
+            calls: &[
+                Call::Read(Table::Coils, 0x10),
+                Call::Read(Table::Coils, 0x11),
+            ],
+        },
+        // discrete inputs 0x20 on, 0x21 off
+        Authorized {
+            request: &[0x02, 0x00, 0x20, 0x00, 0x02],
+            asked: RequestKind::ReadDiscreteInputs(range(0x20, 2)),
+            reply: &[0x02, 0x01, 0b01],
+            kind: Kind::Read,
+            calls: &[
+                Call::Read(Table::DiscreteInputs, 0x20),
+                Call::Read(Table::DiscreteInputs, 0x21),
+            ],
+        },
+        Authorized {
+            request: &[0x03, 0x00, 0x30, 0x00, 0x01],
+            asked: RequestKind::ReadHoldingRegisters(range(0x30, 1)),
+            reply: &[0x03, 0x02, 0x01, 0x30],
+            kind: Kind::Read,
+            calls: &[Call::Read(Table::HoldingRegisters, 0x30)],
+        },
+        Authorized {
+            request: &[0x04, 0x00, 0x40, 0x00, 0x01],
+            asked: RequestKind::ReadInputRegisters(range(0x40, 1)),
+            reply: &[0x04, 0x02, 0xFF, 0xBE],
+            kind: Kind::Read,
+            calls: &[Call::Read(Table::InputRegisters, 0x40)],
+        },
+        Authorized {
+            request: &[0x05, 0x00, 0x50, 0xFF, 0x00],
+            asked: RequestKind::WriteSingleCoil(0x50),
+            reply: &[0x05, 0x00, 0x50, 0xFF, 0x00],
+            kind: Kind::Write,
+            calls: &[Call::WriteCoil(0x50, true)],
+        },
+        Authorized {
+            request: &[0x06, 0x00, 0x60, 0x12, 0x34],
+            asked: RequestKind::WriteSingleRegister(0x60),
+            reply: &[0x06, 0x00, 0x60, 0x12, 0x34],
+            kind: Kind::Write,
+            calls: &[Call::WriteRegister(0x60, 0x1234)],
+        },
+        // coils 0x70 on, 0x71 off
+        Authorized {
+            request: &[0x0F, 0x00, 0x70, 0x00, 0x02, 0x01, 0b01],
+            asked: RequestKind::WriteMultipleCoils(range(0x70, 2)),
+            reply: &[0x0F, 0x00, 0x70, 0x00, 0x02],
+            kind: Kind::Write,
+            calls: &[Call::WriteCoil(0x70, true), Call::WriteCoil(0x71, false)],
+        },
+        Authorized {
+            request: &[0x10, 0x00, 0x80, 0x00, 0x01, 0x02, 0xAB, 0xCD],
+            asked: RequestKind::WriteMultipleRegisters(range(0x80, 1)),
+            reply: &[0x10, 0x00, 0x80, 0x00, 0x01],
+            kind: Kind::Write,
+            calls: &[Call::WriteRegister(0x80, 0xABCD)],
+        },
+    ];
 
     /// Runs each request in one session that denies the functions `denied`: each is authorized by
     /// its kind, and a denied one gets illegal function and reaches no handler
     fn check_denying(denied: &'static [FunctionCode]) {
         let is_denied = |request: &&Authorized| denied.contains(&request.asked.function());
-        let requests = authorized();
-        let exchanges: Vec<Exchange> = requests
+        let exchanges: Vec<Exchange> = AUTHORIZED
             .iter()
             .map(|request| {
                 let function = request.request.first().copied().unwrap();
@@ -1824,15 +1824,15 @@ mod authorized_cases {
             })
             .collect();
         let (seen, kinds) = fixed(Link::Tcp, Auth::Denying(denied), &[1], &exchanges);
-        let checks = requests.each_ref().map(|request| (1, request.asked));
+        let checks = AUTHORIZED.map(|request| (1, request.asked));
         assert_eq!(seen.checks, checks);
-        let calls: Vec<(u8, Call)> = requests
+        let calls: Vec<(u8, Call)> = AUTHORIZED
             .iter()
             .filter(|request| !is_denied(request))
             .flat_map(|request| request.calls.iter().map(|call| (1, *call)))
             .collect();
         assert_eq!(seen.calls, calls);
-        let expected: Vec<Kind> = requests
+        let expected: Vec<Kind> = AUTHORIZED
             .iter()
             .map(|request| {
                 if is_denied(&request) {
