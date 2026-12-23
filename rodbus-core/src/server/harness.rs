@@ -10,8 +10,10 @@
 
 use core::time::Duration;
 
+use crate::app::exception::ExceptionCode;
+use crate::app::types::{Indexed, UnitId};
 use crate::driver::{MonotonicTime, Wait};
-use crate::server::{Action, Server, Units};
+use crate::server::{Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units};
 use crate::test_support::{fill, Outcome, Pace};
 
 /// A server core, the units it hands its requests, the bytes it wrote, and the time
@@ -102,5 +104,47 @@ impl<U: Units> Session<U> {
             }
             Action::Close { fault } => panic!("the core closed the session: {fault:?}"),
         }
+    }
+}
+
+/// Records the registers written to it
+#[derive(Default)]
+pub(crate) struct Registers {
+    pub(crate) written: Vec<Indexed<u16>>,
+}
+
+impl RequestHandler for Registers {
+    fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
+        self.written.push(value);
+        Ok(())
+    }
+}
+
+/// Unit 1, served by a handler with nothing to lock or authorize
+pub(crate) struct UnitOne<'a>(pub(crate) &'a mut Registers);
+
+impl Units for UnitOne<'_> {
+    type Handler = Registers;
+
+    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Registers> + '_> {
+        (id == UnitId::new(1)).then_some(Unlocked(&mut *self.0))
+    }
+
+    fn with_each<F: FnMut(&mut Registers)>(&mut self, mut f: F) {
+        f(self.0);
+    }
+}
+
+struct Unlocked<'a>(&'a mut Registers);
+
+impl Unit for Unlocked<'_> {
+    type Handler = Registers;
+
+    fn authorize(&self, _: RequestKind) -> Authorization {
+        Authorization::Allow
+    }
+
+    fn with_handler<R, F: FnOnce(&mut Registers) -> R>(self, f: F) -> R {
+        f(self.0)
     }
 }

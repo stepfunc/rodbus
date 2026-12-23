@@ -9,53 +9,9 @@
 
 use super::*;
 use crate::app::error::FrameParseError;
-use crate::app::exception::ExceptionCode;
-use crate::app::types::{Indexed, UnitId};
+use crate::app::types::Indexed;
 use crate::driver::{Fault, MonotonicTime, Read, Wait};
-use crate::server::{Authorization, RequestHandler};
 use crate::test_support::{at, fill, mbap};
-
-/// Records the registers written to it
-#[derive(Default)]
-struct Registers {
-    written: Vec<Indexed<u16>>,
-}
-
-impl RequestHandler for Registers {
-    fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
-        self.written.push(value);
-        Ok(())
-    }
-}
-
-/// Unit 1, served by a handler with nothing to lock or authorize
-struct UnitOne<'a>(&'a mut Registers);
-
-impl Units for UnitOne<'_> {
-    type Handler = Registers;
-
-    fn unit(&mut self, id: UnitId) -> Option<impl Unit<Handler = Registers> + '_> {
-        (id == UnitId::new(1)).then_some(Unlocked(&mut *self.0))
-    }
-
-    fn with_each<F: FnMut(&mut Registers)>(&mut self, mut f: F) {
-        f(self.0);
-    }
-}
-
-struct Unlocked<'a>(&'a mut Registers);
-
-impl Unit for Unlocked<'_> {
-    type Handler = Registers;
-
-    fn authorize(&self, _: RequestKind) -> Authorization {
-        Authorization::Allow
-    }
-
-    fn with_handler<R, F: FnOnce(&mut Registers) -> R>(self, f: F) -> R {
-        f(self.0)
-    }
-}
 
 /// What a poll offered, to compare
 #[derive(Debug, PartialEq)]

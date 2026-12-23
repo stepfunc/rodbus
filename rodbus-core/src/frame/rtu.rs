@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::error::{FrameParseError, InternalError};
-use crate::app::function::{is_exception, FunctionCode};
+use crate::app::function::{as_exception, is_exception, FunctionCode};
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
@@ -90,6 +90,26 @@ enum Candidate<'a> {
         /// how many bytes the whole frame takes
         length: usize,
     },
+    /// The answer of another device, in this many bytes, which nobody here reads
+    Answer(usize),
+}
+
+/// The unit and the function of a request to another device
+#[derive(Clone, Copy)]
+struct Asked {
+    unit_id: UnitId,
+    function: u8,
+}
+
+impl Asked {
+    /// Whether `bytes` start as its answer does, or its exception
+    fn may_be_answered_by(&self, bytes: &[u8]) -> bool {
+        let [unit_id, function, ..] = bytes else {
+            return false;
+        };
+        *unit_id == self.unit_id.value
+            && (*function == self.function || *function == as_exception(self.function))
+    }
 }
 
 /// Bytes an RTU reader dropped since it last read a frame
@@ -115,6 +135,8 @@ pub(crate) struct RtuParser {
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
     last_read: MonotonicTime,
+    /// what the last request that wasn't for this server asked, until its answer comes
+    asked: Option<Asked>,
     /// whether a frame with a reserved address was logged since the port opened
     reserved_logged: bool,
     /// everything reported, for the tests to check
@@ -140,20 +162,55 @@ impl RtuParser {
             discarded: None,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
+            asked: None,
             reserved_logged: false,
             #[cfg(test)]
             reports: Vec::new(),
         }
     }
 
+    /// The request in a frame just read was to `unit_id`, which isn't served here, so the device that
+    /// serves it may answer it
+    ///
+    /// Read as a request, an answer could hide the request behind it, or hold bytes that look like
+    /// one. The specification tells frames apart by the silence between them (MODBUS over Serial Line
+    /// V1.02 2.5.1.1), which an operating system's serial driver doesn't show.
+    pub(crate) fn expect_answer(&mut self, unit_id: UnitId, function: u8) {
+        self.asked = Some(Asked { unit_id, function });
+    }
+
+    /// What `bytes` start with, as a frame in this parser's direction, or the answer it expects
+    ///
+    /// Bytes can be both, since a frame of some lengths still has a good CRC with the zero that starts a
+    /// broadcast behind it. So the shorter is meant. Of the same length, they may be the request again.
+    fn next_candidate<'a>(&self, bytes: &'a [u8]) -> Candidate<'a> {
+        let frame = Self::candidate(self.direction, bytes);
+        if !self
+            .asked
+            .is_some_and(|asked| asked.may_be_answered_by(bytes))
+        {
+            return frame;
+        }
+        match (Self::candidate(Direction::Response, bytes), frame) {
+            (Candidate::Frame { length: answer, .. }, frame @ Candidate::Frame { length, .. })
+                if length <= answer =>
+            {
+                frame
+            }
+            (Candidate::Frame { length, .. }, _) => Candidate::Answer(length),
+            (Candidate::Incomplete, Candidate::Bad(..)) => Candidate::Incomplete,
+            (_, frame) => frame,
+        }
+    }
+
     /// How to find the length of the PDU, or `None` for a function code it can't be found for
-    fn length_mode(&self, function_code: u8) -> Option<LengthMode> {
+    fn length_mode(direction: Direction, function_code: u8) -> Option<LengthMode> {
         // Check exception (only valid for responses)
-        if matches!(self.direction, Direction::Response) && is_exception(function_code) {
+        if matches!(direction, Direction::Response) && is_exception(function_code) {
             return Some(LengthMode::Fixed(1));
         }
 
-        let mode = match (self.direction, FunctionCode::get(function_code)?) {
+        let mode = match (direction, FunctionCode::get(function_code)?) {
             (
                 Direction::Request,
                 FunctionCode::ReadCoils
@@ -187,14 +244,17 @@ impl RtuParser {
 
     /// The length of the PDU of the frame that starts `bytes`, or `None` until enough of the
     /// frame is buffered to tell
-    fn pdu_length(&self, bytes: &[u8]) -> Result<Option<PduLength>, FrameParseError> {
+    fn pdu_length(
+        direction: Direction,
+        bytes: &[u8],
+    ) -> Result<Option<PduLength>, FrameParseError> {
         let [_unit_id, function_code, body @ ..] = bytes else {
             return Ok(None);
         };
 
         // small constants and a byte count, so the sums never saturate; if one did, the result
         // would still be refused as too long
-        let pdu_length = match self.length_mode(*function_code) {
+        let pdu_length = match Self::length_mode(direction, *function_code) {
             None => return Err(FrameParseError::UnknownFunctionCode(*function_code)),
             Some(LengthMode::Fixed(length)) => {
                 constants::FUNCTION_CODE_LENGTH.saturating_add(length)
@@ -216,12 +276,12 @@ impl RtuParser {
             ))
     }
 
-    /// What `bytes` start with
-    fn candidate<'a>(&self, bytes: &'a [u8]) -> Candidate<'a> {
+    /// What `bytes` start with, as a frame in this direction
+    fn candidate(direction: Direction, bytes: &[u8]) -> Candidate<'_> {
         let [address, after_address @ ..] = bytes else {
             return Candidate::Incomplete;
         };
-        let pdu_length = match self.pdu_length(bytes) {
+        let pdu_length = match Self::pdu_length(direction, bytes) {
             Ok(Some(pdu_length)) => pdu_length,
             Ok(None) => return Candidate::Incomplete,
             Err(err) => return Candidate::Bad(err, after_address),
@@ -266,10 +326,10 @@ impl RtuParser {
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(&mut self, cursor: &mut ReadBuffer) -> Option<(Frame, FrameType)> {
         let mut bytes = cursor.peek();
-        // how many bytes at the start of the buffer can't start a frame
+        // how many bytes at the start of the buffer can't start a frame, or are another's answer
         let mut dropped: usize = 0;
         loop {
-            match self.candidate(bytes) {
+            match self.next_candidate(bytes) {
                 Candidate::Incomplete => {
                     cursor.consume(dropped);
                     return None;
@@ -278,6 +338,11 @@ impl RtuParser {
                     bytes = rest;
                     dropped = dropped.saturating_add(1);
                     self.discard(NonZeroUsize::MIN, DiscardReason::BadFrame(err));
+                }
+                Candidate::Answer(length) => {
+                    self.asked = None;
+                    bytes = bytes.get(length..).unwrap_or_default();
+                    dropped = dropped.saturating_add(length);
                 }
                 Candidate::Frame {
                     destination,
