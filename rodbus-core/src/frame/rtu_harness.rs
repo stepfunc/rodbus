@@ -5,20 +5,18 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Test support shared by the RTU framing's unit tests and its model tests: readers of requests and
-//! of responses, what they read and report, and frames to write
+//! of responses, what they read and drop, and frames to write
 
-use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::assert_matches;
 
 use scursor::WriteCursor;
 
-use crate::app::error::FrameParseError;
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
-use crate::frame::rtu::{format_rtu_pdu, DiscardReason, DiscardReport, RtuParser};
+use crate::frame::rtu::format_rtu_pdu;
 use crate::frame::timing::MIN_RTU_SILENCE;
 use crate::frame::{
     Frame, FrameDestination, FrameHeader, FrameParser, FrameType, FramedReader, FunctionField,
@@ -62,28 +60,12 @@ pub(super) fn response_reader() -> FramedReader {
     FramedReader::rtu_response(BAUD_RATE)
 }
 
-fn rtu_parser(reader: &FramedReader) -> &RtuParser {
-    match reader.parser() {
-        FrameParser::Rtu(parser) => parser,
-        FrameParser::Tcp(_) => panic!("not an RTU reader"),
-    }
-}
-
 /// How many bytes `reader` dropped since its last frame
 pub(super) fn dropped(reader: &FramedReader) -> usize {
-    rtu_parser(reader).discarded().map_or(0, |(count, _)| count)
-}
-
-pub(super) fn started(reason: DiscardReason) -> DiscardReport {
-    DiscardReport::Started(reason)
-}
-
-pub(super) fn ended(count: usize) -> DiscardReport {
-    DiscardReport::Ended(NonZeroUsize::new(count).unwrap())
-}
-
-pub(super) fn bad_frame(error: FrameParseError) -> DiscardReason {
-    DiscardReason::BadFrame(error)
+    match reader.parser() {
+        FrameParser::Rtu(parser) => parser.discarded(),
+        FrameParser::Tcp(_) => panic!("not an RTU reader"),
+    }
 }
 
 /// A frame completed by the chunk at this index
@@ -104,16 +86,6 @@ pub(super) fn destination_of(frame: &[u8]) -> FrameDestination {
 
 pub(super) fn bytes_of(stream: &[u8]) -> Vec<&[u8]> {
     stream.iter().map(core::slice::from_ref).collect()
-}
-
-/// What reading `chunks` with `reader` produces, and what it reports doing so
-pub(super) fn read_reported(
-    reader: &mut FramedReader,
-    chunks: &[&[u8]],
-) -> (Vec<Outcome>, Vec<DiscardReport>) {
-    let before = rtu_parser(reader).reports().len();
-    let outcomes = read_chunks_with(reader, DecodeLevel::nothing(), chunks);
-    (outcomes, rtu_parser(reader).reports()[before..].to_vec())
 }
 
 /// Feeds the reader one chunk per read, all at one instant, and collects the frames it reads
@@ -200,10 +172,6 @@ impl Timed {
     /// How many bytes were dropped since the last frame
     pub(super) fn dropped(&self) -> usize {
         dropped(&self.reader)
-    }
-
-    pub(super) fn reports(&self) -> &[DiscardReport] {
-        rtu_parser(&self.reader).reports()
     }
 }
 

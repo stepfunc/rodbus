@@ -17,6 +17,7 @@ use crate::frame::{
     FramedReader, FunctionField, Pdu, PduLength,
 };
 
+use core::mem;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
@@ -67,15 +68,6 @@ impl core::fmt::Display for DiscardReason {
     }
 }
 
-/// What an RTU reader reports about the bytes it drops
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum DiscardReport {
-    /// It started dropping bytes, the first for this reason
-    Started(DiscardReason),
-    /// A frame followed this many dropped bytes
-    Ended(NonZeroUsize),
-}
-
 /// What the bytes at the start of an RTU reader's buffer are
 enum Candidate<'a> {
     /// They don't tell yet
@@ -112,16 +104,6 @@ impl Asked {
     }
 }
 
-/// Bytes an RTU reader dropped since it last read a frame
-struct DiscardRun {
-    /// how many, saturating
-    count: NonZeroUsize,
-    /// why the first was dropped, until the reader reports that the run started
-    ///
-    /// A parse can't log, so it leaves the start of a run for the reader to report right after
-    unreported: Option<DiscardReason>,
-}
-
 /// Reads RTU frames, whose length depends on whether they carry requests or responses
 ///
 /// RTU frames have no start marker, so bytes that can't start a valid frame, by their function
@@ -131,7 +113,8 @@ pub(crate) struct RtuParser {
     direction: Direction,
     /// how long the line is silent before a partial frame is dropped
     silence: Duration,
-    discarded: Option<DiscardRun>,
+    /// how many bytes were dropped since the last frame, saturating
+    discarded: usize,
     /// when the last bytes arrived, from which the reader times the silence that ends a partial
     /// frame
     last_read: MonotonicTime,
@@ -139,9 +122,6 @@ pub(crate) struct RtuParser {
     asked: Option<Asked>,
     /// whether a frame with a reserved address was logged since the port opened
     reserved_logged: bool,
-    /// everything reported, for the tests to check
-    #[cfg(test)]
-    reports: Vec<DiscardReport>,
 }
 
 impl RtuParser {
@@ -159,13 +139,11 @@ impl RtuParser {
         Self {
             direction,
             silence: crate::frame::timing::rtu_silence(baud_rate),
-            discarded: None,
+            discarded: 0,
             // only read once bytes are buffered, which stamps it
             last_read: MonotonicTime::default(),
             asked: None,
             reserved_logged: false,
-            #[cfg(test)]
-            reports: Vec::new(),
         }
     }
 
@@ -320,9 +298,6 @@ impl RtuParser {
 
     /// Read the frame at the start of the buffer once it is complete, first dropping the bytes
     /// that can't start one
-    ///
-    /// It doesn't log: the reader reports what it dropped through [`Self::report_start`] and
-    /// [`Self::received`].
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(&mut self, cursor: &mut ReadBuffer) -> Option<(Frame, FrameType)> {
         let mut bytes = cursor.peek();
@@ -353,6 +328,7 @@ impl RtuParser {
                     // copied before the bytes are consumed
                     let frame = Frame::new(FrameHeader::new_rtu_header(destination), pdu);
                     cursor.consume(dropped.saturating_add(length));
+                    self.found(destination);
                     return Some((frame, FrameType::Rtu(destination, crc)));
                 }
             }
@@ -396,49 +372,19 @@ impl RtuParser {
         }
     }
 
+    /// Count dropped bytes, and log why the first since the last frame was dropped
     fn discard(&mut self, count: NonZeroUsize, reason: DiscardReason) {
-        match &mut self.discarded {
-            Some(run) => run.count = run.count.saturating_add(count.get()),
-            None => {
-                self.discarded = Some(DiscardRun {
-                    count,
-                    unreported: Some(reason),
-                })
-            }
+        if self.discarded == 0 {
+            warn!("discarding bytes until a frame starts: {}", reason);
         }
+        self.discarded = self.discarded.saturating_add(count.get());
     }
 
-    fn report(&mut self, report: DiscardReport) {
-        match report {
-            DiscardReport::Started(reason) => {
-                warn!("discarding bytes until a frame starts: {}", reason)
-            }
-            DiscardReport::Ended(count) => {
-                warn!("discarded {} bytes before a frame", count)
-            }
-        }
-        // left out of the no-panic check, which links this build: a `Vec` can panic as it grows
-        #[cfg(all(test, not(rodbus_no_panic)))]
-        self.reports.push(report);
-    }
-
-    /// Report the start of a run of dropped bytes, once
-    pub(crate) fn report_start(&mut self) {
-        if let Some(reason) = self
-            .discarded
-            .as_mut()
-            .and_then(|run| run.unreported.take())
-        {
-            self.report(DiscardReport::Started(reason));
-        }
-    }
-
-    /// Note a frame the reader is about to return: it ends a run of dropped bytes
-    pub(crate) fn received(&mut self, destination: FrameDestination) {
-        // the parse that found the frame may also have started the run
-        self.report_start();
-        if let Some(run) = self.discarded.take() {
-            self.report(DiscardReport::Ended(run.count));
+    /// Log how many bytes were dropped before a frame that was found, and its address if it's reserved
+    fn found(&mut self, destination: FrameDestination) {
+        let count = mem::take(&mut self.discarded);
+        if count != 0 {
+            warn!("discarded {} bytes before a frame", count);
         }
         // processed like any other (MODBUS over Serial Line V1.02 2.2 reserves 248-255 without
         // saying what a receiver does), and logged once, so a device using one can't flood the log
@@ -451,15 +397,6 @@ impl RtuParser {
                 );
             }
         }
-    }
-
-    /// How many bytes were dropped since the last frame, and why the first was, until that is
-    /// reported
-    #[cfg(test)]
-    pub(crate) fn discarded(&self) -> Option<(usize, Option<DiscardReason>)> {
-        self.discarded
-            .as_ref()
-            .map(|run| (run.count.get(), run.unreported))
     }
 }
 
@@ -542,14 +479,22 @@ mod tests {
     use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
     use crate::frame::rtu_harness::*;
     use crate::frame::FramedReader;
-    use crate::test_support::{with_crc, FailingMessage};
+    use crate::test_support::{copy_into, with_crc, FailingMessage};
 
     use super::*;
 
     impl RtuParser {
-        /// Everything reported so far
-        pub(crate) fn reports(&self) -> &[DiscardReport] {
-            &self.reports
+        /// How many bytes were dropped since the last frame
+        pub(crate) fn discarded(&self) -> usize {
+            self.discarded
+        }
+    }
+
+    /// Why `bytes` can't start a frame in this direction, or `None` if they may
+    fn refusal(direction: Direction, bytes: &[u8]) -> Option<FrameParseError> {
+        match RtuParser::candidate(direction, bytes) {
+            Candidate::Bad(err, _) => Some(err),
+            _ => None,
         }
     }
 
@@ -887,19 +832,24 @@ mod tests {
     fn waits_for_known_function_codes_and_drops_a_byte_for_the_others() {
         for function in 0..=u8::MAX {
             let known = KNOWN_FUNCTION_CODES.contains(&function);
-            let unknown = started(bad_frame(FrameParseError::UnknownFunctionCode(function)));
-            let readers: [(NewReader, bool); 2] = [
-                (request_reader, known),
-                (response_reader, known || function & 0x80 != 0),
+            let unknown = FrameParseError::UnknownFunctionCode(function);
+            let readers: [(NewReader, Direction, bool); 2] = [
+                (request_reader, Direction::Request, known),
+                (
+                    response_reader,
+                    Direction::Response,
+                    known || function & 0x80 != 0,
+                ),
             ];
-            for (new_reader, known) in readers {
-                let mut reader = new_reader();
-                let (outcomes, warnings) = read_reported(&mut reader, &[&[UNIT_ID], &[function]]);
-                assert_eq!(outcomes, []);
+            for (new_reader, direction, known) in readers {
+                let expected = (!known).then_some(unknown);
+                assert_eq!(refusal(direction, &[UNIT_ID, function]), expected);
                 // the address is dropped, and the function code alone can't tell yet
-                let expected = Vec::from_iter((!known).then_some(unknown));
-                assert_eq!(warnings, expected, "{function:#04X}");
-                assert_eq!(dropped(&reader), usize::from(!known));
+                assert_eq!(
+                    dropped_from(new_reader, &[&[UNIT_ID], &[function]]),
+                    usize::from(!known),
+                    "{function:#04X}"
+                );
             }
         }
     }
@@ -926,12 +876,7 @@ mod tests {
                 [frame_on(last_index(&stream), frame)]
             );
 
-            let mut reader = new_reader();
-            assert_eq!(
-                read_chunks_with(&mut reader, DecodeLevel::nothing(), &[&garbage]),
-                []
-            );
-            assert_eq!(dropped(&reader), 2);
+            assert_eq!(dropped_from(new_reader, &[&garbage]), 2);
         }
     }
 
@@ -939,16 +884,12 @@ mod tests {
     fn drops_a_byte_for_a_response_byte_count_past_the_largest_pdu() {
         let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
         for function in READ_FUNCTION_CODES {
-            let mut reader = response_reader();
             let frame = [UNIT_ID, function, 0xFC];
+            assert_eq!(refusal(Direction::Response, &frame), Some(too_big));
             let chunks = bytes_of(&frame);
-            assert_eq!(read_reported(&mut reader, &chunks[..2]), (vec![], vec![]));
+            assert_eq!(dropped_from(response_reader, &chunks[..2]), 0);
             // then `function, 0xFC` starts a frame that isn't complete yet
-            assert_eq!(
-                read_reported(&mut reader, &chunks[2..]),
-                (vec![], vec![started(bad_frame(too_big))])
-            );
-            assert_eq!(dropped(&reader), 1);
+            assert_eq!(dropped_from(response_reader, &chunks), 1);
         }
     }
 
@@ -956,36 +897,36 @@ mod tests {
     fn drops_a_byte_for_a_request_byte_count_past_the_largest_pdu() {
         let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
         for function in WRITE_MULTIPLE_FUNCTION_CODES {
-            let mut reader = request_reader();
             let frame = [UNIT_ID, function, 0x00, 0x10, 0x07, 0xC0, 0xF8];
+            assert_eq!(refusal(Direction::Request, &frame), Some(too_big));
             let chunks = bytes_of(&frame);
-            assert_eq!(read_reported(&mut reader, &chunks[..6]), (vec![], vec![]));
+            assert_eq!(dropped_from(request_reader, &chunks[..6]), 0);
             // then function code 0x00 is unknown, and `0x00, 0x10, ...` isn't complete yet
-            assert_eq!(
-                read_reported(&mut reader, &chunks[6..]),
-                (vec![], vec![started(bad_frame(too_big))])
-            );
-            assert_eq!(dropped(&reader), 2);
+            assert_eq!(dropped_from(request_reader, &chunks), 2);
         }
     }
 
-    /// What a fresh reader reports reading `chunks`, which hold no frame
-    fn reported(new_reader: NewReader, chunks: &[&[u8]]) -> Vec<DiscardReport> {
-        let (outcomes, reports) = read_reported(&mut new_reader(), chunks);
-        assert_eq!(outcomes, []);
-        reports
+    /// How many bytes a fresh reader drops reading `chunks`, which hold no frame
+    fn dropped_from(new_reader: NewReader, chunks: &[&[u8]]) -> usize {
+        let mut reader = new_reader();
+        assert_eq!(
+            read_chunks_with(&mut reader, DecodeLevel::nothing(), chunks),
+            []
+        );
+        dropped(&reader)
     }
 
     #[test]
     fn drops_a_byte_for_a_bad_crc_once_both_crc_bytes_arrive() {
         let mut frame = READ_COILS_REQUEST.to_vec();
-        frame[6..].fill(0xFF);
-        let crc = started(bad_frame(FrameParseError::CrcValidationFailure(
-            0xFFFF, 0x197A,
-        )));
-        assert_eq!(reported(request_reader, &[&frame]), [crc]);
-        assert_eq!(reported(request_reader, &bytes_of(&frame[..7])), []);
-        assert_eq!(reported(request_reader, &bytes_of(&frame)), [crc]);
+        // sent low byte first
+        copy_into(&mut frame[6..], &[0x34, 0x12]);
+        let crc = FrameParseError::CrcValidationFailure(0x1234, 0x197A);
+        assert_eq!(refusal(Direction::Request, &frame), Some(crc));
+        assert_eq!(dropped_from(request_reader, &bytes_of(&frame[..7])), 0);
+        // then function code 0x00 is unknown, and `0x00, 0x10, ...` isn't complete yet
+        assert_eq!(dropped_from(request_reader, &[&frame]), 2);
+        assert_eq!(dropped_from(request_reader, &bytes_of(&frame)), 2);
     }
 
     #[test]
@@ -1021,7 +962,7 @@ mod tests {
         let reason = DiscardReason::Silence;
         parser.discard(NonZeroUsize::new(usize::MAX - 1).unwrap(), reason);
         parser.discard(NonZeroUsize::new(5).unwrap(), reason);
-        assert_eq!(parser.discarded(), Some((usize::MAX, Some(reason))));
+        assert_eq!(parser.discarded(), usize::MAX);
     }
 
     fn pdu(frame: &[u8]) -> Vec<u8> {
@@ -1033,16 +974,13 @@ mod tests {
         let (start, rest) = READ_COILS_RESPONSE.split_at_checked(3).unwrap();
         let mut timed = Timed::stalled(response_reader());
         assert_eq!(timed.receive(start, SILENCE), Vec::<Vec<u8>>::new());
+        assert_eq!(timed.dropped(), STALLED.len());
         // just inside a silence counted from `start`, not from the stalled frame
         assert_eq!(
             timed.receive(rest, SILENCE * 2 - TICK),
             [pdu(READ_COILS_RESPONSE)]
         );
         assert_eq!(timed.dropped(), 0);
-        assert_eq!(
-            timed.reports(),
-            [started(DiscardReason::Silence), ended(STALLED.len())]
-        );
     }
 
     #[test]
@@ -1063,10 +1001,6 @@ mod tests {
             assert_eq!(
                 timed.receive(READ_COILS_RESPONSE, SILENCE + late),
                 [pdu(READ_COILS_RESPONSE)]
-            );
-            assert_eq!(
-                timed.reports(),
-                [started(DiscardReason::Silence), ended(STALLED.len())]
             );
         }
     }
@@ -1134,34 +1068,27 @@ mod tests {
             Vec::<Vec<u8>>::new()
         );
         timed.wait(SILENCE);
-        assert_eq!(timed.reports(), [started(DiscardReason::Silence)]);
         assert_eq!(timed.dropped(), STALLED.len() + READ_COILS_RESPONSE.len());
 
         assert_eq!(
             timed.receive(READ_COILS_RESPONSE, SILENCE),
             [pdu(READ_COILS_RESPONSE)]
         );
-        assert_eq!(
-            timed.reports(),
-            [started(DiscardReason::Silence), ended(11)]
-        );
     }
 
-    // catches a reader that keeps the bytes, or their silence, or drops them without a report
+    // catches a reader that keeps the bytes, or their silence, or drops them without counting them
     #[test]
     fn a_sent_request_drops_the_partial_frame_before_it() {
         let mut timed = Timed::stalled(response_reader());
         timed.reader.request_sent();
         timed.assert_silent_at(None);
+        assert_eq!(timed.dropped(), STALLED.len());
 
         assert_eq!(
             timed.receive(READ_COILS_RESPONSE, Duration::ZERO),
             [pdu(READ_COILS_RESPONSE)]
         );
-        assert_eq!(
-            timed.reports(),
-            [started(DiscardReason::RequestSent), ended(STALLED.len())]
-        );
+        assert_eq!(timed.dropped(), 0);
     }
 
     #[test]

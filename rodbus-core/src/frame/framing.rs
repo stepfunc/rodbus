@@ -188,7 +188,7 @@ impl FrameParser {
     /// - `Ok(None)` implies that more data is required to complete parsing
     /// - `Ok(Some(..))` will contain a fully parsed frame and will advance the cursor appropriately
     ///
-    /// Parsers don't log: the frame comes back with its type, which the reader logs
+    /// The frame comes back with its type, for the reader to log. An RTU parser logs what it drops itself
     pub(crate) fn parse(
         &mut self,
         cursor: &mut ReadBuffer,
@@ -209,15 +209,11 @@ impl FrameParser {
         }
     }
 
-    /// `buffer` holds no whole frame, and the reader is about to read more: an RTU parser drops a
-    /// partial frame that the line's silence ended by `now`, and reports the start of a run of
-    /// bytes it dropped
-    fn waiting(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
+    /// `buffer` holds no whole frame: an RTU parser drops a partial frame that the line's silence
+    /// ended by `now`
+    fn expire(&mut self, buffer: &mut ReadBuffer, now: MonotonicTime) {
         match self {
-            FrameParser::Rtu(x) => {
-                x.expire(buffer, now);
-                x.report_start();
-            }
+            FrameParser::Rtu(x) => x.expire(buffer, now),
             FrameParser::Tcp(_) => {}
         }
     }
@@ -238,15 +234,6 @@ impl FrameParser {
             FrameParser::Rtu(x) => x.silent_at(buffer.len()),
             FrameParser::Tcp(_) => None,
         }
-    }
-
-    /// Log a frame the reader is about to return, which a parse just found
-    fn received(&mut self, frame: &Frame, frame_type: &FrameType, level: FrameDecodeLevel) {
-        match self {
-            FrameParser::Rtu(x) => x.received(frame.header.destination()),
-            FrameParser::Tcp(_) => {}
-        }
-        frame_type.log("RX", level, frame.payload());
     }
 }
 
@@ -449,10 +436,10 @@ impl FramedReader {
         level: DecodeLevel,
     ) -> Result<Option<Frame>, FrameParseError> {
         let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
-            self.parser.waiting(&mut self.buffer, now);
+            self.parser.expire(&mut self.buffer, now);
             return Ok(None);
         };
-        self.parser.received(&frame, &frame_type, level.frame);
+        frame_type.log("RX", level.frame, frame.payload());
         Ok(Some(frame))
     }
 

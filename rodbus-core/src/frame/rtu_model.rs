@@ -10,11 +10,11 @@ use core::time::Duration;
 
 use proptest::prelude::*;
 
-use crate::app::error::FrameParseError;
 use crate::app::function::FunctionCode;
 use crate::app::types::UnitId;
+use crate::decode::DecodeLevel;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::rtu::{DiscardReason, DiscardReport, RtuParser};
+use crate::frame::rtu::RtuParser;
 use crate::frame::rtu_harness::*;
 use crate::frame::{FrameDestination, FrameHeader, FrameType, FramedReader, FunctionField};
 use crate::test_support::{split, with_crc};
@@ -101,7 +101,7 @@ enum Candidate {
     /// They don't tell yet
     Incomplete,
     /// They can't start a frame, which the first `usize` of them tell
-    Bad(FrameParseError, usize),
+    Bad(usize),
     /// A frame this many bytes long
     Frame(ParsedFrame, usize),
 }
@@ -115,21 +115,20 @@ fn candidate(direction: Direction, bytes: &[u8]) -> Candidate {
     let pdu_length = match pdu_length(direction, pdu) {
         PduLength::Unknown => {
             // the address and the function code
-            return Candidate::Bad(FrameParseError::UnknownFunctionCode(pdu[0]), 2);
+            return Candidate::Bad(2);
         }
         PduLength::NeedsByteCount => return Candidate::Incomplete,
         PduLength::Known(length) => length,
     };
     // the largest PDU on a serial line (Application Protocol V1.1b3 4.1)
     if pdu_length > MAX_PDU_LENGTH {
-        let error = FrameParseError::FrameLengthTooBig(pdu_length, MAX_PDU_LENGTH);
         // only a byte count makes a PDU that long, which tells once it arrives: after
         // the address, the function code, and for a request the address and quantity
         let through_byte_count = match direction {
             Direction::Request => 7,
             Direction::Response => 3,
         };
-        return Candidate::Bad(error, through_byte_count);
+        return Candidate::Bad(through_byte_count);
     }
     let length = frame_length(pdu_length);
     if bytes.len() < length {
@@ -139,8 +138,7 @@ fn candidate(direction: Direction, bytes: &[u8]) -> Candidate {
     let received = u16::from_le_bytes(*received);
     let expected = u16::from_le_bytes(*with_crc(adu).last_chunk().unwrap());
     if received != expected {
-        let error = FrameParseError::CrcValidationFailure(received, expected);
-        return Candidate::Bad(error, length);
+        return Candidate::Bad(length);
     }
     // address 0 is the broadcast address (Serial Line V1.02 2.2)
     let destination = match address {
@@ -159,19 +157,17 @@ fn candidate(direction: Direction, bytes: &[u8]) -> Candidate {
 /// starts where the last ended, and drops a byte that can't start one (Serial Line V1.02
 /// 2.5.1.1, 2.5.1.2)
 struct Model {
-    /// the frames, each with the bytes dropped before it, and the index of the last
-    /// byte the reader needs to return it: the frame's last, or a later one an earlier
+    /// the frames, each with the index of the last byte the reader needs to return it: the frame's last, or a later one an earlier
     /// candidate needed to be refused
     frames: Vec<ModelFrame>,
     /// how many bytes it consumed
     consumed: usize,
-    /// how many it dropped since the last frame, and why the first
-    discarded: Option<(usize, DiscardReason)>,
+    /// how many it dropped since the last frame
+    dropped: usize,
 }
 
 struct ModelFrame {
     frame: ParsedFrame,
-    dropped_before: Option<(usize, DiscardReason)>,
     returned_at: usize,
 }
 
@@ -180,27 +176,24 @@ fn model(direction: Direction, bytes: &[u8], max_frames: usize) -> Model {
     let mut model = Model {
         frames: Vec::new(),
         consumed: 0,
-        discarded: None,
+        dropped: 0,
     };
     // how many bytes the candidates so far needed
     let mut needed: usize = 0;
     while model.frames.len() < max_frames {
         match candidate(direction, &bytes[model.consumed..]) {
             Candidate::Incomplete => break,
-            Candidate::Bad(error, examined) => {
+            Candidate::Bad(examined) => {
                 needed = needed.max(model.consumed.checked_add(examined).unwrap());
                 model.consumed = model.consumed.checked_add(1).unwrap();
-                model.discarded = Some(match model.discarded {
-                    None => (1, DiscardReason::BadFrame(error)),
-                    Some((count, reason)) => (count.checked_add(1).unwrap(), reason),
-                });
+                model.dropped = model.dropped.checked_add(1).unwrap();
             }
             Candidate::Frame(frame, length) => {
                 model.consumed = model.consumed.checked_add(length).unwrap();
                 needed = needed.max(model.consumed);
+                model.dropped = 0;
                 model.frames.push(ModelFrame {
                     frame,
-                    dropped_before: model.discarded.take(),
                     returned_at: needed.checked_sub(1).unwrap(),
                 });
             }
@@ -232,17 +225,14 @@ fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
             prop_assert!(buffer.len() < MAX_RTU_FRAME_LENGTH, "{:?}", direction);
         }
 
-        // a parse leaves what it dropped before a frame for the reader to log
         let model = model(direction, &bytes[..taken], 1);
-        let (expected, discarded) = match model.frames.into_iter().next() {
-            Some(modelled) => (Parsed::Frame(modelled.frame), modelled.dropped_before),
-            None => (Parsed::Incomplete, model.discarded),
+        let expected = match model.frames.into_iter().next() {
+            Some(modelled) => Parsed::Frame(modelled.frame),
+            None => Parsed::Incomplete,
         };
-        // a parse leaves the start of a run for the reader to report
-        let discarded = discarded.map(|(count, reason)| (count, Some(reason)));
         prop_assert_eq!(
             (parsed, consumed, parser.discarded()),
-            (expected, model.consumed, discarded),
+            (expected, model.consumed, model.dropped),
             "{:?}",
             direction
         );
@@ -550,25 +540,19 @@ fn check_frames(
         Some(index) => prop_assert_eq!(payloads.get(..index), pdus.get(..index)),
         None => prop_assert_eq!(&payloads, &pdus),
     }
-    check_stream(direction, &stream, reads)?;
-    Ok(())
+    check_stream(direction, &stream, reads)
 }
 
 /// Reads `stream` in `reads`, and checks the reader returns what the [`Model`] reads from
-/// it, each frame on the read that holds the last byte it needs, and reports what it drops
-/// as [`modelled_reports`] says; returns the reports
-fn check_stream(
-    direction: Direction,
-    stream: &[u8],
-    reads: &Reads,
-) -> Result<Vec<DiscardReport>, TestCaseError> {
+/// it, each frame on the read that holds the last byte it needs, and drops as many bytes
+/// after the last
+fn check_stream(direction: Direction, stream: &[u8], reads: &Reads) -> Result<(), TestCaseError> {
     let chunks = reads.split(stream);
     let Model {
         frames: modelled,
-        discarded: trailing,
+        dropped: trailing,
         ..
     } = model(direction, stream, usize::MAX);
-    let expected_reports = modelled_reports(&modelled, trailing);
     let expected: Vec<Outcome> = modelled
         .into_iter()
         .map(|x| Outcome {
@@ -577,27 +561,10 @@ fn check_stream(
             payload: x.frame.payload,
         })
         .collect();
-    let read = read_reported(&mut direction.reader(), &chunks);
-    prop_assert_eq!(&read, &(expected, expected_reports));
-    Ok(read.1)
-}
-
-/// What a reader reports reading the [`Model`]'s frames: a run of dropped bytes is
-/// reported when it starts and when the frame after it ends it, and a run the stream ends
-/// in is reported started, as the reader reports it before it waits for more bytes
-fn modelled_reports(
-    frames: &[ModelFrame],
-    trailing: Option<(usize, DiscardReason)>,
-) -> Vec<DiscardReport> {
-    let mut reports = Vec::new();
-    for (count, reason) in frames.iter().filter_map(|x| x.dropped_before) {
-        reports.push(started(reason));
-        reports.push(ended(count));
-    }
-    if let Some((_, reason)) = trailing {
-        reports.push(started(reason));
-    }
-    reports
+    let mut reader = direction.reader();
+    let read = read_chunks_with(&mut reader, DecodeLevel::nothing(), &chunks);
+    prop_assert_eq!((read, dropped(&reader)), (expected, trailing));
+    Ok(())
 }
 
 /// Reads the [`formatted`] frames with the line silent after each, and checks the reader
@@ -669,42 +636,17 @@ fn stream() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![prop::collection::vec(any::<u8>(), 0..=600), strung]
 }
 
-/// Any chunking reads the same frames, and reports the same dropped bytes, as one read
+/// Any chunking reads the same frames, and drops as many bytes after the last, as one read
 fn check_chunking(bytes: &[u8], reads: &Reads) -> Result<(), TestCaseError> {
     for direction in [Direction::Request, Direction::Response] {
-        let (whole, whole_reports) = read_reported(&mut direction.reader(), &[bytes]);
-        let (chunked, chunked_reports) =
-            read_reported(&mut direction.reader(), &reads.split(bytes));
-        prop_assert_eq!(
-            (ignoring_reads(chunked), chunked_reports),
-            (ignoring_reads(whole), whole_reports),
-            "{:?}",
-            direction
-        );
+        let read = |chunks: &[&[u8]]| {
+            let mut reader = direction.reader();
+            let outcomes = read_chunks_with(&mut reader, DecodeLevel::nothing(), chunks);
+            (ignoring_reads(outcomes), dropped(&reader))
+        };
+        prop_assert_eq!(read(&reads.split(bytes)), read(&[bytes]), "{:?}", direction);
     }
     Ok(())
-}
-
-#[test]
-fn a_frame_ends_a_run_of_dropped_bytes_and_the_next_dropped_byte_starts_another() {
-    // 0xA5 isn't a function code, so each of these bytes is dropped on its own
-    let noise = [0xA5; 6];
-    let stream = [
-        noise.as_slice(),
-        READ_COILS_REQUEST,
-        &noise[..2],
-        READ_COILS_REQUEST,
-    ]
-    .concat();
-    let unknown = started(bad_frame(FrameParseError::UnknownFunctionCode(0xA5)));
-    for reads in [Reads::Whole, Reads::ByteByByte] {
-        let reports = check_stream(Direction::Request, &stream, &reads);
-        assert_eq!(
-            reports.unwrap(),
-            [unknown, ended(6), unknown, ended(2)],
-            "{reads:?}"
-        );
-    }
 }
 
 proptest! {
