@@ -6,8 +6,6 @@
 
 use std::num::NonZeroUsize;
 
-use tracing::Span;
-
 use rodbus_core::decode::DecodeLevel;
 
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
@@ -92,7 +90,7 @@ impl TcpClient {
     /// Note: defaults to [`DecodeLevel::default()`]
     #[must_use]
     pub fn decode_level(mut self, level: DecodeLevel) -> Self {
-        self.config.options.decode_level = level;
+        self.config.decode_level = level;
         self
     }
 
@@ -105,7 +103,7 @@ impl TcpClient {
     /// Note: defaults to 16
     #[must_use]
     pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
-        self.config.options.max_queued_requests = max.get();
+        self.config.max_queued_requests = max;
         self
     }
 
@@ -119,7 +117,7 @@ impl TcpClient {
     /// Note: defaults to no limit
     #[must_use]
     pub fn max_response_timeouts(mut self, max: NonZeroUsize) -> Self {
-        self.config.options.max_timeouts = Some(max);
+        self.config.max_timeouts = Some(max);
         self
     }
 
@@ -128,7 +126,7 @@ impl TcpClient {
     /// Note: defaults to [`ChannelLoggingMode::Verbose`]
     #[must_use]
     pub fn channel_logging(mut self, mode: ChannelLoggingMode) -> Self {
-        self.config.options.channel_logging = mode;
+        self.config.channel_logging = mode;
         self
     }
 
@@ -141,11 +139,6 @@ impl TcpClient {
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = self.config.connection.span(&self.connector.host);
-        self.with_span(span)
-    }
-
-    /// Create the channel and its task, which runs in `span`
-    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
         let (channel, task) = self.build();
         (channel, ClientTask::tcp(task, span))
     }
@@ -158,15 +151,14 @@ impl TcpClient {
 
 impl std::fmt::Debug for TcpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let options = &self.config.options;
         f.debug_struct("TcpClient")
             .field("host", &self.connector.host)
             .field("connect_timeout", &self.connector.timeout)
             .field("mode", &format_args!("{}", self.config.connection.mode()))
-            .field("decode_level", &options.decode_level)
-            .field("max_queued_requests", &options.max_queued_requests)
-            .field("max_response_timeouts", &options.max_timeouts)
-            .field("channel_logging", &options.channel_logging)
+            .field("decode_level", &self.config.decode_level)
+            .field("max_queued_requests", &self.config.max_queued_requests)
+            .field("max_response_timeouts", &self.config.max_timeouts)
+            .field("channel_logging", &self.config.channel_logging)
             .finish_non_exhaustive()
     }
 }

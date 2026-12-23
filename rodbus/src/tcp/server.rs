@@ -324,7 +324,7 @@ mod tests {
     use crate::common::test_support::{
         decode_every_layer, handlers, localhost_listener, mbap, watchdog, DefaultHandler, Stop,
     };
-    use crate::server::{create_tcp_server_task, TcpServer};
+    use crate::server::TcpServer;
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
     };
@@ -657,35 +657,30 @@ mod tests {
         );
     }
 
-    // catches a maximum of zero taken as the builder's default, under which the second client
-    // evicts no one, and a positive maximum that is clamped to one or otherwise changed
+    // catches a `bind` that drops the server's options, which the tests that call
+    // `TcpOptions::build` don't: under the default maximum, the third client evicts no one
     #[tokio::test]
-    async fn create_tcp_server_task_serves_its_maximum_and_treats_zero_as_one() {
+    async fn a_bound_server_serves_its_maximum_and_the_next_client_evicts_the_oldest() {
         watchdog(async {
-            for (max_sessions, served) in [(0, 1), (2, 2)] {
-                let (listener, addr) = localhost_listener().await;
-                let (_handle, task) = create_tcp_server_task(
-                    max_sessions,
-                    listener,
-                    handlers(),
-                    AddressFilter::Any,
-                    DecodeLevel::nothing(),
-                );
-                tokio::spawn(task.run());
+            let (listener, addr) = localhost_listener().await;
+            let (_handle, task) = TcpServer::from_listener(listener)
+                .max_sessions(TWO)
+                .bind(handlers())
+                .await
+                .unwrap();
+            tokio::spawn(task.run());
 
-                // one more than the server serves
-                let mut clients = Vec::new();
-                for _ in 0..=served {
-                    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-                    assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
-                    clients.push(client);
-                }
-                let received =
-                    tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut clients[0])).await;
-                assert_eq!(received.ok(), Some(Vec::new()), "{max_sessions}");
-                for client in &mut clients[1..] {
-                    assert_eq!(read_coils(client).await, ILLEGAL_FUNCTION, "{max_sessions}");
-                }
+            let mut clients = Vec::new();
+            for _ in 0..3 {
+                let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                clients.push(client);
+            }
+
+            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut clients[0])).await;
+            assert_eq!(received.ok(), Some(Vec::new()));
+            for client in &mut clients[1..] {
+                assert_eq!(read_coils(client).await, ILLEGAL_FUNCTION);
             }
         })
         .await;
@@ -1296,53 +1291,28 @@ mod tests {
             .await;
         }
 
-        /// How a test builds an authorizing TLS server on a real listener
-        #[derive(Clone, Copy, Debug)]
-        enum Build {
-            Builder,
-            /// `create_tls_server_task_with_authz`
-            Function,
-        }
-
-        // catches a builder or function that doesn't give the server the authorization, which
-        // would then answer the coils
+        // catches a builder that doesn't give the server the authorization, which would then answer
+        // the coils
         #[tokio::test]
         async fn the_authorizing_tls_server_checks_requests_for_the_client_role_over_tcp() {
             watchdog(async {
-                for build in [Build::Builder, Build::Function] {
-                    let (listener, addr) = localhost_listener().await;
-                    let (authorizer, checks) =
-                        Recorder::denying(|request| matches!(request, RequestKind::ReadCoils(_)));
-                    let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
-                    let (_handle, task) = match build {
-                        Build::Builder => TcpServer::from_listener(listener)
-                            .tls_with_authorization(authority_server(), authorizer)
-                            .bind(handlers)
-                            .await
-                            .unwrap(),
-                        Build::Function => crate::server::create_tls_server_task_with_authz(
-                            1,
-                            listener,
-                            handlers,
-                            authorizer,
-                            authority_server(),
-                            AddressFilter::Any,
-                            DecodeLevel::nothing(),
-                        ),
-                    };
-                    tokio::spawn(task.run());
+                let (listener, addr) = localhost_listener().await;
+                let (authorizer, checks) =
+                    Recorder::denying(|request| matches!(request, RequestKind::ReadCoils(_)));
+                let handlers = ServerHandlerMap::single(UnitId::new(1), Values.wrap());
+                let (_handle, task) = TcpServer::from_listener(listener)
+                    .tls_with_authorization(authority_server(), authorizer)
+                    .bind(handlers)
+                    .await
+                    .unwrap();
+                tokio::spawn(task.run());
 
-                    let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-                    let mut client = handshake_with(operator(), socket).await.unwrap();
-                    assert_eq!(read_register(&mut client).await, REGISTER, "{build:?}");
-                    // Values would answer the coils
-                    assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION, "{build:?}");
-                    assert_eq!(
-                        *checks.lock().unwrap(),
-                        [register_check(), coils_check()],
-                        "{build:?}"
-                    );
-                }
+                let socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let mut client = handshake_with(operator(), socket).await.unwrap();
+                assert_eq!(read_register(&mut client).await, REGISTER);
+                // Values would answer the coils
+                assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
+                assert_eq!(*checks.lock().unwrap(), [register_check(), coils_check()]);
             })
             .await;
         }

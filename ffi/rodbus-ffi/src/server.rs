@@ -11,6 +11,7 @@ use rodbus::{ExceptionCode, Indexed, UnitId};
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 
 use rodbus::server::*;
 use rodbus::server::{RequestHandler, ServerHandlerMap};
@@ -275,6 +276,35 @@ fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::Pa
     Ok(SocketAddr::new(ip, port))
 }
 
+/// Bind `server` and spawn its task, which serves `endpoints` in up to `max_sessions` sessions,
+/// where zero is treated as one
+fn spawn_tcp_server(
+    runtime: &crate::Runtime,
+    server: TcpServer,
+    max_sessions: u16,
+    endpoints: &mut crate::DeviceMap,
+) -> Result<*mut crate::Server, ffi::ParamError> {
+    let server =
+        server.max_sessions(NonZeroUsize::new(max_sessions.into()).unwrap_or(NonZeroUsize::MIN));
+    let map = endpoints.drain_and_convert();
+    let handlers = map.clone();
+    let create_server = async move {
+        let (handle, task) = server.bind(handlers).await?;
+        if max_sessions == 0 {
+            tracing::warn!("Max sessions to 0, defaulting to 1");
+        }
+        tokio::spawn(task.run());
+        Ok::<_, std::io::Error>(handle)
+    };
+
+    let inner = runtime
+        .handle()
+        .block_on(create_server)?
+        .map_err(|_| ffi::ParamError::ServerBindError)?;
+
+    Ok(Box::into_raw(Box::new(Server { inner, map })))
+}
+
 pub(crate) unsafe fn server_create_tcp(
     runtime: *mut crate::Runtime,
     ip_addr: &std::ffi::CStr,
@@ -289,26 +319,10 @@ pub(crate) unsafe fn server_create_tcp(
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
 
-    let handler_map = endpoints.drain_and_convert();
-    let create_server = rodbus::server::spawn_tcp_server_task(
-        max_sessions as usize,
-        address,
-        handler_map.clone(),
-        filter.into(),
-        decode_level.into(),
-    );
-
-    let handle = runtime
-        .handle()
-        .block_on(create_server)?
-        .map_err(|_| ffi::ParamError::ServerBindError)?;
-
-    let server_handle = Server {
-        inner: handle,
-        map: handler_map,
-    };
-
-    Ok(Box::into_raw(Box::new(server_handle)))
+    let server = TcpServer::new(address)
+        .filter(filter.into())
+        .decode_level(decode_level.into());
+    spawn_tcp_server(runtime, server, max_sessions, endpoints)
 }
 
 #[cfg(not(feature = "serial"))]
@@ -339,14 +353,11 @@ pub(crate) unsafe fn server_create_rtu(
     // enter the runtime context so we can spawn
     let _enter = runtime.enter();
 
-    let handle = rodbus::server::spawn_rtu_server_task(
-        &path.to_string_lossy(),
-        serial_params.into(),
-        retry.into(),
-        handler_map.clone(),
-        decode_level.into(),
-    )
-    .map_err(|_| ffi::ParamError::ServerBindError)?;
+    let (handle, task) = RtuServer::new(path.to_string_lossy(), serial_params.into())
+        .retry(retry.into())
+        .decode_level(decode_level.into())
+        .task(handler_map.clone());
+    tokio::spawn(task.run());
 
     let server_handle = Server {
         inner: handle,
@@ -462,48 +473,16 @@ pub(crate) unsafe fn server_create_tls_impl(
         err
     })?;
 
-    let handler_map = endpoints.drain_and_convert();
-
-    let handle = match auth_handler {
+    let server = TcpServer::new(address)
+        .filter(filter.into())
+        .decode_level(decode_level.into());
+    let server = match auth_handler {
         Some(auth) => {
-            let create_server = rodbus::server::spawn_tls_server_task_with_authz(
-                max_sessions as usize,
-                address,
-                handler_map.clone(),
-                AuthorizationHandlerWrapper::new(auth).wrap(),
-                tls_config,
-                filter.into(),
-                decode_level.into(),
-            );
-
-            runtime
-                .handle()
-                .block_on(create_server)?
-                .map_err(|_| ffi::ParamError::ServerBindError)?
+            server.tls_with_authorization(tls_config, AuthorizationHandlerWrapper::new(auth).wrap())
         }
-        None => {
-            let create_server = rodbus::server::spawn_tls_server_task(
-                max_sessions as usize,
-                address,
-                handler_map.clone(),
-                tls_config,
-                filter.into(),
-                decode_level.into(),
-            );
-
-            runtime
-                .handle()
-                .block_on(create_server)?
-                .map_err(|_| ffi::ParamError::ServerBindError)?
-        }
+        None => server.tls(tls_config),
     };
-
-    let server_handle = Server {
-        inner: handle,
-        map: handler_map,
-    };
-
-    Ok(Box::into_raw(Box::new(server_handle)))
+    spawn_tcp_server(runtime, server, max_sessions, endpoints)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {

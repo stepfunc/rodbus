@@ -80,7 +80,7 @@ impl RtuServer {
     }
 
     /// Create the task serving `handlers`, and its handle
-    pub(crate) fn build<T: RequestHandler>(
+    fn build<T: RequestHandler>(
         self,
         handlers: ServerHandlerMap<T>,
     ) -> (ServerHandle, RtuServerTask<T>) {
@@ -178,7 +178,6 @@ mod tests {
         assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200,
         UNOPENABLE,
     };
-    use crate::server::{create_rtu_server_task, spawn_rtu_server_task};
 
     use super::*;
     use crate::Period;
@@ -218,57 +217,6 @@ mod tests {
             assert_eq!(task.session.control.decode(), level);
             assert_default_retry(task.retry);
         }
-    }
-
-    /// How a test makes a server with the functions the builders replace
-    #[derive(Clone, Copy, Debug)]
-    enum Function {
-        Spawn,
-        Create,
-    }
-
-    // catches a function that doesn't give the task its retry strategy, and a spawned task that
-    // the returned handle doesn't stop
-    #[tokio::test(start_paused = true)]
-    async fn the_functions_give_the_task_their_retry_strategy_and_the_handle_stops_it() {
-        watchdog(async {
-            for (function, stop) in [
-                (Function::Spawn, Stop::Shutdown),
-                (Function::Create, Stop::DropHandle),
-            ] {
-                let (strategy, mut retry) = RecordingRetry::boxed();
-                let decode = DecodeLevel::nothing();
-                let settings = SerialSettings::default();
-                let handle = match function {
-                    Function::Spawn => {
-                        spawn_rtu_server_task(UNOPENABLE, settings, strategy, handlers(), decode)
-                            .unwrap()
-                    }
-                    Function::Create => {
-                        let (handle, task) = create_rtu_server_task(
-                            UNOPENABLE,
-                            settings,
-                            strategy,
-                            handlers(),
-                            decode,
-                        );
-                        tokio::spawn(task.run());
-                        handle
-                    }
-                };
-                assert_eq!(
-                    retry.recv().await,
-                    Some(RetryCall::AfterFailedConnect),
-                    "{function:?}"
-                );
-
-                let _handle = stop.apply(handle);
-                // the strategy goes with the task, which the paused clock would otherwise move
-                // through the delay to the next attempt
-                assert_eq!(retry.recv().await, None, "{function:?}");
-            }
-        })
-        .await;
     }
 
     #[tokio::test(start_paused = true)]

@@ -13,7 +13,6 @@ pub(crate) mod message;
 pub(crate) mod options;
 pub(crate) mod queue;
 pub(crate) mod run_state;
-mod spawn;
 pub(crate) mod task;
 mod tcp_client;
 #[cfg(test)]
@@ -26,7 +25,6 @@ mod ffi_channel;
 pub use channel::*;
 pub use host_addr::*;
 pub use listener::*;
-pub use spawn::*;
 pub use tcp_client::*;
 
 pub use crate::retry::*;

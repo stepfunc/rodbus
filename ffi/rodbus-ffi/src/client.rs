@@ -7,10 +7,12 @@
 use crate::ffi;
 use crate::ffi::ParamError;
 use rodbus::client::{
-    ClientState, FfiChannel, FfiChannelError, HostAddr, Listener, RequestParam, WriteMultiple,
+    Channel, ClientState, ClientTask, FfiChannel, FfiChannelError, HostAddr, Listener,
+    RequestParam, TcpClient, WriteMultiple,
 };
 use rodbus::{AddressRange, MaybeAsync, Period, UnitId};
 use std::net::IpAddr;
+use std::num::NonZeroUsize;
 
 pub struct ClientChannel {
     pub(crate) inner: FfiChannel,
@@ -37,6 +39,26 @@ fn get_host_addr(host: &std::ffi::CStr, port: u16) -> Result<HostAddr, ffi::Para
     Ok(HostAddr::dns(host.to_owned(), port))
 }
 
+/// The maximum number of queued requests, where zero is treated as one
+fn at_least_one(max_queued_requests: u16) -> NonZeroUsize {
+    NonZeroUsize::new(max_queued_requests.into()).unwrap_or(NonZeroUsize::MIN)
+}
+
+/// Spawn the task of `client` and wrap its channel
+fn spawn_channel(
+    runtime: &crate::Runtime,
+    (channel, task): (Channel, ClientTask),
+) -> *mut crate::ClientChannel {
+    // enter the runtime context so we can spawn
+    let _enter = runtime.enter();
+    tokio::spawn(task.run());
+
+    Box::into_raw(Box::new(ClientChannel {
+        inner: FfiChannel::new(channel),
+        runtime: runtime.handle(),
+    }))
+}
+
 pub(crate) unsafe fn client_channel_create_tcp(
     runtime: *mut crate::Runtime,
     host: &std::ffi::CStr,
@@ -48,21 +70,13 @@ pub(crate) unsafe fn client_channel_create_tcp(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-
-    let channel = rodbus::client::spawn_tcp_client_task(
-        get_host_addr(host, port)?,
-        max_queued_requests as usize,
-        retry_strategy.into(),
-        decode_level.into(),
-        Some(listener.into()),
-    );
-
-    Ok(Box::into_raw(Box::new(ClientChannel {
-        inner: FfiChannel::new(channel),
-        runtime: runtime.handle(),
-    })))
+    let client = TcpClient::new(get_host_addr(host, port)?)
+        .max_queued_requests(at_least_one(max_queued_requests))
+        .retry(retry_strategy.into())
+        .decode_level(decode_level.into())
+        .listener(listener.into())
+        .task();
+    Ok(spawn_channel(runtime, client))
 }
 
 #[cfg(not(feature = "serial"))]
@@ -90,22 +104,13 @@ pub(crate) unsafe fn client_channel_create_rtu(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-
-    let channel = rodbus::client::spawn_rtu_client_task(
-        &path.to_string_lossy(),
-        serial_params.into(),
-        max_queued_requests as usize,
-        retry_strategy.into(),
-        decode_level.into(),
-        Some(listener.into()),
-    );
-
-    Ok(Box::into_raw(Box::new(ClientChannel {
-        inner: FfiChannel::new(channel),
-        runtime: runtime.handle(),
-    })))
+    let client = rodbus::client::RtuClient::new(path.to_string_lossy(), serial_params.into())
+        .max_queued_requests(at_least_one(max_queued_requests))
+        .retry(retry_strategy.into())
+        .decode_level(decode_level.into())
+        .listener(listener.into())
+        .task();
+    Ok(spawn_channel(runtime, client))
 }
 
 #[cfg(not(feature = "tls"))]
@@ -139,22 +144,14 @@ pub(crate) unsafe fn client_channel_create_tls(
 
     let host_addr = get_host_addr(host, port)?;
 
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-
-    let channel = rodbus::client::spawn_tls_client_task(
-        host_addr,
-        max_queued_requests as usize,
-        retry_strategy.into(),
-        tls_config,
-        decode_level.into(),
-        Some(listener.into()),
-    );
-
-    Ok(Box::into_raw(Box::new(ClientChannel {
-        inner: FfiChannel::new(channel),
-        runtime: runtime.handle(),
-    })))
+    let client = TcpClient::new(host_addr)
+        .tls(tls_config)
+        .max_queued_requests(at_least_one(max_queued_requests))
+        .retry(retry_strategy.into())
+        .decode_level(decode_level.into())
+        .listener(listener.into())
+        .task();
+    Ok(spawn_channel(runtime, client))
 }
 
 pub(crate) unsafe fn client_channel_destroy(channel: *mut crate::ClientChannel) {

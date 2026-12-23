@@ -43,6 +43,4 @@ tokio = { workspace = true, features = ["test-util"] }
 default = ["tls", "serial"]
 ffi = []
 tls = ["dep:der", "tokio-rustls", "sfio-rustls-config/crypto-aws-lc"]
-serial = ["crc", "tokio-serial"]
-# Does nothing: the crc dependency it enabled is gone, and the feature stays so that the feature set is unchanged
-crc = []
+serial = ["tokio-serial"]

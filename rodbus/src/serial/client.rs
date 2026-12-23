@@ -7,8 +7,6 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use tracing::Span;
-
 use rodbus_core::decode::DecodeLevel;
 
 use crate::common::phys::PhysLayer;
@@ -49,7 +47,7 @@ pub struct RtuClient {
     retry: Box<dyn RetryStrategy>,
     listener: Box<dyn Listener<PortState>>,
     decode: DecodeLevel,
-    max_queued_requests: usize,
+    max_queued_requests: NonZeroUsize,
 }
 
 impl RtuClient {
@@ -102,7 +100,7 @@ impl RtuClient {
     /// Note: defaults to 16
     #[must_use]
     pub fn max_queued_requests(mut self, max: NonZeroUsize) -> Self {
-        self.max_queued_requests = max.get();
+        self.max_queued_requests = max;
         self
     }
 
@@ -115,11 +113,6 @@ impl RtuClient {
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
         let span = tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path);
-        self.with_span(span)
-    }
-
-    /// Create the channel and its task, which runs in `span`
-    pub(crate) fn with_span(self, span: Span) -> (Channel, ClientTask) {
         let (channel, task) = self.build();
         (channel, ClientTask::serial(task, span))
     }
@@ -204,67 +197,6 @@ impl Connection for SerialChannelTask {
 }
 
 #[cfg(test)]
-pub(crate) mod test_util {
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-
-    use crate::common::test_support::decode_every_layer;
-    use crate::serial::test_util::{other_settings, RecordingRetry, RetryCall};
-
-    use super::*;
-
-    /// The path of the clients that tests build without opening it
-    pub(crate) const PATH: &str = "/dev/ttyUSB7";
-
-    /// Records each state of a port
-    pub(crate) struct StateRecorder {
-        pub(crate) states: UnboundedSender<PortState>,
-    }
-
-    impl Listener<PortState> for StateRecorder {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
-            self.states.send(state).ok();
-            MaybeAsync::ready(())
-        }
-    }
-
-    /// What a retry strategy and a listener of [`recorders`] record
-    pub(crate) struct Recorded {
-        retry: UnboundedReceiver<RetryCall>,
-        states: UnboundedReceiver<PortState>,
-    }
-
-    /// A retry strategy and a listener, and what they record
-    pub(crate) fn recorders() -> (
-        Box<dyn RetryStrategy>,
-        Box<dyn Listener<PortState>>,
-        Recorded,
-    ) {
-        let (strategy, retry) = RecordingRetry::boxed();
-        let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
-        let listener = Box::new(StateRecorder { states: states_tx });
-        (strategy, listener, Recorded { retry, states })
-    }
-
-    /// Check that `client`, a client on [`PATH`] with [`other_settings`], builds a task that decodes
-    /// every layer, with a queue of `queued` requests and the [`recorders`] of `recorded`
-    pub(crate) async fn assert_built_with(
-        client: RtuClient,
-        mut recorded: Recorded,
-        queued: usize,
-    ) {
-        let (_channel, mut task) = client.build();
-        assert_eq!(task.path, PATH);
-        assert_eq!(task.serial_settings, other_settings());
-        assert_eq!(task.client_loop.max_queued_requests(), queued);
-        assert_eq!(task.client_loop.decode, decode_every_layer());
-        task.retry.reset();
-        assert_eq!(recorded.retry.try_recv(), Ok(RetryCall::Reset));
-        task.listener.update(PortState::Open).get().await;
-        assert_eq!(recorded.states.try_recv(), Ok(PortState::Open));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc::error::TryRecvError;
@@ -283,10 +215,20 @@ mod tests {
         assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
     };
 
-    use super::test_util::StateRecorder;
-
     /// A response timeout long enough that a request failing before it elapses wasn't timed out
     const NEVER: Duration = Duration::from_secs(3600);
+
+    /// Records each state of a port
+    struct StateRecorder {
+        states: UnboundedSender<PortState>,
+    }
+
+    impl Listener<PortState> for StateRecorder {
+        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
+            self.states.send(state).ok();
+            MaybeAsync::ready(())
+        }
+    }
 
     /// A running channel whose port can't be opened
     struct UnopenablePort {
@@ -335,10 +277,13 @@ mod tests {
     // resets any other option: each of two setters is called after the other in one of the orders
     #[tokio::test]
     async fn the_task_has_every_option_in_whatever_order_they_are_set() {
+        const PATH: &str = "/dev/ttyUSB7";
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
         for reversed in [false, true] {
-            let (retry, listener, recorded) = test_util::recorders();
-            let client = RtuClient::new(test_util::PATH, other_settings());
+            let (retry, mut retry_calls) = RecordingRetry::boxed();
+            let (states_tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+            let listener = Box::new(StateRecorder { states: states_tx });
+            let client = RtuClient::new(PATH, other_settings());
             let client = if reversed {
                 client
                     .max_queued_requests(QUEUED)
@@ -352,7 +297,16 @@ mod tests {
                     .decode_level(decode_every_layer())
                     .max_queued_requests(QUEUED)
             };
-            test_util::assert_built_with(client, recorded, QUEUED.get()).await;
+
+            let (_channel, mut task) = client.build();
+            assert_eq!(task.path, PATH);
+            assert_eq!(task.serial_settings, other_settings());
+            assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
+            assert_eq!(task.client_loop.decode, decode_every_layer());
+            task.retry.reset();
+            assert_eq!(retry_calls.try_recv(), Ok(RetryCall::Reset));
+            task.listener.update(PortState::Open).get().await;
+            assert_eq!(states.try_recv(), Ok(PortState::Open));
         }
     }
 
