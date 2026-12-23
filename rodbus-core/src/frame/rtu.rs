@@ -479,7 +479,7 @@ mod tests {
     use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
     use crate::frame::rtu_harness::*;
     use crate::frame::FramedReader;
-    use crate::test_support::{with_crc, FailingMessage};
+    use crate::test_support::{copy_into, with_crc, FailingMessage};
 
     use super::*;
 
@@ -920,7 +920,7 @@ mod tests {
     fn drops_a_byte_for_a_bad_crc_once_both_crc_bytes_arrive() {
         let mut frame = READ_COILS_REQUEST.to_vec();
         // sent low byte first
-        frame[6..].copy_from_slice(&[0x34, 0x12]);
+        copy_into(&mut frame[6..], &[0x34, 0x12]);
         let crc = FrameParseError::CrcValidationFailure(0x1234, 0x197A);
         assert_eq!(refusal(Direction::Request, &frame), Some(crc));
         assert_eq!(dropped_from(request_reader, &bytes_of(&frame[..7])), 0);
