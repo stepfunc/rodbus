@@ -13,12 +13,10 @@ use crate::common::phys::PhysLayer;
 use crate::serial::SerialSettings;
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
-use crate::client::connection::{Connection, OpenError};
+use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
-use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
-use crate::client::{Channel, ClientTask, Listener, NullListener, PortState};
-use crate::maybe_async::MaybeAsync;
+use crate::client::{Channel, ClientState, ClientTask, Listener, NullListener, PortState};
 use crate::retry::{default_retry_strategy, RetryStrategy};
 
 /// A Modbus RTU client on a serial port
@@ -123,11 +121,13 @@ impl RtuClient {
         let framing = ClientFraming::Rtu {
             baud_rate: self.settings.baud_rate,
         };
-        let task = SerialChannelTask {
-            path: self.path,
-            serial_settings: self.settings,
-            retry: self.retry,
+        let task = ChannelTask {
+            connection: SerialPort {
+                path: self.path,
+                settings: self.settings,
+            },
             client_loop: ClientLoop::new(rx, framing),
+            retry: self.retry,
             listener: self.listener,
         };
         (Channel { tx }, task)
@@ -145,54 +145,41 @@ impl std::fmt::Debug for RtuClient {
     }
 }
 
-pub(crate) struct SerialChannelTask {
+/// The task of an RTU client
+pub(crate) type SerialChannelTask = ChannelTask<SerialPort>;
+
+/// The serial port an RTU client opens
+pub(crate) struct SerialPort {
     path: String,
-    serial_settings: SerialSettings,
-    retry: Box<dyn RetryStrategy>,
-    client_loop: ClientLoop,
-    listener: Box<dyn Listener<PortState>>,
+    settings: SerialSettings,
 }
 
-impl SerialChannelTask {
-    async fn opened(&mut self) {
-        self.retry.reset();
-        self.listener.update(PortState::Open).get().await;
+impl Connection for SerialPort {
+    type State = PortState;
+
+    async fn open(&mut self) -> std::io::Result<PhysLayer> {
+        let port = crate::serial::open(self.path.as_str(), self.settings)?;
         tracing::info!("serial port open");
-    }
-}
-
-impl Connection for SerialChannelTask {
-    fn client(&mut self) -> &mut ClientLoop {
-        &mut self.client_loop
+        Ok(PhysLayer::new_serial(port))
     }
 
-    fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
-        self.listener.update(match reason {
-            StopReason::Disable => PortState::Disabled,
-            StopReason::Shutdown => PortState::Shutdown,
-        })
-    }
-
-    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
-        match crate::serial::open(self.path.as_str(), self.serial_settings) {
-            Ok(port) => {
-                self.opened().await;
-                Ok(PhysLayer::new_serial(port))
-            }
-            Err(err) => {
-                let delay = Duration::from(self.retry.after_failed_connect());
-                self.listener.update(PortState::Wait(delay)).get().await;
-                tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
-                Err(OpenError::Retry(delay))
-            }
+    /// A port has no state for an attempt to open it, which takes no time, and one for both waits
+    fn state(state: ClientState) -> Option<PortState> {
+        match state {
+            ClientState::Disabled => Some(PortState::Disabled),
+            ClientState::Connecting => None,
+            ClientState::Connected => Some(PortState::Open),
+            ClientState::WaitAfterFailedConnect(delay)
+            | ClientState::WaitAfterDisconnect(delay) => Some(PortState::Wait(delay)),
+            ClientState::Shutdown => Some(PortState::Shutdown),
         }
     }
 
-    async fn failed(&mut self) -> Duration {
-        let delay = Duration::from(self.retry.after_disconnect());
-        self.listener.update(PortState::Wait(delay)).get().await;
-        tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
-        delay
+    fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration) {
+        match err {
+            Some(err) => tracing::warn!("{err} - waiting {} ms to re-open port", delay.as_millis()),
+            None => tracing::warn!("waiting {} ms to re-open port", delay.as_millis()),
+        }
     }
 }
 
@@ -205,9 +192,9 @@ mod tests {
 
     use rodbus_core::app::{RequestErrorKind, Shutdown};
 
-    use crate::client::connection::run_connection;
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
+    use crate::maybe_async::MaybeAsync;
     use crate::{AddressRange, Indexed, Period, UnitId};
 
     use super::*;
@@ -299,8 +286,8 @@ mod tests {
             };
 
             let (_channel, mut task) = client.build();
-            assert_eq!(task.path, PATH);
-            assert_eq!(task.serial_settings, other_settings());
+            assert_eq!(task.connection.path, PATH);
+            assert_eq!(task.connection.settings, other_settings());
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             task.retry.reset();
@@ -534,34 +521,28 @@ mod tests {
         }
     }
 
-    /// A task whose port first opens as one end of an in-memory pipe, and then by its path, which
-    /// fails
+    /// A port that first opens as one end of an in-memory pipe, and then by its path, which fails
     struct PipePort {
-        task: SerialChannelTask,
+        port: SerialPort,
         pipe: Option<PhysLayer>,
     }
 
     impl Connection for PipePort {
-        fn client(&mut self) -> &mut ClientLoop {
-            self.task.client()
-        }
+        type State = PortState;
 
-        fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
-            self.task.stopped(reason)
-        }
-
-        async fn open(&mut self) -> Result<PhysLayer, OpenError> {
+        async fn open(&mut self) -> std::io::Result<PhysLayer> {
             match self.pipe.take() {
-                Some(port) => {
-                    self.task.opened().await;
-                    Ok(port)
-                }
-                None => self.task.open().await,
+                Some(port) => Ok(port),
+                None => self.port.open().await,
             }
         }
 
-        async fn failed(&mut self) -> Duration {
-            self.task.failed().await
+        fn state(state: ClientState) -> Option<PortState> {
+            SerialPort::state(state)
+        }
+
+        fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration) {
+            self.port.log_wait(err, delay);
         }
     }
 
@@ -590,11 +571,16 @@ mod tests {
                 }))
                 .build();
             channel.enable();
-            let mut pipe = PipePort {
-                task,
-                pipe: Some(PhysLayer::new_duplex(port)),
+            let mut task = ChannelTask {
+                connection: PipePort {
+                    port: task.connection,
+                    pipe: Some(PhysLayer::new_duplex(port)),
+                },
+                client_loop: task.client_loop,
+                retry: task.retry,
+                listener: task.listener,
             };
-            let task = tokio::spawn(async move { run_connection(&mut pipe).await });
+            let task = tokio::spawn(async move { task.run().await });
             let mut port = Self {
                 channel,
                 states,

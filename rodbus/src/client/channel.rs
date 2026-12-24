@@ -14,7 +14,6 @@ use rodbus_core::app::{
 };
 use rodbus_core::client::{LimitedWrite, WriteMultiple};
 
-use crate::client::connection::run_connection;
 use crate::client::message::Request;
 use crate::client::queue::Sender;
 use crate::{DecodeLevel, Period};
@@ -80,9 +79,9 @@ impl ClientTask {
         let Self { mut inner, span } = self;
         async move {
             match &mut inner {
-                ClientTaskInner::Tcp(task) => run_connection(task).await,
+                ClientTaskInner::Tcp(task) => task.run().await,
                 #[cfg(feature = "serial")]
-                ClientTaskInner::Serial(task) => run_connection(task).await,
+                ClientTaskInner::Serial(task) => task.run().await,
             }
         }
         .instrument(span)
