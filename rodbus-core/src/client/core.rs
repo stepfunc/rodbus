@@ -183,12 +183,14 @@ impl<S: Completions> Client<S> {
     ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
     fn receive(&mut self, frame: &Frame) {
-        let answered = self
+        let expected = self
             .sent
-            .take_if(|sent| frame.header == sent.header && !sent.header.is_broadcast());
+            .as_ref()
+            .map(|sent| sent.header)
+            .filter(|header| !header.is_broadcast());
+        let answered = self.sent.take_if(|_| expected == Some(frame.header));
         let Some(Sent { span, request, .. }) = answered else {
-            // a late answer to an earlier request, whose timeout was already reported
-            let expected = self.sent.as_ref().map(|sent| sent.header);
+            // such as a late answer to an earlier request, whose timeout was already reported
             debug!(
                 "ignoring a frame that answers no request: {:?}, expected: {:?}",
                 frame.header, expected

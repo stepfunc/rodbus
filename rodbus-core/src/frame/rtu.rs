@@ -727,7 +727,7 @@ mod tests {
     fn frame_on(chunk: usize, frame: &[u8]) -> Outcome {
         Outcome {
             chunk,
-            address: UnitId::new(frame[0]),
+            header: FrameHeader::Rtu(UnitId::new(frame[0])),
             payload: pdu(frame),
         }
     }

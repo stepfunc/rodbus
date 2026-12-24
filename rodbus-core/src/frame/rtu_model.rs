@@ -546,7 +546,7 @@ fn check_stream(direction: Direction, stream: &[u8], reads: &Reads) -> Result<()
         .into_iter()
         .map(|x| Outcome {
             chunk: chunk_holding(&chunks, x.returned_at),
-            address: x.frame.header.unit_id(),
+            header: x.frame.header,
             payload: x.frame.payload,
         })
         .collect();

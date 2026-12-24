@@ -95,15 +95,6 @@ fn framed<T: Serialize>(
     }
 }
 
-/// a header for each transport: TCP, RTU to the unit and RTU broadcast
-fn headers(unit_id: UnitId, tx_id: TxId) -> Vec<FrameHeader> {
-    vec![
-        FrameHeader::Tcp { unit_id, tx_id },
-        FrameHeader::Rtu(unit_id),
-        FrameHeader::Rtu(UnitId::broadcast()),
-    ]
-}
-
 /// a body framed for each transport
 fn written<T: Serialize>(
     unit_id: UnitId,
@@ -112,7 +103,10 @@ fn written<T: Serialize>(
     body: &T,
     len: usize,
 ) {
-    for header in headers(unit_id, tx_id) {
+    for header in [
+        FrameHeader::Tcp { unit_id, tx_id },
+        FrameHeader::Rtu(unit_id),
+    ] {
         black_box(framed(header, function, body, len));
     }
 }

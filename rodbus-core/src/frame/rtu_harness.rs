@@ -8,7 +8,6 @@
 //! of responses, what they read and drop, and frames to write
 
 use core::time::Duration;
-use std::assert_matches;
 
 use scursor::WriteCursor;
 
@@ -70,7 +69,7 @@ pub(super) fn dropped(reader: &FramedReader) -> usize {
 #[derive(Debug, PartialEq)]
 pub(super) struct Outcome {
     pub(super) chunk: usize,
-    pub(super) address: UnitId,
+    pub(super) header: FrameHeader,
     pub(super) payload: Vec<u8>,
 }
 
@@ -87,10 +86,9 @@ pub(super) fn read_chunks_with(
     let mut outcomes = Vec::new();
     for (chunk, bytes) in chunks.iter().enumerate() {
         for frame in frames_at(reader, decode_level, bytes, MonotonicTime::default()) {
-            assert_matches!(frame.header, FrameHeader::Rtu(_));
             outcomes.push(Outcome {
                 chunk,
-                address: frame.header.unit_id(),
+                header: frame.header,
                 payload: frame.payload().to_vec(),
             });
         }
