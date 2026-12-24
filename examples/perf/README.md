@@ -14,10 +14,19 @@ cargo build --release -p example-perf
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-s` | Number of parallel sessions | 1 |
-| `-c` | Duration in seconds | 5 |
+| `-s` | Number of parallel sessions, each a connection | 1 |
+| `-t` | Number of tasks making requests on each connection, each waiting for its response before the next | 1 |
+| `-r` | Number of registers each request reads, up to 125 | 125 |
+| `-n` | Number of runs. The last line gives their median | 1 |
+| `-c` | Duration of each run in seconds | 5 |
 | `-l` | Enable tracing/logging | false |
 | `-p` | TCP port | 40000 |
+
+## Comparing two versions
+
+Throughput over loopback is mostly the operating system's work, and varies by several percent from run to run. So
+start each version several times, in turns (`-n 3 -c 2`), compare their medians, and count instructions, as below, to see a change in the
+library itself.
 
 ## Profiling with Valgrind
 
@@ -32,7 +41,9 @@ parsing, and other CPU-bound code paths.
 valgrind --tool=callgrind ./target/release/example-perf -s 1 -c 1
 ```
 
-Produces a `callgrind.out.<pid>` file. Use `callgrind_annotate` to inspect:
+Divide the instructions collected by the number of requests that the run prints, since a run lasts a fixed time and not a fixed
+number of requests. The result includes the runtime's work and starting up, so give both versions runs of the same length, long enough for
+tens of thousands of requests. Produces a `callgrind.out.<pid>` file. Use `callgrind_annotate` to inspect:
 
 ```bash
 callgrind_annotate callgrind.out.<pid>
