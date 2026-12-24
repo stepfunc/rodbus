@@ -11,11 +11,10 @@ use std::io::ErrorKind;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use rodbus_core::decode::DecodeLevel;
-
 use super::harness::*;
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::{mbap, watchdog, Stop, READ_REGISTER};
+use crate::decode::DecodeLevel;
 use crate::server::control::{pair, ServerObserver};
 use crate::server::task::SessionEnd;
 #[cfg(feature = "tls")]

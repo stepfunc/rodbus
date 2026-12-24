@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 
 use tokio::net::TcpListener;
 
-use rodbus_core::decode::DecodeLevel;
+use crate::decode::DecodeLevel;
 
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
 use crate::tcp::server::TcpOptions;

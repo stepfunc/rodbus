@@ -14,11 +14,11 @@ use std::task::Poll;
 
 use tokio::task::coop::consume_budget;
 
-use rodbus_core::decode::PhysDecodeLevel;
 use rodbus_core::driver::{Core, Read, Transmit};
 
 use crate::common::clock::TokioClock;
 use crate::common::phys::PhysLayer;
+use crate::decode::PhysDecodeLevel;
 
 /// Write the bytes `tx` offers, and tell the core when they were written
 ///

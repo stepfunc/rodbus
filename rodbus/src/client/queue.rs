@@ -10,9 +10,9 @@ use std::num::NonZeroUsize;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use rodbus_core::app::{RequestError, Shutdown};
-use rodbus_core::decode::DecodeLevel;
 
 use crate::client::run_state::{run_state, RunControl, RunObserver};
+use crate::decode::DecodeLevel;
 
 /// Create a queue from a channel's handles to its task, with the channel's run state, which starts
 /// disabled, and its decode level, which starts at `level`

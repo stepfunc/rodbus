@@ -11,7 +11,7 @@ use std::fmt::{self, Debug, Write};
 use std::sync::Once;
 
 use arbitrary::Arbitrary;
-use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
+use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::set_global_default;
@@ -24,7 +24,6 @@ pub(crate) enum Level {
     Some {
         application: u8,
         frame: u8,
-        physical: u8,
     },
 }
 
@@ -32,19 +31,17 @@ pub(crate) enum Level {
 pub(crate) fn install(level: &Level) -> DecodeLevel {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| set_global_default(Discard).expect("no other subscriber"));
-    let (application, frame, physical) = match level {
-        Level::Everything => (2, 2, 2),
+    let (application, frame) = match level {
+        Level::Everything => (2, 2),
         Level::Some {
             application,
             frame,
-            physical,
-        } => (*application, *frame, *physical),
+        } => (*application, *frame),
     };
-    use {AppDecodeLevel as App, FrameDecodeLevel as Frame, PhysDecodeLevel as Phys};
+    use {AppDecodeLevel as App, FrameDecodeLevel as Frame};
     DecodeLevel::new(
         [App::Nothing, App::Header, App::Values][usize::from(application % 3)],
         [Frame::Nothing, Frame::Header, Frame::Payload][usize::from(frame % 3)],
-        [Phys::Nothing, Phys::Length, Phys::Data][usize::from(physical % 3)],
     )
 }
 
