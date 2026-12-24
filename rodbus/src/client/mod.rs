@@ -31,7 +31,7 @@ pub use crate::retry::*;
 #[doc(inline)]
 pub use rodbus_core::client::{
     InvalidReadSet, ReadPlanOptions, ReadSet, ReadSetBuilder, ReadSetPlanner, ReadSetValues,
-    ReadTable, WriteMultiple,
+    WriteMultiple,
 };
 
 #[cfg(feature = "ffi")]

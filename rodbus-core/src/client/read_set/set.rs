@@ -6,6 +6,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::fmt;
 use core::iter::once;
 
 use thiserror::Error;
@@ -32,12 +33,19 @@ type Shared<T> = alloc::rc::Rc<T>;
 /// The values of everything that was added come back together, as a
 /// [`ReadSetValues`](crate::client::ReadSetValues), or none do. They aren't a snapshot of the
 /// device at one instant: it can change between two requests of the set.
-#[derive(Clone, Debug)]
+///
+/// Its `Debug` form lists the requests in the order they are sent.
+#[derive(Clone)]
 pub struct ReadSet {
     inner: Shared<Inner>,
 }
 
-#[derive(Debug)]
+impl fmt::Debug for ReadSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.requests()).finish()
+    }
+}
+
 struct Inner {
     /// the request sent first, which every set has
     first: Block,
@@ -139,7 +147,7 @@ impl ReadSet {
     }
 
     /// The requests in the order they are sent, each as the kind of value it reads and its range
-    pub fn requests(&self) -> impl Iterator<Item = (ReadTable, AddressRange)> + '_ {
+    pub(crate) fn requests(&self) -> impl Iterator<Item = (ReadTable, AddressRange)> + '_ {
         let requests = once(&self.inner.first).chain(&self.inner.rest);
         requests.map(|request| (request.table, request.range))
     }
@@ -191,7 +199,7 @@ impl ReadSet {
 /// What a request of a [`ReadSet`] reads: one of the four kinds of value a device holds, each with
 /// addresses of its own
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadTable {
+pub(crate) enum ReadTable {
     /// Coils
     Coils,
     /// Discrete inputs
