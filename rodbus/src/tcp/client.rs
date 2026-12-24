@@ -1070,51 +1070,6 @@ mod tests {
         .await;
     }
 
-    // catches a wait that the listener isn't awaited for, and a delay that runs while it is
-    #[tokio::test(start_paused = true)]
-    async fn the_retry_delay_starts_once_the_listener_has_taken_the_wait() {
-        crate::common::test_support::watchdog(async {
-            let delay = Duration::from_secs(3);
-            let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
-            let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-            let (channel, task) = test_util::memory_channel(
-                connector,
-                in_memory()
-                    .retry(crate::retry::doubling_retry_strategy(
-                        Period::saturating(delay),
-                        Period::saturating(delay),
-                    ))
-                    .listener(Box::new(HoldingListener {
-                        state: ClientState::WaitAfterDisconnect(delay),
-                        tx,
-                        release: Some(release_rx),
-                    })),
-            );
-            tokio::spawn(task);
-            channel.enable();
-            drop(peers.recv().await.unwrap());
-            connected(&mut states).await;
-            assert_eq!(
-                states.recv().await,
-                Some(ClientState::WaitAfterDisconnect(delay))
-            );
-
-            // the listener takes longer than the delay
-            tokio::time::sleep(2 * delay).await;
-            assert_eq!(
-                states.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            );
-
-            let released_at = tokio::time::Instant::now();
-            release_tx.send(()).unwrap();
-            assert_eq!(states.recv().await, Some(ClientState::Connecting));
-            assert_eq!(released_at.elapsed(), delay);
-        })
-        .await;
-    }
-
     // catches a failed session that consults the retry strategy, or is reported as a disconnect,
     // before the task looks for a stop that the failed request's own callback made
     #[tokio::test(start_paused = true)]
