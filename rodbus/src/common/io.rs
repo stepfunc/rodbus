@@ -7,7 +7,10 @@
 //! The I/O both roles' loops run for their cores: the writes of what a core offers, and the reads
 //! into the space it lends
 
+use std::future::{poll_fn, Future};
 use std::io::ErrorKind;
+use std::pin::pin;
+use std::task::Poll;
 
 use tokio::task::coop::consume_budget;
 
@@ -35,20 +38,26 @@ pub(crate) async fn write_from<C: Core>(
 ///
 /// The end of the stream is an error. Dropped before it completes, it loses nothing.
 ///
-/// It spends the task's budget, since a TLS stream may have bytes ready without a read from its
-/// socket, which would. A session only goes on for as long as it reads, so this keeps a busy one from
-/// holding its thread, and it never yields between a read and what follows.
+/// A read spends the task's budget even if a TLS stream had the bytes ready, which its socket would
+/// have spent. A session only goes on for as long as it reads, so a busy one yields before its next
+/// wait. It doesn't yield here, where a stop could drop what was read, nor before the read, where a
+/// deadline could overtake bytes that are ready.
 pub(crate) async fn read_into<C: Core>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     clock: TokioClock,
     mut read: Read<'_, C>,
 ) -> std::io::Result<()> {
-    consume_budget().await;
     let count = io.read(read.space(), level).await?;
     if count == 0 {
         return Err(ErrorKind::UnexpectedEof.into());
     }
     read.received(count, clock.now());
+    let mut spend = pin!(consume_budget());
+    poll_fn(|cx| {
+        let _: Poll<()> = spend.as_mut().poll(cx);
+        Poll::Ready(())
+    })
+    .await;
     Ok(())
 }

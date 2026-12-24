@@ -52,8 +52,8 @@ impl ServerHandle {
 
     /// Begin shutting down the server task, even while the [`ServerHandle`] is still alive
     ///
-    /// The listener stops accepting connections, and each active session ends at once, or when the
-    /// handler it is running returns. A response that isn't completely written is abandoned.
+    /// The listener stops accepting connections, and each active session ends at once, or once it has
+    /// processed the request it is handling. A response that isn't completely written is abandoned.
     ///
     /// Calling this more than once, or after the task has already terminated, has no effect.
     pub fn shutdown(&self) {

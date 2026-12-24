@@ -104,7 +104,7 @@ where
     /// on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
         // one race for the whole session, rather than one for each wait and write. A stop can drop a
-        // request that was read, but never one a handler has begun
+        // request that was read, but not one that is being handled
         let Err(end) = tokio::select! {
             biased;
             () = self.control.stopped() => Err(SessionEnd::Shutdown),

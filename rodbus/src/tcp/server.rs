@@ -281,7 +281,7 @@ where
 
         self.forget_ended();
         if self.admitted.len() >= self.max_sessions.get() {
-            // dropping its guard stops the session at its next write or wait
+            // dropping its guard stops the session, once it has processed a request it is handling
             if let Some((oldest, _stop)) = self.admitted.pop_first() {
                 tracing::warn!(
                     "exceeded max connections, closing oldest session: {}",

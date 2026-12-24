@@ -247,6 +247,7 @@ impl ClientLoop {
             result = read_into(io, decode.physical, clock, read) => {
                 result?;
                 if has_room {
+                    // this can yield, but with room for a request none waits for what was read
                     Ok(self.rx.recv_ready().await)
                 } else {
                     Ok(None)
@@ -938,6 +939,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_response_is_delivered_in_the_poll_that_reads_it_however_little_budget_is_left() {
         let response = mbap(0, 1, &COILS_ON_OFF);
+        let mut delivered_any = false;
         for budget in 1..=8 {
             let (channel, mut client_loop) = Setup::tcp().build();
             // full once the response is written, so more can be written only once it was read
@@ -960,10 +962,19 @@ mod tests {
             assert!(session.poll().is_pending());
             tokio::task::yield_now().await;
 
-            let was_read = spawn(peer.write_all(&[0])).poll().is_ready();
-            let was_delivered = call.poll().is_ready();
-            assert_eq!(was_read, was_delivered, "with a budget of {budget}");
+            let was_read = match spawn(peer.write_all(&[0])).poll() {
+                Poll::Ready(result) => result.map(|()| true).unwrap(),
+                Poll::Pending => false,
+            };
+            let delivered = match call.poll() {
+                Poll::Ready(result) => Some(result.unwrap()),
+                Poll::Pending => None,
+            };
+            let coils = vec![Indexed::new(7, true), Indexed::new(8, false)];
+            assert_eq!(delivered, was_read.then_some(coils), "budget: {budget}");
+            delivered_any |= was_read;
         }
+        assert!(delivered_any);
     }
 
     /// Spend this task's cooperative budget until `left` of it is left
