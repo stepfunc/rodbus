@@ -24,8 +24,8 @@ cargo build --release -p example-perf
 
 ## Comparing two versions
 
-Throughput over loopback is mostly the operating system's work, and varies by several percent from run to run. So alternate
-between the two versions, compare medians of several runs (`-n 5 -c 2`), and count instructions, as below, to see a change in the
+Throughput over loopback is mostly the operating system's work, and varies by several percent from run to run. So
+start each version several times, in turns (`-n 3 -c 2`), compare their medians, and count instructions, as below, to see a change in the
 library itself.
 
 ## Profiling with Valgrind
@@ -42,7 +42,8 @@ valgrind --tool=callgrind ./target/release/example-perf -s 1 -c 1
 ```
 
 Divide the instructions collected by the number of requests that the run prints, since a run lasts a fixed time and not a fixed
-number of requests. Produces a `callgrind.out.<pid>` file. Use `callgrind_annotate` to inspect:
+number of requests. The result includes the runtime's work and starting up, so give both versions runs of the same length, long enough for
+tens of thousands of requests. Produces a `callgrind.out.<pid>` file. Use `callgrind_annotate` to inspect:
 
 ```bash
 callgrind_annotate callgrind.out.<pid>

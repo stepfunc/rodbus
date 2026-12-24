@@ -7,7 +7,7 @@
 //! Coarse performance test for Rodbus
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 use rodbus::client::*;
@@ -41,13 +41,6 @@ impl Listener<ClientState> for ConnectListener {
     }
 }
 
-/// Wait for the client to reach the Connected state
-async fn wait_for_connected(rx: &mut watch::Receiver<ClientState>) {
-    while *rx.borrow_and_update() != ClientState::Connected {
-        rx.changed().await.unwrap();
-    }
-}
-
 #[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Cli {
@@ -64,24 +57,23 @@ struct Cli {
     #[clap(short = 'n', long, default_value_t = NonZeroUsize::MIN)]
     runs: NonZeroUsize,
     /// how long each run lasts
-    #[clap(short = 'c', long, default_value_t = 5)]
-    seconds: u64,
+    #[clap(short = 'c', long, default_value = "5")]
+    seconds: NonZeroU64,
     #[clap(short, long)]
     log: bool,
     #[clap(short, long, default_value_t = 40000)]
     port: u16,
 }
 
-/// Read `range` over and over for `duration`, and return how often
+/// Read `range` over and over until `end`, and return how often
 async fn make_requests(
     channel: Channel,
     range: AddressRange,
-    duration: Duration,
+    end: Instant,
 ) -> Result<u64, RequestError> {
     let params = RequestParam::new(UnitId::new(1), Period::from_secs(1));
-    let start = Instant::now();
     let mut requests = 0;
-    while start.elapsed() < duration {
+    while Instant::now() < end {
         channel.read_holding_registers(params, range).await?;
         requests += 1;
     }
@@ -99,7 +91,7 @@ async fn measure(
     let mut running = JoinSet::new();
     for channel in channels {
         for _ in 0..tasks.get() {
-            running.spawn(make_requests(channel.clone(), range, duration));
+            running.spawn(make_requests(channel.clone(), range, start + duration));
         }
     }
     let mut requests = 0;
@@ -109,8 +101,14 @@ async fn measure(
     Ok((requests, requests as f64 / start.elapsed().as_secs_f64()))
 }
 
+/// How long to wait for a client to connect
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Connect a client to `addr`
-async fn connect(addr: SocketAddr, tasks: NonZeroUsize) -> Channel {
+async fn connect(
+    addr: SocketAddr,
+    tasks: NonZeroUsize,
+) -> Result<Channel, Box<dyn std::error::Error>> {
     let (tx, mut rx) = watch::channel(ClientState::Disabled);
     let (channel, task) = TcpClient::new(addr.into())
         // each task has at most one request queued, so none is refused or waits for room
@@ -119,8 +117,9 @@ async fn connect(addr: SocketAddr, tasks: NonZeroUsize) -> Channel {
         .task();
     tokio::spawn(task.run());
     channel.enable();
-    wait_for_connected(&mut rx).await;
-    channel
+    let connected = rx.wait_for(|state| *state == ClientState::Connected);
+    tokio::time::timeout(CONNECT_TIMEOUT, connected).await??;
+    Ok(channel)
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -146,23 +145,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut channels = Vec::new();
     for _ in 0..args.sessions.get() {
-        channels.push(connect(addr, args.tasks).await);
+        channels.push(connect(addr, args.tasks).await?);
     }
 
     println!(
         "{} connections with {} tasks each, reading {} registers per request",
         args.sessions, args.tasks, args.registers
     );
+    let duration = Duration::from_secs(args.seconds.get());
     let mut results = Vec::new();
     for run in 1..=args.runs.get() {
-        let duration = Duration::from_secs(args.seconds);
         let (requests, requests_per_sec) = measure(&channels, args.tasks, range, duration).await?;
         println!("run {run}: {requests} requests, {requests_per_sec:.0} requests/sec");
         results.push(requests_per_sec);
     }
 
     results.sort_by(f64::total_cmp);
-    let median = results[results.len() / 2];
+    // the two in the middle, or the same one twice
+    let median = f64::midpoint(results[(results.len() - 1) / 2], results[results.len() / 2]);
     println!("median: {median:.0} requests/sec");
 
     Ok(())
