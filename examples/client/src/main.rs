@@ -92,7 +92,7 @@ fn create_tcp_channel(endpoint: SocketAddr) -> Channel {
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
-        .listener(Box::new(ClientStateListener))
+        .listener(ClientStateListener)
         .task();
     tokio::spawn(task.run());
     // ANCHOR_END: create_tcp_channel
@@ -109,7 +109,7 @@ fn create_rtu_channel(path: &str) -> Channel {
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
-        .listener(Box::new(PortStateListener))
+        .listener(PortStateListener)
         .task();
     tokio::spawn(task.run());
     // ANCHOR_END: create_rtu_channel
@@ -127,7 +127,7 @@ fn create_tls_channel(endpoint: SocketAddr, tls_config: TlsClientConfig) -> Chan
             FrameDecodeLevel::Nothing,
             PhysDecodeLevel::Nothing,
         ))
-        .listener(Box::new(ClientStateListener))
+        .listener(ClientStateListener)
         .task();
     tokio::spawn(task.run());
     // ANCHOR_END: create_tls_channel
@@ -272,7 +272,7 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
 struct ClientStateListener;
 
 impl Listener<ClientState> for ClientStateListener {
-    fn update(&mut self, state: ClientState) -> MaybeAsync<()> {
+    async fn update(&mut self, state: ClientState) {
         let state = match state {
             ClientState::Disabled => "disabled",
             ClientState::Connecting => "connecting",
@@ -282,14 +282,13 @@ impl Listener<ClientState> for ClientStateListener {
             ClientState::Shutdown => "shutdown",
         };
         println!("client state: {state}");
-        MaybeAsync::ready(())
     }
 }
 
 struct PortStateListener;
 
 impl Listener<PortState> for PortStateListener {
-    fn update(&mut self, state: PortState) -> MaybeAsync<()> {
+    async fn update(&mut self, state: PortState) {
         let state = match state {
             PortState::Disabled => "disabled",
             PortState::Wait(_) => "open failed, waiting to retry",
@@ -297,7 +296,6 @@ impl Listener<PortState> for PortStateListener {
             PortState::Shutdown => "shutdown",
         };
         println!("port state: {state}");
-        MaybeAsync::ready(())
     }
 }
 

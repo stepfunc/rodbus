@@ -10,7 +10,7 @@ use rodbus::client::{
     Channel, ClientState, ClientTask, FfiChannel, FfiChannelError, HostAddr, Listener,
     RequestParam, TcpClient, WriteMultiple,
 };
-use rodbus::{AddressRange, MaybeAsync, Period, UnitId};
+use rodbus::{AddressRange, Period, UnitId};
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
 
@@ -68,7 +68,7 @@ pub(crate) unsafe fn client_channel_create_tcp(
         .max_queued_requests(at_least_one(max_queued_requests))
         .retry(retry_strategy.into())
         .decode_level(decode_level.into())
-        .listener(listener.into())
+        .listener(listener)
         .task();
     spawn_channel(&runtime, client)
 }
@@ -102,7 +102,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
         .max_queued_requests(at_least_one(max_queued_requests))
         .retry(retry_strategy.into())
         .decode_level(decode_level.into())
-        .listener(listener.into())
+        .listener(listener)
         .task();
     spawn_channel(&runtime, client)
 }
@@ -142,7 +142,7 @@ pub(crate) unsafe fn client_channel_create_tls(
         .max_queued_requests(at_least_one(max_queued_requests))
         .retry(retry_strategy.into())
         .decode_level(decode_level.into())
-        .listener(listener.into())
+        .listener(listener)
         .task();
     spawn_channel(&runtime, client)
 }
@@ -323,40 +323,16 @@ impl From<rodbus::client::PortState> for ffi::PortState {
     }
 }
 
-struct ClientStateListener {
-    inner: ffi::ClientStateListener,
-}
-
-impl Listener<ClientState> for ClientStateListener {
-    fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
-        self.inner.on_change(value.into());
-        MaybeAsync::ready(())
-    }
-}
-
-impl From<ffi::ClientStateListener> for Box<dyn Listener<ClientState>> {
-    fn from(x: ffi::ClientStateListener) -> Self {
-        Box::new(ClientStateListener { inner: x })
+impl Listener<ClientState> for ffi::ClientStateListener {
+    async fn update(&mut self, value: ClientState) {
+        self.on_change(value.into());
     }
 }
 
 #[cfg(feature = "serial")]
-struct PortStateListener {
-    inner: ffi::PortStateListener,
-}
-
-#[cfg(feature = "serial")]
-impl Listener<rodbus::client::PortState> for PortStateListener {
-    fn update(&mut self, value: rodbus::client::PortState) -> MaybeAsync<()> {
-        self.inner.on_change(value.into());
-        MaybeAsync::ready(())
-    }
-}
-
-#[cfg(feature = "serial")]
-impl From<ffi::PortStateListener> for Box<dyn Listener<rodbus::client::PortState>> {
-    fn from(x: ffi::PortStateListener) -> Self {
-        Box::new(PortStateListener { inner: x })
+impl Listener<rodbus::client::PortState> for ffi::PortStateListener {
+    async fn update(&mut self, value: rodbus::client::PortState) {
+        self.on_change(value.into());
     }
 }
 

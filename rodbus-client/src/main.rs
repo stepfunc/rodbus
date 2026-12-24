@@ -252,16 +252,9 @@ impl<T> StateListener<T> {
     }
 }
 
-impl<T> Listener<T> for StateListener<T>
-where
-    T: Send + 'static,
-{
-    fn update(&mut self, state: T) -> MaybeAsync<()> {
-        let tx = self.tx.clone();
-        let future = async move {
-            let _ = tx.try_send(state);
-        };
-        MaybeAsync::asynchronous(future)
+impl<T: Send> Listener<T> for StateListener<T> {
+    async fn update(&mut self, state: T) {
+        let _ = self.tx.try_send(state);
     }
 }
 
@@ -325,7 +318,7 @@ async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
     let (channel, task) = TcpClient::new(host.into())
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(AppDecodeLevel::Values.into())
-        .listener(Box::new(listener))
+        .listener(listener)
         .task();
     tokio::spawn(task.run());
 
@@ -353,7 +346,7 @@ async fn setup_serial(path: String, settings: ModeSerialSettings) -> Result<Chan
             frame: FrameDecodeLevel::Nothing,
             physical: PhysDecodeLevel::Nothing,
         })
-        .listener(Box::new(listener))
+        .listener(listener)
         .task();
     tokio::spawn(task.run());
 

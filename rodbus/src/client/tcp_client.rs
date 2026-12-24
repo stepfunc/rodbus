@@ -80,8 +80,8 @@ impl TcpClient {
     ///
     /// Note: defaults to none
     #[must_use]
-    pub fn listener(mut self, listener: Box<dyn Listener<ClientState>>) -> Self {
-        self.config.listener = listener;
+    pub fn listener<L: Listener<ClientState> + 'static>(mut self, listener: L) -> Self {
+        self.config.listener = Box::new(listener);
         self
     }
 

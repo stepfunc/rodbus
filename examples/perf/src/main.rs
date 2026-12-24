@@ -35,9 +35,8 @@ struct ConnectListener {
 }
 
 impl Listener<ClientState> for ConnectListener {
-    fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+    async fn update(&mut self, value: ClientState) {
         let _ = self.tx.send(value);
-        MaybeAsync::ready(())
     }
 }
 
@@ -113,7 +112,7 @@ async fn connect(
     let (channel, task) = TcpClient::new(addr.into())
         // each task has at most one request queued, so none is refused or waits for room
         .max_queued_requests(tasks)
-        .listener(Box::new(ConnectListener { tx }))
+        .listener(ConnectListener { tx })
         .task();
     tokio::spawn(task.run());
     channel.enable();

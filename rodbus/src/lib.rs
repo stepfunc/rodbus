@@ -169,14 +169,12 @@ pub mod client;
 pub mod server;
 
 // modules that are re-exported
-pub(crate) mod maybe_async;
 pub(crate) mod retry;
 #[cfg(feature = "serial")]
 mod serial;
 
 // re-exports
 pub use crate::client::options::*;
-pub use crate::maybe_async::*;
 pub use crate::retry::*;
 #[cfg(feature = "serial")]
 pub use crate::serial::*;
