@@ -61,27 +61,6 @@ impl DecodeLevel {
             frame: adu,
         }
     }
-
-    /// Change the application decode level
-    pub fn application(mut self, level: AppDecodeLevel) -> Self {
-        self.application = level;
-        self
-    }
-
-    /// Change the frame decode level
-    pub fn frame(mut self, level: FrameDecodeLevel) -> Self {
-        self.frame = level;
-        self
-    }
-}
-
-impl From<AppDecodeLevel> for DecodeLevel {
-    fn from(pdu: AppDecodeLevel) -> Self {
-        Self {
-            application: pdu,
-            frame: FrameDecodeLevel::Nothing,
-        }
-    }
 }
 
 impl AppDecodeLevel {
@@ -113,27 +92,5 @@ impl FrameDecodeLevel {
             FrameDecodeLevel::Nothing | FrameDecodeLevel::Header => false,
             FrameDecodeLevel::Payload => true,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_setter_changes_only_its_own_level() {
-        use AppDecodeLevel as App;
-        use FrameDecodeLevel::{Header, Payload};
-
-        let level = DecodeLevel::new(App::Values, Payload);
-        assert_eq!(
-            level.application(App::Header),
-            DecodeLevel::new(App::Header, Payload)
-        );
-        assert_eq!(level.frame(Header), DecodeLevel::new(App::Values, Header));
-        assert_eq!(
-            DecodeLevel::from(App::Header),
-            DecodeLevel::new(App::Header, FrameDecodeLevel::Nothing)
-        );
     }
 }
