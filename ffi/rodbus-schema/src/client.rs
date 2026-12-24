@@ -139,7 +139,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
 
     let destroy_channel_fn = lib.define_destructor(
         channel.clone(),
-        "Shut down a {class:client_channel} and release it, without waiting for its task to finish: a callback may still run after this returns",
+        "Shut down the channel, as {class:client_channel.shutdown()} does, and free it",
     )?;
 
     let bit_read_callback = build_bit_read_callback(lib, common)?;
@@ -243,6 +243,13 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         .doc("Disable channel communications")?
         .build()?;
 
+    let shutdown_fn = lib
+        .define_method("shutdown", channel.clone())?
+        .doc(doc("Shut down the channel")
+            .details("Requests still queued or waiting for a response fail with {enum:request_error.shutdown}, and later ones are refused with {enum:param_error.shutdown}. The other methods have no effect afterwards. The call doesn't wait for the channel to stop, so a callback may still run after it returns. Calling it again does nothing.")
+            .details("Shutting down doesn't free the object."))?
+        .build()?;
+
     lib.define_class(&channel)?
         // abstract factory methods
         .static_method(tcp_client_create_fn)?
@@ -265,7 +272,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         .async_method(write_multiple_registers_method)?
         // destructor
         .destructor(destroy_channel_fn)?
-        .custom_destroy("shutdown")? // custom name of the destructor
+        .method(shutdown_fn)?
         .doc(
             doc("Abstract representation of a client communication channel.")
                 .details("The underlying channel may be TCP, TLS, or serial."),

@@ -71,3 +71,22 @@ add_custom_command(TARGET cpp_client_example POST_BUILD
 add_custom_command(TARGET cpp_server_example POST_BUILD 
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:rodbus> $<TARGET_FILE_DIR:cpp_server_example>
 )
+
+# -------------- tests -----------------
+
+# run by ctest
+enable_testing()
+
+add_executable(lifecycle_test lifecycle_test.c)
+target_link_libraries(lifecycle_test PRIVATE rodbus)
+
+add_executable(cpp_lifecycle_test lifecycle_test.cpp)
+target_link_libraries(cpp_lifecycle_test PRIVATE rodbus_cpp)
+
+foreach(test lifecycle_test cpp_lifecycle_test)
+    add_test(NAME ${test} COMMAND ${test})
+    set_tests_properties(${test} PROPERTIES TIMEOUT 60)
+    add_custom_command(TARGET ${test} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:rodbus> $<TARGET_FILE_DIR:${test}>
+    )
+endforeach()

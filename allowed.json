@@ -27,18 +27,16 @@
     "platforms",
     "rodbus-schema",
     "rustc-demangle",
-    "same-file",
     "semver",
     "serde_derive",
     "shlex",
     "strsim",
     "utf8parse",
-    "walkdir",
-    "winapi-util",
     "cmake",
     "fs_extra",
     "jobserver",
-    "pkg-config"
+    "pkg-config",
+    "rustc_version"
   ],
   "vendor": {
     "sfio-tokio-ffi": {
@@ -220,21 +218,6 @@
         }
       ]
     },
-    "cesu8": {
-      "id": "cesu8",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Eric Kidd"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "cfg-if": {
       "id": "cfg-if",
       "source": "crates.io",
@@ -289,21 +272,6 @@
             "copyright": {
               "Lines": [
                 "Copyright (c) 2022-2026 The RustCrypto Project Developers"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "combine": {
-      "id": "combine",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2015 Markus Westerlind"
               ]
             }
           }
@@ -647,6 +615,21 @@
     },
     "jni": {
       "id": "jni",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": {
+              "Lines": [
+                "Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "jni-macros": {
+      "id": "jni-macros",
       "source": "crates.io",
       "licenses": [
         {
@@ -1796,6 +1779,28 @@
                 "Copyright (C) 2017 - 2025, Stephan Mueller <smueller@chronox.de>."
               ]
             }
+          }
+        }
+      ]
+    },
+    "simd_cesu8": {
+      "id": "simd_cesu8",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": "NotPresent"
+          }
+        }
+      ]
+    },
+    "simdutf8": {
+      "id": "simdutf8",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": "NotPresent"
           }
         }
       ]

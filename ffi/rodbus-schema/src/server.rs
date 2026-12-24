@@ -176,7 +176,7 @@ pub(crate) fn build_server(
 
     let destructor = lib.define_destructor(
         server.clone(),
-        "Shut down a running server and release it, without waiting for its task to finish: just after this returns, a callback may still run, and the port may still be in use",
+        "Shut down the server, as {class:server.shutdown()} does, and free it",
     )?;
 
     let update_fn = lib
@@ -184,7 +184,7 @@ pub(crate) fn build_server(
         .param("unit_id", Primitive::U8, "Unit id of the database to update")?
         .param("transaction", db_update_callback, "Callback invoked when a lock has been acquired")?
         .fails_with(common.error_type.clone())?
-        .doc("Update the database associated with a particular unit id. If the unit id exists, lock the database and call user code to perform the transaction")?
+        .doc(doc("Update the database associated with a particular unit id. If the unit id exists, lock the database and call user code to perform the transaction").details("If the callback throws an exception, the binding prints it, the changes made before it stay, and this call still succeeds.").details("Don't shut down the runtime from the callback: that can wait forever for a task that waits for the database."))?
         .build()?;
 
     let set_decode_level_fn = lib
@@ -192,6 +192,13 @@ pub(crate) fn build_server(
         .param("level", common.decode_level.clone(), "Decoding level")?
         .fails_with(common.error_type.clone())?
         .doc("Set the decoding level for the server")?
+        .build()?;
+
+    let shutdown_fn = lib
+        .define_method("shutdown", server.clone())?
+        .doc(doc("Shut down the server")
+            .details("The server stops accepting connections and closes the ones it has. The call doesn't wait for that: just after it returns, a callback may still run, and the port may still be in use. Calling it again does nothing.")
+            .details("The server lets go of its write handlers and databases, so {class:server.update_database()} fails with {enum:param_error.shutdown}. {class:server.set_decode_level()} has no effect. Shutting down doesn't free the object."))?
         .build()?;
 
     let server = lib.define_class(&server)?
@@ -202,8 +209,10 @@ pub(crate) fn build_server(
         .method(update_fn)?
         .method(set_decode_level_fn)?
         .destructor(destructor)?
-        .custom_destroy("shutdown")?
-        .doc("Handle to the running server. The server runs on a background task until this class is destroyed.")?
+        .method(shutdown_fn)?
+        .doc(doc("Handle to a running server")
+            .details("The server runs on a background task until {class:server.shutdown()} is called or this object is destroyed.")
+            .details("Its methods may be called from several threads at once."))?
         .build()?;
 
     Ok(server)
@@ -435,7 +444,7 @@ fn build_handler_map(
             Primitive::Bool,
             "True if the unit id doesn't already exist, false otherwise",
         )?
-        .doc("Add an endpoint to the map")?
+        .doc(doc("Add an endpoint to the map").details("If the configuration callback throws an exception, the binding prints it, and the endpoint is added with what the callback configured before it."))?
         .build()?;
 
     let class = lib
@@ -460,16 +469,20 @@ fn build_authorization_handler(
         .doc("Authorization result used by {interface:authorization_handler}")?
         .build()?;
 
+    // a handler that fails grants nothing
+    let deny = auth_result.value("deny")?;
+
     let definition = lib
         .define_interface(
             "authorization_handler",
-            "User implemented interface defines which request and roles are allowed for different functions when implementing Modbus security.",
+            doc("User implemented interface defines which request and roles are allowed for different functions when implementing Modbus security.").details("If a callback throws an exception, the request is denied."),
         )?
         .begin_callback("read_coils", "Authorize a Read Coils request")?
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "read_discrete_inputs",
@@ -479,6 +492,7 @@ fn build_authorization_handler(
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "read_holding_registers",
@@ -488,6 +502,7 @@ fn build_authorization_handler(
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "read_input_registers",
@@ -497,12 +512,14 @@ fn build_authorization_handler(
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback("write_single_coil", "Authorize a Write Single Coil request")?
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("index", Primitive::U16, "Target index")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "write_single_register",
@@ -512,6 +529,7 @@ fn build_authorization_handler(
         .param("index", Primitive::U16, "Target index")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "write_multiple_coils",
@@ -521,6 +539,7 @@ fn build_authorization_handler(
         .param("range", common.address_range.clone(), "Range to write")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result.clone(), "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .begin_callback(
             "write_multiple_registers",
@@ -530,6 +549,7 @@ fn build_authorization_handler(
         .param("range", common.address_range.clone(), "Range to write")?
         .param("role", StringType, "Authenticated Modbus role")?
         .returns(auth_result, "Authorization result")?
+        .fallback_on_failure(deny.clone())?
         .end_callback()?
         .build_async()?;
 
@@ -600,10 +620,12 @@ fn build_write_handler_interface(
 ) -> BackTraced<AsynchronousInterface> {
     let write_result = build_write_result_struct(lib, common)?;
 
+    let failure = write_result.zero_parameter_initializer("failure_init")?;
+
     let interface = lib
         .define_interface(
             "write_handler",
-            "Interface used to handle write requests received from the client",
+            doc("Interface used to handle write requests received from the client").details("If a callback throws an exception, the client receives {enum:modbus_exception.server_device_failure}."),
         )?
         // --- write single coil ---
         .begin_callback(
@@ -621,6 +643,7 @@ fn build_write_handler_interface(
             write_result.clone(),
             "Struct describing the result of the operation",
         )?
+        .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write single register ---
         .begin_callback(
@@ -638,6 +661,7 @@ fn build_write_handler_interface(
             write_result.clone(),
             "Struct describing the result of the operation",
         )?
+        .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write multiple coils ---
         .begin_callback(
@@ -659,6 +683,7 @@ fn build_write_handler_interface(
             write_result.clone(),
             "Struct describing the result of the operation",
         )?
+        .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write multiple registers ---
         .begin_callback(
@@ -680,6 +705,7 @@ fn build_write_handler_interface(
             write_result,
             "Struct describing the result of the operation",
         )?
+        .fallback_on_failure(failure.clone())?
         .end_callback()?
         // -------------------------------
         .build_async()?;
@@ -711,6 +737,12 @@ fn build_write_result_struct(
         .begin_initializer("success_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate a successful write operation")?
         .default(&success_field, true)?
         .default_variant(&exception_field, "unknown")?
+        .default(&raw_exception_field, NumberValue::U8(0))?
+        .end_initializer()?
+        // failure initializer, also what a write handler that fails returns
+        .begin_initializer("failure_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate that the write failed, which the client receives as {enum:modbus_exception.server_device_failure}")?
+        .default(&success_field, false)?
+        .default_variant(&exception_field, "server_device_failure")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
         // exception initializer

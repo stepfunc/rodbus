@@ -11,6 +11,7 @@ use rodbus::{ExceptionCode, Indexed, UnitId};
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
+use std::sync::Mutex;
 
 use rodbus::server::*;
 use rodbus::server::{RequestHandler, ServerHandlerMap};
@@ -227,7 +228,33 @@ impl AuthorizationHandler for AuthorizationHandlerWrapper {
 
 pub struct Server {
     inner: ServerHandle,
-    map: ServerHandlerMap<RequestHandlerWrapper>,
+    /// Taken by a shutdown. In .NET and Java, a handler here is reachable for the garbage collector, and
+    /// it may refer to its server, which would then never be collected.
+    map: Mutex<Option<ServerHandlerMap<RequestHandlerWrapper>>>,
+}
+
+impl Server {
+    fn create(inner: ServerHandle, map: ServerHandlerMap<RequestHandlerWrapper>) -> *mut Self {
+        let map = Mutex::new(Some(map));
+        Box::into_raw(Box::new(Self { inner, map }))
+    }
+
+    fn shutdown(&self) {
+        self.inner.shutdown();
+        // dropped once the lock is released, since destroying a handler calls the application
+        let map = self.map.lock().unwrap().take();
+        drop(map);
+    }
+
+    /// The handler of the unit `id`, without keeping the map locked while it's used
+    fn handler(
+        &self,
+        id: UnitId,
+    ) -> Result<ServerHandlerType<RequestHandlerWrapper>, ffi::ParamError> {
+        let map = self.map.lock().unwrap();
+        let map = map.as_ref().ok_or(ffi::ParamError::Shutdown)?;
+        map.get(id).cloned().ok_or(ffi::ParamError::InvalidUnitId)
+    }
 }
 
 pub(crate) unsafe fn device_map_create() -> *mut DeviceMap {
@@ -276,7 +303,7 @@ fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::Pa
 /// Bind `server` and spawn its task, which serves `endpoints` in up to `max_sessions` sessions,
 /// where zero is treated as one
 fn spawn_tcp_server(
-    runtime: &crate::Runtime,
+    runtime: &crate::RuntimeHandle,
     server: TcpServer,
     max_sessions: u16,
     endpoints: &mut crate::DeviceMap,
@@ -294,12 +321,11 @@ fn spawn_tcp_server(
     };
 
     let inner = runtime
-        .handle()
         .block_on(create_server)?
         .map_err(|_| ffi::ParamError::ServerBindError)?;
 
     let map = endpoints.take();
-    Ok(Box::into_raw(Box::new(Server { inner, map })))
+    Ok(Server::create(inner, map))
 }
 
 pub(crate) unsafe fn server_create_tcp(
@@ -311,7 +337,7 @@ pub(crate) unsafe fn server_create_tcp(
     endpoints: *mut crate::DeviceMap,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
@@ -319,7 +345,7 @@ pub(crate) unsafe fn server_create_tcp(
     let server = TcpServer::new(address)
         .filter(filter.into())
         .decode_level(decode_level.into());
-    spawn_tcp_server(runtime, server, max_sessions, endpoints)
+    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
 }
 
 #[cfg(not(feature = "serial"))]
@@ -343,25 +369,16 @@ pub(crate) unsafe fn server_create_rtu(
     endpoints: *mut crate::DeviceMap,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let handler_map = endpoints.take();
-
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-
     let (handle, task) = RtuServer::new(path.to_string_lossy(), serial_params.into())
         .retry(retry.into())
         .decode_level(decode_level.into())
-        .task(handler_map.clone());
-    tokio::spawn(task.run());
+        .task(endpoints.inner.clone());
+    runtime.spawn(task.run())?;
 
-    let server_handle = Server {
-        inner: handle,
-        map: handler_map,
-    };
-
-    Ok(Box::into_raw(Box::new(server_handle)))
+    let map = endpoints.take();
+    Ok(Server::create(handle, map))
 }
 
 pub(crate) unsafe fn server_create_tls(
@@ -443,7 +460,7 @@ pub(crate) unsafe fn server_create_tls_impl(
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     use std::path::Path;
 
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
@@ -479,12 +496,18 @@ pub(crate) unsafe fn server_create_tls_impl(
         }
         None => server.tls(tls_config),
     };
-    spawn_tcp_server(runtime, server, max_sessions, endpoints)
+    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {
     if !server.is_null() {
         drop(Box::from_raw(server));
+    }
+}
+
+pub(crate) unsafe fn server_shutdown(server: *mut crate::Server) {
+    if let Some(server) = server.as_ref() {
+        server.shutdown();
     }
 }
 
@@ -494,10 +517,7 @@ pub(crate) unsafe fn server_update_database(
     transaction: ffi::DatabaseCallback,
 ) -> Result<(), ffi::ParamError> {
     let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let handler = server
-        .map
-        .get(UnitId::new(unit_id))
-        .ok_or(ffi::ParamError::InvalidUnitId)?;
+    let handler = server.handler(UnitId::new(unit_id))?;
 
     {
         let mut lock = handler.lock().unwrap();

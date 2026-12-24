@@ -35,7 +35,7 @@ The return value of each callback determines how the server answers. The most co
 
 The library answers malformed requests itself, such as one with an invalid start and count, without calling your code.
 
-Use the `WriteResult` value to return exceptions. It has three static methods: `success_init` creates a success result, `exception_init` creates a standard Modbus exception, and `raw_exception_init` creates a non-standard Modbus exception.
+Use the `WriteResult` value to return exceptions. It has four static methods: `success_init` creates a success result, `failure_init` creates a `SERVER_DEVICE_FAILURE` exception, `exception_init` creates a standard Modbus exception, and `raw_exception_init` creates a non-standard Modbus exception.
 
 ## Example
 

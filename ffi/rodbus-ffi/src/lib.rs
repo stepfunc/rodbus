@@ -38,6 +38,14 @@ pub mod ffi;
 
 static VERSION: LazyLock<CString> = LazyLock::new(|| CString::new(rodbus::VERSION).unwrap());
 
+/// The handle of `runtime`, or the error of a null runtime or one that was shut down
+pub(crate) unsafe fn runtime_handle(
+    runtime: *mut Runtime,
+) -> Result<RuntimeHandle, ffi::ParamError> {
+    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    Ok(runtime.handle()?)
+}
+
 fn version() -> &'static std::ffi::CStr {
     &VERSION
 }
