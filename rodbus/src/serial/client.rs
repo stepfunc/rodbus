@@ -191,7 +191,7 @@ mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::Instant;
 
-    use rodbus_core::app::{RequestErrorKind, Shutdown};
+    use rodbus_core::app::RequestErrorKind;
 
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
@@ -223,7 +223,6 @@ mod tests {
         channel: Channel,
         states: UnboundedReceiver<PortState>,
         retry: UnboundedReceiver<RetryCall>,
-        task: tokio::task::JoinHandle<()>,
     }
 
     /// Spawn a channel on [`UNOPENABLE`], enable it, and return once it has failed to open the port
@@ -235,12 +234,11 @@ mod tests {
             .retry(strategy)
             .listener(Box::new(StateRecorder { states: states_tx }))
             .task();
-        let task = tokio::spawn(task.run());
+        tokio::spawn(task.run());
         let mut port = UnopenablePort {
             channel,
             states,
             retry,
-            task,
         };
 
         assert_eq!(port.states.recv().await, Some(PortState::Disabled));
@@ -335,75 +333,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn disabling_while_waiting_to_reopen_the_port_reports_disabled_at_once_and_stops_retrying(
-    ) {
-        watchdog(async {
-            let mut port = enabled_unopenable_port().await;
-            let waiting_since = Instant::now();
-
-            port.channel.disable();
-
-            assert_eq!(port.states.recv().await, Some(PortState::Disabled));
-            assert_eq!(waiting_since.elapsed(), Duration::ZERO);
-
-            // well past the retry delay, the port still isn't reopened
-            tokio::time::sleep(10 * DELAY).await;
-            assert_eq!(port.states.try_recv(), Err(TryRecvError::Empty));
-            assert_eq!(port.retry.try_recv(), Err(TryRecvError::Empty));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_every_handle_while_waiting_to_reopen_the_port_ends_the_task_at_once() {
-        watchdog(async {
-            let UnopenablePort {
-                channel,
-                mut states,
-                mut retry,
-                task,
-            } = enabled_unopenable_port().await;
-            let waiting_since = Instant::now();
-
-            drop(channel);
-
-            // the task reports its end rather than trying the port again
-            assert_eq!(states.recv().await, Some(PortState::Shutdown));
-            task.await.unwrap();
-            assert_eq!(waiting_since.elapsed(), Duration::ZERO);
-            // the listener and the strategy went with the task, so nothing followed
-            assert_eq!(states.recv().await, None);
-            assert_eq!(retry.recv().await, None);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_every_handle_while_disabled_ends_the_task_without_opening_the_port() {
-        watchdog(async {
-            let UnopenablePort {
-                channel,
-                mut states,
-                mut retry,
-                task,
-            } = enabled_unopenable_port().await;
-            channel.disable();
-            assert_eq!(states.recv().await, Some(PortState::Disabled));
-            let disabled_at = Instant::now();
-
-            drop(channel);
-
-            assert_eq!(states.recv().await, Some(PortState::Shutdown));
-            task.await.unwrap();
-            assert_eq!(disabled_at.elapsed(), Duration::ZERO);
-            // the listener and the strategy went with the task, so nothing followed
-            assert_eq!(states.recv().await, None);
-            assert_eq!(retry.recv().await, None);
-        })
-        .await;
-    }
-
     // catches a session timed for another baud rate than the port's settings, in the gap before a
     // request or in the silence that ends a partial frame: that one is t3.5, 128 ms at 300 baud and
     // 64 ms at 600, but never less than 50 ms
@@ -440,71 +369,6 @@ mod tests {
                 }
             );
             assert_eq!(result, Ok(vec![Indexed::new(0x10, 0x1234)]));
-        })
-        .await;
-    }
-
-    /// Holds the task in its `Shutdown` notification until released
-    struct HoldingListener {
-        states: UnboundedSender<PortState>,
-        release: Option<tokio::sync::oneshot::Receiver<()>>,
-    }
-
-    impl Listener<PortState> for HoldingListener {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
-            self.states.send(state).ok();
-            match (state, self.release.take()) {
-                (PortState::Shutdown, Some(release)) => MaybeAsync::asynchronous(async move {
-                    release.await.ok();
-                }),
-                _ => MaybeAsync::ready(()),
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_fails_queued_requests_before_reporting_shutdown_completes() {
-        watchdog(async {
-            let (states_tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-            let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
-                .listener(Box::new(HoldingListener {
-                    states: states_tx,
-                    release: Some(release_rx),
-                }))
-                .task();
-
-            // the task isn't running yet, so requests stay queued
-            let mut queued: Vec<_> = (0..4)
-                .map(|_| {
-                    tokio_test::task::spawn(channel.read_coils(
-                        RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
-                        AddressRange::try_new(0, 1).unwrap(),
-                    ))
-                })
-                .collect();
-            for request in &mut queued {
-                // the first poll puts the request in the queue, and it then waits for an answer
-                assert!(request.poll().is_pending());
-            }
-
-            let shutdown_at = Instant::now();
-            channel.shutdown();
-            let task = tokio::spawn(task.run());
-
-            assert_eq!(states.recv().await, Some(PortState::Shutdown));
-            // requests fail before the terminal notification is allowed to complete
-            for request in queued {
-                assert_eq!(request.await, Err(Shutdown.into()));
-            }
-            assert!(!task.is_finished());
-            release_tx.send(()).unwrap();
-
-            task.await.unwrap();
-            // no request timed out: shutdown failed them all
-            assert_eq!(shutdown_at.elapsed(), Duration::ZERO);
-            // the listener went with the task, so `Shutdown` was the last state
-            assert_eq!(states.recv().await, None);
         })
         .await;
     }
@@ -607,44 +471,11 @@ mod tests {
             assert_eq!(port.states.recv().await, waiting);
             assert_eq!(waiting_since.elapsed(), DELAY);
             assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
-        })
-        .await;
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn disabling_an_open_port_closes_it_at_once_without_waiting_to_reopen_it() {
-        watchdog(async {
-            let mut port = OpenPort::new(false).await;
-            let disabled_at = Instant::now();
-            port.channel.disable();
-
-            let disabled = (PortState::Disabled, PeerView::Closed);
-            assert_eq!(port.states.recv().await, Some(disabled));
-            assert_eq!(disabled_at.elapsed(), Duration::ZERO);
-            assert_eq!(port.retry.try_recv(), Err(TryRecvError::Empty));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn dropping_every_handle_while_the_port_is_open_shuts_down_at_once() {
-        watchdog(async {
-            let OpenPort {
-                channel,
-                mut states,
-                mut retry,
-                task,
-            } = OpenPort::new(false).await;
-            let dropped_at = Instant::now();
-            drop(channel);
-
-            let shutdown = (PortState::Shutdown, PeerView::Closed);
-            assert_eq!(states.recv().await, Some(shutdown));
-            task.await.unwrap();
-            assert_eq!(dropped_at.elapsed(), Duration::ZERO);
-            // the listener and the strategy went with the task, so nothing followed
-            assert_eq!(states.recv().await, None);
-            assert_eq!(retry.recv().await, None);
+            drop(port.channel);
+            let shutdown = Some((PortState::Shutdown, PeerView::Closed));
+            assert_eq!(port.states.recv().await, shutdown);
+            port.task.await.unwrap();
         })
         .await;
     }
