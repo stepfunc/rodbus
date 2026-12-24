@@ -654,7 +654,7 @@ mod tests {
             ),
         ] {
             let (listener, _peers) = FaultyListener::new(&[]);
-            let (_handle, mut task) = server.options.build(listener, handlers());
+            let (_handle, task) = server.options.build(listener, handlers());
             assert_eq!(task.sessions.control.decode(), level);
         }
     }
@@ -1246,7 +1246,7 @@ mod tests {
             ] {
                 assert_eq!(server.options.connection.mode(), mode);
                 let (listener, _peers) = FaultyListener::new(&[]);
-                let (_handle, mut task) = server.options.build(listener, handlers());
+                let (_handle, task) = server.options.build(listener, handlers());
                 // the default filter admits any address
                 assert!(!task.filter.matches(REFUSED.into()), "{mode}");
                 assert_eq!(task.sessions.max_sessions, TWO, "{mode}");
