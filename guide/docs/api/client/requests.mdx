@@ -118,6 +118,34 @@ values={[
 </TabItem>
 </Tabs>
 
+## Read sets
+
+In Rust, a `ReadSet` holds all the reads of one poll of a device, and one call runs them. The bindings don't have read sets.
+Build the set once and run it as often as needed:
+
+```rust
+{{#include ../examples/client/src/main.rs:read_set_create}}
+
+{{#include ../examples/client/src/main.rs:read_set}}
+```
+
+There are two ways to build one:
+
+- `ReadSet::builder()`: each range you add is one request, sent in the order added. Ranges of the same type can't overlap.
+- `ReadSet::planner(options)`: you add the values you need, and the library makes as few requests as it can. Registers added together
+  always arrive in one response, so a value that spans several registers is never split between two. The options limit the size of a
+  request, and say how many addresses you didn't add it may read to join two groups. By default, that is none.
+
+The values come back together. If any request fails, the call fails with its error and returns none of them. They aren't a snapshot
+of the device at one instant, since it can change between two requests of the set.
+
+Look up a value by its type and address. An address that wasn't added has no value, even if a request read it. For a value that spans
+several registers, `values.holding_registers::<2>(address)` returns them as an array, if they were added together. The library doesn't
+interpret them: word order and conversion belong to your application.
+
+The response timeout applies to each request of the set. Currently, other requests on the channel wait until the set is done. To stop a
+set early, drop the call's future: the request in progress is the last one sent.
+
 ## Write requests
 
 The library supports four write requests:
