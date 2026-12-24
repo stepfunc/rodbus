@@ -216,6 +216,8 @@ impl ClientLoop {
             Action::Close { fault, .. } => return Err(fault.into()),
         };
         if let Some(request) = request {
+            // it is formatted and logged here, and the level can have changed since the step began
+            client.set_decode_level(*self.rx.level.borrow());
             // requests are only taken while there is room
             if let Err(request) = client.send(request) {
                 request.fail(EndReason::Disconnected);

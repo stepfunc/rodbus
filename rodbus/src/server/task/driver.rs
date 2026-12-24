@@ -6,6 +6,7 @@
 
 //! The loop that drives a server session's core over its port
 
+use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
@@ -110,9 +111,13 @@ where
             () = self.control.stopped() => Err(SessionEnd::Shutdown),
             result = self.serve(io) => result,
         };
-        // a stop isn't an error
-        if !matches!(end, SessionEnd::Shutdown) {
-            tracing::warn!("session error: {}", end);
+        match &end {
+            SessionEnd::Shutdown => {}
+            // clients come and go, and closing the connection is how one ends its session
+            SessionEnd::Io(err) if err.kind() == ErrorKind::UnexpectedEof => {
+                tracing::info!("session ended: {err}");
+            }
+            _ => tracing::warn!("session error: {end}"),
         }
         end
     }
