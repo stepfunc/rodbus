@@ -134,9 +134,8 @@ pub(crate) unsafe fn client_channel_create_tls(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
 
-    let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
-
     let host_addr = get_host_addr(host, port)?;
+    let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
 
     let client = TcpClient::new(host_addr)
         .tls(tls_config)
@@ -377,10 +376,11 @@ impl TryFrom<ffi::TlsClientConfig> for rodbus::client::TlsClientConfig {
         let local_cert_path = Path::new(value.local_cert_path().to_str()?);
         let private_key_path = Path::new(value.private_key_path().to_str()?);
 
+        // checked in either mode, though only one uses it
+        let expected_subject_name = value.dns_name().to_str()?;
+
         let config = match value.certificate_mode() {
             ffi::CertificateMode::AuthorityBased => {
-                let expected_subject_name = value.dns_name().to_str()?;
-
                 let expected_subject_name =
                     if value.allow_server_name_wildcard && expected_subject_name == "*" {
                         None

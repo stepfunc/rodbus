@@ -172,23 +172,40 @@ static void check_tls_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map
     rodbus_address_filter_destroy(filter);
 }
 
+static void check_tls_client(rodbus_runtime_t *runtime, const char *host, rodbus_tls_client_config_t config, const char *what)
+{
+    int released = 0;
+    rodbus_client_channel_t *channel = NULL;
+    rodbus_client_state_listener_t listener = {on_state, add_to, &released};
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
+                rodbus_client_channel_create_tls(runtime, host, PORT, 1, rodbus_retry_strategy_init(), config, rodbus_decode_level_nothing(), listener, &channel),
+                what);
+    check(released == 1, "a refused TLS client releases its listener once");
+}
+
 static void test_not_utf8(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
 {
     int released = 0;
     rodbus_client_channel_t *channel = NULL;
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, create_client(runtime, NOT_UTF8, &channel, &released), "a host");
+    check(released == 1, "a refused host releases the listener once");
     rodbus_port_state_listener_t port_listener = {on_port_state, add_to, &released};
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
                 rodbus_client_channel_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), 1, rodbus_retry_strategy_init(),
                                                  rodbus_decode_level_nothing(), port_listener, &channel),
                 "the path of a client's port");
-    rodbus_client_state_listener_t listener = {on_state, add_to, &released};
-    rodbus_tls_client_config_t client_config = rodbus_tls_client_config_init("test.com", "", "", "", NOT_UTF8);
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
-                rodbus_client_channel_create_tls(runtime, "127.0.0.1", PORT, 1, rodbus_retry_strategy_init(), client_config, rodbus_decode_level_nothing(), listener,
-                                                 &channel),
-                "the password of a client");
-    check(released == 3, "each refused client releases its listener once");
+    check(released == 2, "a refused port releases the listener once");
+
+    check_tls_client(runtime, NOT_UTF8, rodbus_tls_client_config_init("", "", "", "", ""), "the host of a TLS client");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init(NOT_UTF8, "", "", "", ""), "the DNS name of a client");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", NOT_UTF8, "", "", ""), "the path of a client's CA certificate");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", NOT_UTF8, "", ""), "the path of a client's certificate");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", NOT_UTF8, ""), "the path of a client's key");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", "", NOT_UTF8), "the password of a client");
+    // a self-signed client doesn't use its DNS name
+    rodbus_tls_client_config_t self_signed = rodbus_tls_client_config_init(NOT_UTF8, "", "", "", "");
+    self_signed.certificate_mode = RODBUS_CERTIFICATE_MODE_SELF_SIGNED;
+    check_tls_client(runtime, "127.0.0.1", self_signed, "the DNS name of a self-signed client");
 
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
