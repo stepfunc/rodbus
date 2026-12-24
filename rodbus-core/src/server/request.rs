@@ -259,10 +259,10 @@ pub(crate) fn display_request<'a>(
             Request::Write(WriteRequest::SingleCoil(request)) => write!(f, "{request}"),
             Request::Write(WriteRequest::SingleRegister(request)) => write!(f, "{request}"),
             Request::Write(WriteRequest::MultipleCoils(items)) => {
-                write!(f, "{}", items.iterator.display(level))
+                write!(f, "{}", display_block(level, items.range, items.iterator))
             }
             Request::Write(WriteRequest::MultipleRegisters(items)) => {
-                write!(f, "{}", items.iterator.display(level))
+                write!(f, "{}", display_block(level, items.range, items.iterator))
             }
         }
     })

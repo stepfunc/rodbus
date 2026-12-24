@@ -6,7 +6,9 @@
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
-use crate::app::types::{coil_to_u16, AddressRange, BitIterator, Indexed, RegisterIterator};
+use crate::app::types::{
+    coil_to_u16, display_block, AddressRange, BitIterator, Indexed, RegisterIterator,
+};
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::server::response::{BitWriter, RegisterWriter};
 
@@ -125,7 +127,7 @@ where
     ) -> core::fmt::Result {
         let mut cursor = ReadCursor::new(payload);
         match BitIterator::parse_counted(self.range.get(), &mut cursor) {
-            Ok(values) => write!(f, "{}", values.display(level)),
+            Ok(values) => write!(f, "{}", display_block(level, self.range.get(), values)),
             Err(_) => Ok(()),
         }
     }
@@ -161,7 +163,7 @@ where
     ) -> core::fmt::Result {
         let mut cursor = ReadCursor::new(payload);
         match RegisterIterator::parse_counted(self.range.get(), &mut cursor) {
-            Ok(values) => write!(f, "{}", values.display(level)),
+            Ok(values) => write!(f, "{}", display_block(level, self.range.get(), values)),
             Err(_) => Ok(()),
         }
     }

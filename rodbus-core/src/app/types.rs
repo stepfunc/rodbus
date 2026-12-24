@@ -197,7 +197,6 @@ pub struct Indexed<T> {
 #[derive(Debug, Copy, Clone)]
 pub struct BitIterator<'a> {
     bytes: &'a [u8],
-    range: AddressRange,
     addresses: AddressIterator,
     /// the position of the next bit in `bytes`
     pos: u16,
@@ -210,7 +209,6 @@ pub struct BitIterator<'a> {
 pub struct RegisterIterator<'a> {
     /// the values not yet yielded
     bytes: &'a [u8],
-    range: AddressRange,
     addresses: AddressIterator,
 }
 
@@ -247,7 +245,6 @@ impl<'a> BitIterator<'a> {
     pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
         Self {
             bytes,
-            range,
             addresses: range.iter(),
             pos: 0,
         }
@@ -261,11 +258,6 @@ impl<'a> BitIterator<'a> {
         let bytes = read_counted(cursor, num_bytes_for_bits(range.count))?;
         Ok(Self::new(range, bytes))
     }
-
-    /// The range and the values, as `level` logs them
-    pub(crate) fn display(self, level: AppDecodeLevel) -> impl Display + 'a {
-        display_block(level, self.range, self)
-    }
 }
 
 impl<'a> RegisterIterator<'a> {
@@ -273,7 +265,6 @@ impl<'a> RegisterIterator<'a> {
     pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
         Self {
             bytes,
-            range,
             addresses: range.iter(),
         }
     }
@@ -286,11 +277,6 @@ impl<'a> RegisterIterator<'a> {
     ) -> Result<Self, AduParseError> {
         let bytes = read_counted(cursor, num_bytes_for_registers(range.count))?;
         Ok(Self::new(range, bytes))
-    }
-
-    /// The range and the values, as `level` logs them
-    pub(crate) fn display(self, level: AppDecodeLevel) -> impl Display + 'a {
-        display_block(level, self.range, self)
     }
 }
 
