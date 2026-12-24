@@ -6,7 +6,7 @@
 
 use std::num::NonZeroUsize;
 
-use rodbus_core::decode::DecodeLevel;
+use crate::decode::DecodeLevel;
 
 use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
 use crate::retry::RetryStrategy;

@@ -169,12 +169,14 @@ pub mod client;
 pub mod server;
 
 // modules that are re-exported
+mod decode;
 pub(crate) mod retry;
 #[cfg(feature = "serial")]
 mod serial;
 
 // re-exports
 pub use crate::client::options::*;
+pub use crate::decode::*;
 pub use crate::retry::*;
 #[cfg(feature = "serial")]
 pub use crate::serial::*;
@@ -183,8 +185,6 @@ pub use rodbus_core::app::{
     constants, AddressRange, BitIterator, ExceptionCode, Indexed, InvalidRange, Period,
     RegisterIterator, RequestError, RequestErrorKind, Shutdown, UnitId,
 };
-#[doc(inline)]
-pub use rodbus_core::decode::{AppDecodeLevel, DecodeLevel, FrameDecodeLevel, PhysDecodeLevel};
 
 // internal modules
 mod common;

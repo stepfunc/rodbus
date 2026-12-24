@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::DropGuard;
 use tracing::Instrument;
 
-use rodbus_core::decode::DecodeLevel;
+use crate::decode::DecodeLevel;
 
 use crate::common::phys::{PhysLayer, Socket};
 use crate::server::control::{pair, ServerObserver};

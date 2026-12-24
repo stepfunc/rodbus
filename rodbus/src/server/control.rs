@@ -19,7 +19,8 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 #[cfg(feature = "serial")]
 use rodbus_core::app::Shutdown;
-use rodbus_core::decode::DecodeLevel;
+
+use crate::decode::DecodeLevel;
 
 /// A server's handle and the task's half of its state, whose level starts at `decode`
 pub(crate) fn pair(decode: DecodeLevel) -> (ServerHandle, ServerObserver) {

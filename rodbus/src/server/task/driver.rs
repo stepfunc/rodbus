@@ -145,7 +145,7 @@ where
             return Err(SessionEnd::Shutdown);
         }
         let decode = self.control.decode();
-        server.set_decode_level(decode);
+        server.set_decode_level(decode.core());
         match server.poll(clock.now()) {
             Action::Transmit { tx, .. } => write_from(io, decode.physical, clock, tx)
                 .await

@@ -448,7 +448,7 @@ pub(crate) fn display_rtu(
 mod tests {
     use crate::app::error::InternalError;
     use crate::app::function::FunctionCode;
-    use crate::decode::{AppDecodeLevel, DecodeLevel, PhysDecodeLevel};
+    use crate::decode::{AppDecodeLevel, DecodeLevel};
     use crate::frame::rtu_harness::*;
     use crate::frame::FramedReader;
     use crate::test_support::{copy_into, with_crc, FailingMessage};
@@ -1085,11 +1085,7 @@ mod tests {
 
     #[test]
     fn decoding_does_not_change_what_is_read() {
-        let decode_level = DecodeLevel::new(
-            AppDecodeLevel::Values,
-            FrameDecodeLevel::Payload,
-            PhysDecodeLevel::Data,
-        );
+        let decode_level = DecodeLevel::new(AppDecodeLevel::Values, FrameDecodeLevel::Payload);
         for frame in request_frames() {
             assert_eq!(
                 read_chunks_with(&mut request_reader(), decode_level, &[&frame]),

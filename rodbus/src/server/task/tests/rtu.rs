@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
-use rodbus_core::decode::DecodeLevel;
+use crate::decode::DecodeLevel;
 
 use super::harness::*;
 use crate::common::phys::PhysLayer;

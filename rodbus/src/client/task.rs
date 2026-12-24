@@ -13,7 +13,6 @@ use thiserror::Error;
 
 use rodbus_core::app::Shutdown;
 use rodbus_core::client::{Action, Client};
-use rodbus_core::decode::DecodeLevel;
 use rodbus_core::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
 
 use crate::client::message::{Promises, Request};
@@ -22,6 +21,7 @@ use crate::client::run_state::StopReason;
 use crate::common::clock::{sleep, TokioClock};
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
+use crate::decode::DecodeLevel;
 
 /// How a session ends: the channel stopped it, or it failed
 #[derive(Debug, Error)]
@@ -190,7 +190,7 @@ impl ClientLoop {
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
         let decode = *self.rx.level.borrow();
-        client.set_decode_level(decode);
+        client.set_decode_level(decode.core());
         let action = client.poll(clock.now());
         // [`Self::run`] sees a stop once the task is polled again. One made since, as by a callback the
         // poll ran, is seen here, before the session writes anything more or takes a request

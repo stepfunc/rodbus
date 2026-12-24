@@ -7,7 +7,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use rodbus_core::decode::DecodeLevel;
+use crate::decode::DecodeLevel;
 
 use crate::common::phys::PhysLayer;
 use crate::serial::SerialSettings;
