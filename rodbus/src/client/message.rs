@@ -74,6 +74,14 @@ where
             Self::Boxed(callback) => callback(result),
         }
     }
+
+    /// A oneshot is abandoned once the future that waits on it is dropped. A callback never is
+    fn is_abandoned(&self) -> bool {
+        match self {
+            Self::Oneshot(tx) => tx.is_closed(),
+            Self::Boxed(_) => false,
+        }
+    }
 }
 
 impl<T> From<tokio::sync::oneshot::Sender<Result<T, RequestError>>> for Promise<T>

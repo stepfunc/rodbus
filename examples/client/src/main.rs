@@ -69,6 +69,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let params = RequestParam::new(UnitId::new(UNIT_ID), REQUEST_TIMEOUT);
     // ANCHOR_END: request_param
 
+    let reads = create_read_set()?;
+
     print_help();
 
     // exit on "x" or at the end of input
@@ -77,7 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match line?.as_str() {
             "x" => return Ok(()),
             "help" => print_help(),
-            cmd => run_command(&mut channel, params, cmd).await,
+            cmd => run_command(&mut channel, params, reads.clone(), cmd).await,
         }
     }
     Ok(())
@@ -164,6 +166,17 @@ fn get_self_signed_config() -> Result<TlsClientConfig, Box<dyn Error>> {
     Ok(tls_config)
 }
 
+fn create_read_set() -> Result<ReadSet, InvalidReadSet> {
+    // ANCHOR: read_set_create
+    let reads = ReadSet::builder()
+        .coils(0, 5)?
+        .holding_registers(0, 5)?
+        .build()?;
+    // ANCHOR_END: read_set_create
+
+    Ok(reads)
+}
+
 fn print_help() {
     println!("Commands:");
     println!("  help - print this list");
@@ -176,13 +189,14 @@ fn print_help() {
     println!("  rdi - read discrete inputs 0 to 4");
     println!("  rhr - read holding registers 0 to 4");
     println!("  rir - read input registers 0 to 4");
+    println!("  rs - read coils 0 to 4 and holding registers 0 to 4 as a set");
     println!("  wsc - write coil 0 = true");
     println!("  wsr - write holding register 0 = 76");
     println!("  wmc - write coils 0 and 1 = true, false");
     println!("  wmr - write holding registers 0 and 1 = 0xCA, 0xFE");
 }
 
-async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
+async fn run_command(channel: &mut Channel, params: RequestParam, reads: ReadSet, cmd: &str) {
     match cmd {
         // these commands only request the change; the listener shows the channel's state
         "ec" => {
@@ -230,6 +244,17 @@ async fn run_command(channel: &mut Channel, params: RequestParam, cmd: &str) {
                 .read_input_registers(params, AddressRange::try_new(0, 5).unwrap())
                 .await;
             print_values(cmd, "input register", result);
+        }
+        "rs" => {
+            // ANCHOR: read_set
+            match channel.read_set(params, &reads).await {
+                Ok(values) => {
+                    println!("coil 4: {:?}", values.coil(4));
+                    println!("holding register 0: {:?}", values.holding_register(0));
+                }
+                Err(err) => println!("read set failed: {err}"),
+            }
+            // ANCHOR_END: read_set
         }
         "wsc" => {
             // ANCHOR: write_single_coil

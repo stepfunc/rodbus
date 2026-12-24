@@ -17,6 +17,13 @@ use crate::app::types::{BitIterator, RegisterIterator};
 pub trait Complete<T> {
     /// Report the request's result
     fn complete(self, result: T);
+
+    /// Whether nothing waits for the result any more, as when the future that awaited it was
+    /// dropped. A [`ReadSet`](crate::client::ReadSet) that finds its sink abandoned sends no more
+    /// of its requests
+    fn is_abandoned(&self) -> bool {
+        false
+    }
 }
 
 /// A family of sinks, so that a single type parameter of the client covers the results of every

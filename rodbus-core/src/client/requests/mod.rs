@@ -5,5 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 pub(crate) mod read;
+pub(crate) mod read_set;
 pub(crate) mod write;
 pub(crate) mod write_multiple;

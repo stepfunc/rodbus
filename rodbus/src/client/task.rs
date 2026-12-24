@@ -284,7 +284,7 @@ mod tests {
     use crate::client::test_support::{self, io_error, read_coils, stop};
     #[cfg(feature = "ffi")]
     use crate::client::{test_support::Completions, FfiChannel};
-    use crate::client::{Channel, RequestParam, WriteMultiple};
+    use crate::client::{Channel, ReadSet, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
     };
@@ -1124,6 +1124,77 @@ mod tests {
 
             drop(channel);
             assert_eq!(task.await.unwrap(), Err(Shutdown));
+        })
+        .await;
+    }
+
+    /// A set that reads coils 0x0107 and 0x0108, then the holding register at 0x10
+    fn coils_then_a_register() -> ReadSet {
+        ReadSet::builder()
+            .coils(0x0107, 2)
+            .and_then(|x| x.holding_registers(0x10, 1))
+            .and_then(|x| x.build())
+            .unwrap()
+    }
+
+    // catches a set that reaches the session as another request, to another unit or with another
+    // timeout, and values that aren't the answers'
+    #[tokio::test(start_paused = true)]
+    async fn a_set_sends_each_of_its_reads_and_returns_what_was_answered() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().decode(decode_every_layer()).spawn();
+            let reads = coils_then_a_register();
+            let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));
+            let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
+                session
+                    .expect(&mbap(0, 9, &[0x01, 0x01, 0x07, 0x00, 0x02]))
+                    .await;
+                session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
+                session.expect(&mbap(1, 9, &READ_REGISTER)).await;
+                session.send(&mbap(1, 9, &register_value(0x1234))).await;
+            });
+            let values = result.unwrap();
+            assert_eq!(values.coil(0x0107), Some(true));
+            assert_eq!(values.coil(0x0108), Some(false));
+            assert_eq!(values.holding_register(0x10), Some(0x1234));
+            assert_eq!(values.input_register(0x10), None);
+
+            // the timeout is each read's, counted from when it was written
+            let started = Instant::now();
+            let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
+                session.read::<12>().await;
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                session.send(&mbap(2, 9, &[0x01, 0x01, 0b01])).await;
+            });
+            assert_eq!(
+                result.map_err(|err| err.kind()).err(),
+                Some(RequestErrorKind::ResponseTimeout)
+            );
+            assert_eq!(started.elapsed(), Duration::from_millis(750 + 1500));
+        })
+        .await;
+    }
+
+    // catches a set whose reads all go out though the call that made it was dropped
+    #[tokio::test(start_paused = true)]
+    async fn a_set_whose_future_was_dropped_sends_no_more_reads() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let reads = coils_then_a_register();
+            let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));
+            let set = {
+                let channel = channel.clone();
+                tokio::spawn(async move { channel.read_set(param, &reads).await })
+            };
+            session.read::<12>().await;
+            set.abort();
+            assert!(set.await.unwrap_err().is_cancelled());
+            session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
+
+            let read = read_register(&channel, 1);
+            session.expect(&mbap(1, 1, &READ_REGISTER)).await;
+            session.send(&mbap(1, 1, &register_value(0x1234))).await;
+            assert_eq!(read.await.unwrap(), Ok(vec![Indexed::new(0x10, 0x1234)]));
         })
         .await;
     }

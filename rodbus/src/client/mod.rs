@@ -29,7 +29,10 @@ pub use tcp_client::*;
 
 pub use crate::retry::*;
 #[doc(inline)]
-pub use rodbus_core::client::WriteMultiple;
+pub use rodbus_core::client::{
+    InvalidReadSet, ReadPlanOptions, ReadSet, ReadSetBuilder, ReadSetPlanner, ReadSetValues,
+    WriteMultiple,
+};
 
 #[cfg(feature = "ffi")]
 pub use ffi_channel::*;

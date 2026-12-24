@@ -24,16 +24,21 @@ impl Completions for Recorded {
 
 /// The results of the requests that completed its sinks, in order. A request dropped without being
 /// completed records nothing
-pub(crate) struct Results<T>(Rc<Cell<Vec<Result<T, RequestError>>>>);
+pub(crate) struct Results<T>(Rc<Cell<Vec<Result<T, RequestError>>>>, Rc<Cell<bool>>);
 
 impl<T> Results<T> {
     pub(crate) fn new() -> Self {
-        Self(Rc::new(Cell::new(Vec::new())))
+        Self(Rc::new(Cell::new(Vec::new())), Rc::new(Cell::new(false)))
     }
 
     /// A sink for one request, which records its result here
     pub(crate) fn sink(&self) -> Self {
-        Self(self.0.clone())
+        Self(self.0.clone(), self.1.clone())
+    }
+
+    /// Stop waiting for the results of the sinks handed out
+    pub(crate) fn abandon(&self) {
+        self.1.set(true);
     }
 
     fn record(&self, result: Result<T, RequestError>) {
@@ -51,6 +56,10 @@ impl<T> Results<T> {
 impl<T> Complete<Result<T, RequestError>> for Results<T> {
     fn complete(self, result: Result<T, RequestError>) {
         self.record(result);
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.1.get()
     }
 }
 
