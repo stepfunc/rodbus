@@ -62,7 +62,7 @@ use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::{format, FrameHeader, FunctionField, TxId};
-use crate::server::response::{BitWriter, RegisterWriter};
+use crate::server::response::ReadReply;
 use crate::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
     WriteRegisters,
@@ -293,18 +293,12 @@ fn reply(
     match function {
         FunctionCode::ReadCoils | FunctionCode::ReadDiscreteInputs => {
             if let Ok(range) = range.and_then(ReadBitsRange::new) {
-                written(unit_id, tx_id, field, &BitWriter::new(range, bit), len);
+                written(unit_id, tx_id, field, &ReadReply::new(range, bit), len);
             }
         }
         FunctionCode::ReadHoldingRegisters | FunctionCode::ReadInputRegisters => {
             if let Ok(range) = range.and_then(ReadRegistersRange::new) {
-                written(
-                    unit_id,
-                    tx_id,
-                    field,
-                    &RegisterWriter::new(range, register),
-                    len,
-                );
+                written(unit_id, tx_id, field, &ReadReply::new(range, register), len);
             }
         }
         FunctionCode::WriteSingleCoil => {
