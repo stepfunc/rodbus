@@ -63,7 +63,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         .param(
             "path",
             StringType,
-            "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.",
+            "Path to the serial device. Generally /dev/ttyS0 on Linux and COM1 on Windows.",
         )?
         .param(
             "serial_params",
