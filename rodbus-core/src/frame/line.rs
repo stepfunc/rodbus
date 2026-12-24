@@ -7,7 +7,7 @@
 use crate::app::types::UnitId;
 use crate::driver::MonotonicTime;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::{FrameDestination, FrameHeader, TxId};
+use crate::frame::{FrameHeader, TxId};
 
 /// The line a session's frames go out on, which decides when one may be written and how a request
 /// is addressed
@@ -47,15 +47,8 @@ impl Line {
     /// The header of a request to `unit_id`
     pub(crate) fn request_header(&self, unit_id: UnitId, tx_id: TxId) -> FrameHeader {
         match self {
-            Self::Tcp => FrameHeader::new_tcp_header(unit_id, tx_id),
-            // a request to address 0 is a broadcast, which nothing answers
-            Self::Rtu(_) => FrameHeader::new_rtu_header(FrameDestination::UnitId(unit_id)),
+            Self::Tcp => FrameHeader::Tcp { unit_id, tx_id },
+            Self::Rtu(_) => FrameHeader::Rtu(unit_id),
         }
-    }
-
-    /// Whether a request to `unit_id` is a broadcast, which nothing answers: address 0 on a serial
-    /// line. TCP has no broadcast
-    pub(crate) fn is_broadcast(&self, unit_id: UnitId) -> bool {
-        unit_id == UnitId::broadcast() && !matches!(self, Self::Tcp)
     }
 }

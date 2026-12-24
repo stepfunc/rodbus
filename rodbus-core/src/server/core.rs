@@ -14,7 +14,7 @@ use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, MonotonicTime, Read, Transmit, Wait};
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::{ExceptionFor, Frame, FrameDestination, FrameHeader, FrameWriter, FramedReader};
+use crate::frame::{ExceptionFor, Frame, FrameHeader, FrameWriter, FramedReader};
 use crate::server::action::{Action, Input, Step};
 use crate::server::request::{display_request, Request};
 use crate::server::units::{Unit, Units};
@@ -202,28 +202,21 @@ fn answer<U: Units>(
     units: &mut U,
 ) -> Result<Option<usize>, FormatError> {
     let mut pdu = ReadCursor::new(frame.payload());
-    match frame.header.destination() {
-        FrameDestination::UnitId(unit_id) => {
-            let Some(unit) = units.unit(unit_id) else {
-                match frame.header {
-                    // on a shared serial line every server sees the requests to the others
-                    FrameHeader::Rtu(_) => {
-                        debug!("ignoring a request for unit id: {}", unit_id)
-                    }
-                    FrameHeader::Tcp { .. } => {
-                        warn!("received frame for unmapped unit id: {}", unit_id)
-                    }
-                }
-                reader.expect_answer(unit_id, frame);
-                return Ok(None);
-            };
-            reply(unit, frame.header, &mut pdu, writer, decode)
-        }
-        FrameDestination::Broadcast => {
-            broadcast(&mut pdu, decode, units);
-            Ok(None)
-        }
+    if frame.header.is_broadcast() {
+        broadcast(&mut pdu, decode, units);
+        return Ok(None);
     }
+    let unit_id = frame.header.unit_id();
+    let Some(unit) = units.unit(unit_id) else {
+        match frame.header {
+            // on a shared serial line every server sees the requests to the others
+            FrameHeader::Rtu(_) => debug!("ignoring a request for unit id: {}", unit_id),
+            FrameHeader::Tcp { .. } => warn!("received frame for unmapped unit id: {}", unit_id),
+        }
+        reader.expect_answer(frame);
+        return Ok(None);
+    };
+    reply(unit, frame.header, &mut pdu, writer, decode)
 }
 
 /// Answer the request in `pdu`, framed by `header`, from `unit`

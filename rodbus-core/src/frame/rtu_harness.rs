@@ -8,7 +8,6 @@
 //! of responses, what they read and drop, and frames to write
 
 use core::time::Duration;
-use std::assert_matches;
 
 use scursor::WriteCursor;
 
@@ -16,11 +15,9 @@ use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
-use crate::frame::rtu::format_rtu_pdu;
+use crate::frame::rtu::format_rtu;
 use crate::frame::timing::MIN_RTU_SILENCE;
-use crate::frame::{
-    Frame, FrameDestination, FrameHeader, FrameParser, FrameType, FramedReader, FunctionField,
-};
+use crate::frame::{Frame, FrameHeader, FrameParser, FramedReader, FunctionField};
 use crate::test_support::read_frames;
 
 pub(super) const UNIT_ID: u8 = 0x2A;
@@ -72,16 +69,8 @@ pub(super) fn dropped(reader: &FramedReader) -> usize {
 #[derive(Debug, PartialEq)]
 pub(super) struct Outcome {
     pub(super) chunk: usize,
-    pub(super) destination: FrameDestination,
+    pub(super) header: FrameHeader,
     pub(super) payload: Vec<u8>,
-}
-
-/// The destination of `frame`, from the address it starts with
-pub(super) fn destination_of(frame: &[u8]) -> FrameDestination {
-    match frame[0] {
-        0 => FrameDestination::Broadcast,
-        id => FrameDestination::UnitId(UnitId::new(id)),
-    }
 }
 
 pub(super) fn bytes_of(stream: &[u8]) -> Vec<&[u8]> {
@@ -97,10 +86,9 @@ pub(super) fn read_chunks_with(
     let mut outcomes = Vec::new();
     for (chunk, bytes) in chunks.iter().enumerate() {
         for frame in frames_at(reader, decode_level, bytes, MonotonicTime::default()) {
-            assert_matches!(frame.header, FrameHeader::Rtu(_));
             outcomes.push(Outcome {
                 chunk,
-                destination: frame.header.destination(),
+                header: frame.header,
                 payload: frame.payload().to_vec(),
             });
         }
@@ -196,7 +184,7 @@ impl<'a> Serialize for MockMessage<'a> {
 }
 
 /// Formats `frame`'s unit id, function and body after `offset` bytes, checks the bytes written
-/// and the frame info, and returns the bytes written
+/// and where the PDU is, and returns the bytes written
 pub(super) fn assert_frame_formatting(
     function: FunctionField,
     frame: &[u8],
@@ -205,19 +193,13 @@ pub(super) fn assert_frame_formatting(
     let mut buffer: [u8; 300] = [0; 300];
     let mut cursor = WriteCursor::new(&mut buffer);
     cursor.skip(offset).unwrap();
-    let destination = destination_of(frame);
     let msg = MockMessage { frame };
-    let info = format_rtu_pdu(&mut cursor, destination, function, &msg).unwrap();
+    let pdu = format_rtu(&mut cursor, UnitId::new(frame[0]), function, &msg).unwrap();
     let end = cursor.position();
     assert_eq!(&buffer[offset..end], frame);
-    let crc = u16::from_le_bytes(*frame.split_last_chunk::<2>().unwrap().1);
-    match info.frame_type {
-        FrameType::Rtu(x, y) => assert_eq!((x, y), (destination, crc)),
-        FrameType::Mbap(_) => panic!("not an RTU frame"),
-    }
     // after the unit id, before the CRC
     assert_eq!(
-        info.pdu,
+        pdu,
         offset.checked_add(1).unwrap()..end.checked_sub(2).unwrap()
     );
     buffer[offset..end].to_vec()

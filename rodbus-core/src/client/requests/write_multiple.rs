@@ -179,7 +179,10 @@ mod tests {
     fn the_largest_writes_fit_an_mbap_frame() {
         for request in largest_writes() {
             // the MBAP header is 7 bytes
-            let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(0));
+            let header = FrameHeader::Tcp {
+                unit_id: UnitId::new(1),
+                tx_id: TxId::new(0),
+            };
             assert_eq!(frame_length(header, &request), Ok(259));
         }
     }
@@ -188,8 +191,7 @@ mod tests {
     fn the_largest_writes_fit_an_rtu_frame() {
         for request in largest_writes() {
             // the unit address before the PDU and the CRC after it
-            let header =
-                FrameHeader::new_rtu_header(crate::frame::FrameDestination::UnitId(UnitId::new(1)));
+            let header = FrameHeader::Rtu(UnitId::new(1));
             assert_eq!(frame_length(header, &request), Ok(255));
         }
     }

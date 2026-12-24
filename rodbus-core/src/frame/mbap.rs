@@ -9,9 +9,9 @@ use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::{
-    format_bytes, Frame, FrameHeader, FrameInfo, FrameType, FunctionField, PduLength, TxId,
-};
+use crate::frame::{format_bytes, Frame, FrameHeader, FunctionField, PduLength, TxId};
+
+use core::ops::Range;
 
 use scursor::WriteCursor;
 
@@ -23,22 +23,6 @@ pub(crate) mod constants {
     pub(crate) const MAX_LENGTH_FIELD: usize = crate::frame::constants::MAX_PDU_LENGTH + 1;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MbapHeader {
-    tx_id: TxId,
-    unit_id: UnitId,
-    /// the length of the PDU that follows the header
-    pdu_length: PduLength,
-}
-
-impl MbapHeader {
-    /// The length field, which counts the unit id and the PDU
-    fn length_field(&self) -> u16 {
-        // a PDU length fits in a byte, so this never saturates
-        u16::from(self.pdu_length).saturating_add(1)
-    }
-}
-
 /// What was read of the next frame
 ///
 /// A header is consumed before its PDU arrives, which leaves the next read room for a whole frame.
@@ -46,7 +30,8 @@ impl MbapHeader {
 #[derive(Clone, Copy)]
 enum ParseState {
     Begin,
-    Header(MbapHeader),
+    /// the header, and the length of the PDU that follows it
+    Header(FrameHeader, PduLength),
 }
 
 pub(crate) struct MbapParser {
@@ -60,7 +45,9 @@ impl MbapParser {
         }
     }
 
-    fn parse_header(header: [u8; constants::HEADER_LENGTH]) -> Result<MbapHeader, FrameParseError> {
+    fn parse_header(
+        header: [u8; constants::HEADER_LENGTH],
+    ) -> Result<(FrameHeader, PduLength), FrameParseError> {
         let [tx_id_0, tx_id_1, protocol_id_0, protocol_id_1, length_0, length_1, unit_id] = header;
         let protocol_id = u16::from_be_bytes([protocol_id_0, protocol_id_1]);
         let length = usize::from(u16::from_be_bytes([length_0, length_1]));
@@ -79,43 +66,40 @@ impl MbapParser {
             constants::MAX_LENGTH_FIELD,
         ))?;
 
-        Ok(MbapHeader {
-            tx_id: TxId::new(u16::from_be_bytes([tx_id_0, tx_id_1])),
+        let header = FrameHeader::Tcp {
             unit_id: UnitId::new(unit_id),
-            pdu_length,
-        })
+            tx_id: TxId::new(u16::from_be_bytes([tx_id_0, tx_id_1])),
+        };
+        Ok((header, pdu_length))
     }
 
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
     pub(crate) fn parse(
         &mut self,
         cursor: &mut ReadBuffer,
-    ) -> Result<Option<(Frame, FrameType)>, FrameParseError> {
-        let header = match self.state {
-            ParseState::Header(header) => header,
+    ) -> Result<Option<Frame>, FrameParseError> {
+        let (header, pdu_length) = match self.state {
+            ParseState::Header(header, pdu_length) => (header, pdu_length),
             ParseState::Begin => {
                 let Some(header) = cursor.peek().first_chunk().copied() else {
                     return Ok(None);
                 };
                 // a refused header is consumed too
                 cursor.consume(constants::HEADER_LENGTH);
-                let header = Self::parse_header(header)?;
-                self.state = ParseState::Header(header);
-                header
+                let (header, pdu_length) = Self::parse_header(header)?;
+                self.state = ParseState::Header(header, pdu_length);
+                (header, pdu_length)
             }
         };
 
-        let Some(pdu) = header.pdu_length.pdu(cursor.peek()) else {
+        let Some(pdu) = pdu_length.pdu(cursor.peek()) else {
             return Ok(None);
         };
         // copied before the bytes are consumed
-        let frame = Frame::new(
-            FrameHeader::new_tcp_header(header.unit_id, header.tx_id),
-            pdu,
-        );
-        cursor.consume(header.pdu_length.get());
+        let frame = Frame::new(header, pdu);
+        cursor.consume(pdu_length.get());
         self.state = ParseState::Begin;
-        Ok(Some((frame, FrameType::Mbap(header))))
+        Ok(Some(frame))
     }
 }
 
@@ -125,7 +109,7 @@ pub(crate) fn format_mbap<T: Serialize>(
     tx_id: TxId,
     function: FunctionField,
     msg: &T,
-) -> Result<FrameInfo, FormatError> {
+) -> Result<Range<usize>, FormatError> {
     // Write header
     cursor.write_u16_be(tx_id.to_u16())?;
     cursor.write_u16_be(0)?; // protocol id
@@ -144,39 +128,37 @@ pub(crate) fn format_mbap<T: Serialize>(
         .get(pdu.clone())
         .ok_or(InternalError::BadSeekOperation)?
         .len();
-    let header = MbapHeader {
-        tx_id,
-        unit_id,
-        pdu_length: PduLength::new(pdu_length).ok_or(InternalError::FrameTooBig(
-            pdu_length.saturating_add(1),
-            constants::MAX_LENGTH_FIELD,
-        ))?,
-    };
+    let pdu_length = PduLength::new(pdu_length).ok_or(InternalError::FrameTooBig(
+        pdu_length.saturating_add(1),
+        constants::MAX_LENGTH_FIELD,
+    ))?;
+    // the length field counts the unit id too. A PDU length fits in a byte, so this never saturates
+    let length_field = u16::from(pdu_length).saturating_add(1);
 
     // seek back and write the length, restore to the end of the pdu
     cursor.seek_to(len_pos)?;
-    cursor.write_u16_be(header.length_field())?;
+    cursor.write_u16_be(length_field)?;
     cursor.seek_to(end_pdu)?;
 
-    Ok(FrameInfo::new(FrameType::Mbap(header), pdu))
+    Ok(pdu)
 }
 
-/// What a frame with `header` and the PDU `bytes` logs at `level`
+/// What a frame to `unit_id` with the PDU `pdu` logs at `level`
 pub(crate) fn display_mbap(
     level: FrameDecodeLevel,
-    header: MbapHeader,
-    bytes: &[u8],
+    unit_id: UnitId,
+    tx_id: TxId,
+    pdu: &[u8],
 ) -> impl core::fmt::Display + '_ {
     core::fmt::from_fn(move |f| {
         write!(
             f,
-            "tx_id: {} unit: {} len: {}",
-            header.tx_id,
-            header.unit_id,
-            header.length_field()
+            "tx_id: {tx_id} unit: {unit_id} len: {}",
+            // the length field, which counts the unit id too
+            pdu.len().saturating_add(1)
         )?;
         if level.payload_enabled() {
-            format_bytes(f, bytes)?;
+            format_bytes(f, pdu)?;
         }
         Ok(())
     })
@@ -219,7 +201,10 @@ mod tests {
             [(
                 0,
                 Outcome::Frame {
-                    header: FrameHeader::new_tcp_header(UnitId::new(0x2A), TxId::new(0x0007)),
+                    header: FrameHeader::Tcp {
+                        unit_id: UnitId::new(0x2A),
+                        tx_id: TxId::new(0x0007)
+                    },
                     payload: vec![0x01, 0xCA, 0xFE],
                 },
             )]

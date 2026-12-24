@@ -34,19 +34,23 @@ const CRC_TABLE: [u16; 256] = [
     0x4100, 0x81C1, 0x8081, 0x4040,
 ];
 
-/// The CRC of `bytes`
+/// The CRC of `bytes` that follow the bytes whose CRC is `crc`
 #[expect(
     clippy::indexing_slicing,
     reason = "a u8 index is always within the 256-entry table"
 )]
-pub(crate) fn crc(bytes: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
+pub(crate) fn crc_after(mut crc: u16, bytes: &[u8]) -> u16 {
     for byte in bytes {
         let [low, _] = crc.to_le_bytes();
         let index = usize::from(low ^ *byte);
         crc = CRC_TABLE[index] ^ (crc >> 8);
     }
     crc
+}
+
+/// The CRC of `bytes`
+pub(crate) fn crc(bytes: &[u8]) -> u16 {
+    crc_after(0xFFFF, bytes)
 }
 
 #[cfg(test)]

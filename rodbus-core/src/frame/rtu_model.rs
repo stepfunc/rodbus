@@ -16,7 +16,7 @@ use crate::decode::DecodeLevel;
 use crate::frame::buffer::ReadBuffer;
 use crate::frame::rtu::RtuParser;
 use crate::frame::rtu_harness::*;
-use crate::frame::{FrameDestination, FrameHeader, FrameType, FramedReader, FunctionField};
+use crate::frame::{FrameHeader, FramedReader, FunctionField};
 use crate::test_support::{split, with_crc};
 
 /// The largest RTU frame: the address, the largest PDU and the CRC
@@ -85,7 +85,6 @@ fn frame_length(pdu_length: usize) -> usize {
 #[derive(Debug, PartialEq)]
 struct ParsedFrame {
     header: FrameHeader,
-    frame_type: Option<(FrameDestination, u16)>,
     payload: Vec<u8>,
 }
 
@@ -140,14 +139,8 @@ fn candidate(direction: Direction, bytes: &[u8]) -> Candidate {
     if received != expected {
         return Candidate::Bad(length);
     }
-    // address 0 is the broadcast address (Serial Line V1.02 2.2)
-    let destination = match address {
-        0 => FrameDestination::Broadcast,
-        id => FrameDestination::UnitId(UnitId::new(*id)),
-    };
     let frame = ParsedFrame {
-        header: FrameHeader::new_rtu_header(destination),
-        frame_type: Some((destination, received)),
+        header: FrameHeader::Rtu(UnitId::new(*address)),
         payload: adu[1..].to_vec(),
     };
     Candidate::Frame(frame, length)
@@ -210,12 +203,8 @@ fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
         let taken = buffer.fill(bytes);
         let parsed = match parser.parse(&mut buffer) {
             None => Parsed::Incomplete,
-            Some((frame, frame_type)) => Parsed::Frame(ParsedFrame {
+            Some(frame) => Parsed::Frame(ParsedFrame {
                 header: frame.header,
-                frame_type: match frame_type {
-                    FrameType::Rtu(destination, crc) => Some((destination, crc)),
-                    FrameType::Mbap(_) => None,
-                },
                 payload: frame.payload().to_vec(),
             }),
         };
@@ -346,7 +335,7 @@ impl Record {
         pdu
     }
 
-    /// How `format_rtu_pdu` is told the function code
+    /// How `format_rtu` is told the function code
     fn function_field(&self) -> FunctionField {
         let exception = self.function & 0x80 != 0;
         match FunctionCode::get(self.function & 0x7F) {
@@ -495,7 +484,7 @@ fn corruption() -> impl Strategy<Value = Corruption> {
     )
 }
 
-/// The frames of `records`, each formatted by `format_rtu_pdu`, with the corrupted one
+/// The frames of `records`, each formatted by `format_rtu`, with the corrupted one
 /// changed in a byte other than its function code and byte count, and its index
 fn formatted(records: &[Record], corruption: Option<Corruption>) -> (Vec<Vec<u8>>, Option<usize>) {
     let mut frames: Vec<Vec<u8>> = records
@@ -557,7 +546,7 @@ fn check_stream(direction: Direction, stream: &[u8], reads: &Reads) -> Result<()
         .into_iter()
         .map(|x| Outcome {
             chunk: chunk_holding(&chunks, x.returned_at),
-            destination: x.frame.header.destination(),
+            header: x.frame.header,
             payload: x.frame.payload,
         })
         .collect();

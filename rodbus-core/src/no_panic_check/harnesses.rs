@@ -61,7 +61,7 @@ use crate::client::{self, Client, Complete, Completions};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
-use crate::frame::{format, FrameDestination, FrameHeader, FunctionField, TxId};
+use crate::frame::{format, FrameHeader, FunctionField, TxId};
 use crate::server::response::{BitWriter, RegisterWriter};
 use crate::server::{
     Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
@@ -87,21 +87,12 @@ fn framed<T: Serialize>(
     let mut buffer = [0; MAX_FRAME_LENGTH];
     let mut cursor = WriteCursor::new(buffer.get_mut(..len).unwrap_or_default());
     match format(&mut cursor, header, function, body) {
-        Ok(info) => {
-            black_box(info.pdu);
+        Ok(pdu) => {
+            black_box(pdu);
             cursor.position()
         }
         Err(_) => 0,
     }
-}
-
-/// a header for each transport: TCP, RTU to the unit and RTU broadcast
-fn headers(unit_id: UnitId, tx_id: TxId) -> Vec<FrameHeader> {
-    vec![
-        FrameHeader::new_tcp_header(unit_id, tx_id),
-        FrameHeader::new_rtu_header(FrameDestination::UnitId(unit_id)),
-        FrameHeader::new_rtu_header(FrameDestination::Broadcast),
-    ]
 }
 
 /// a body framed for each transport
@@ -112,7 +103,10 @@ fn written<T: Serialize>(
     body: &T,
     len: usize,
 ) {
-    for header in headers(unit_id, tx_id) {
+    for header in [
+        FrameHeader::Tcp { unit_id, tx_id },
+        FrameHeader::Rtu(unit_id),
+    ] {
         black_box(framed(header, function, body, len));
     }
 }

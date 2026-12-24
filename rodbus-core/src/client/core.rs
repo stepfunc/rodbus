@@ -179,15 +179,18 @@ impl<S: Completions> Client<S> {
     /// Complete the request `frame` answers, or drop the frame if it answers none
     ///
     /// The unit must match on TCP as well as RTU, since one TCP server may serve several units; TCP
-    /// also pairs by transaction id. No frame answers a broadcast: a request to address 0 has the
-    /// header `Rtu(UnitId(0))`, while a frame from address 0 is read as `Rtu(Broadcast)`.
+    /// also pairs by transaction id. No frame answers a broadcast, not even one from address 0.
     ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
     fn receive(&mut self, frame: &Frame) {
-        let answered = self.sent.take_if(|sent| frame.header == sent.header);
+        let expected = self
+            .sent
+            .as_ref()
+            .map(|sent| sent.header)
+            .filter(|header| !header.is_broadcast());
+        let answered = self.sent.take_if(|_| expected == Some(frame.header));
         let Some(Sent { span, request, .. }) = answered else {
-            // a late answer to an earlier request, whose timeout was already reported
-            let expected = self.sent.as_ref().map(|sent| sent.header);
+            // such as a late answer to an earlier request, whose timeout was already reported
             debug!(
                 "ignoring a frame that answers no request: {:?}, expected: {:?}",
                 frame.header, expected
@@ -213,7 +216,7 @@ impl<S: Completions> Client<S> {
         let Some(sent) = due else {
             return Ok(());
         };
-        let broadcast = self.line.is_broadcast(sent.request.id);
+        let broadcast = sent.header.is_broadcast();
         if !broadcast {
             if let Err(fault) = self.timeouts.increment() {
                 self.sent = Some(sent);

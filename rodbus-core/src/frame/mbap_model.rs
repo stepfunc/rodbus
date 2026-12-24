@@ -45,7 +45,10 @@ impl MbapFrame {
 
     fn read(&self) -> Outcome {
         Outcome::Frame {
-            header: FrameHeader::new_tcp_header(UnitId::new(self.unit), TxId::new(self.tx_id)),
+            header: FrameHeader::Tcp {
+                unit_id: UnitId::new(self.unit),
+                tx_id: TxId::new(self.tx_id),
+            },
             payload: self.pdu(),
         }
     }
@@ -125,7 +128,7 @@ fn function_field(function: u8) -> Option<FunctionField> {
     }
 }
 
-/// `format_mbap` writes the same bytes as the test's encoder
+/// `format_mbap` writes the same bytes as the test's encoder, and returns where the PDU is
 fn check_format_mbap(frame: &MbapFrame) {
     let Some((function, body)) = &frame.pdu else {
         return;
@@ -135,7 +138,7 @@ fn check_format_mbap(frame: &MbapFrame) {
     };
     let mut buffer = [0; MAX_FRAME_LENGTH];
     let mut cursor = WriteCursor::new(&mut buffer);
-    format_mbap(
+    let pdu = format_mbap(
         &mut cursor,
         UnitId::new(frame.unit),
         TxId::new(frame.tx_id),
@@ -145,6 +148,7 @@ fn check_format_mbap(frame: &MbapFrame) {
     .unwrap();
     let len = cursor.position();
     assert_eq!(&buffer[..len], frame.encode());
+    assert_eq!(pdu, HEADER_LENGTH..len);
 }
 
 /// The index of the chunk holding the byte at `offset` of the stream the chunks split
@@ -219,10 +223,10 @@ fn check_header(header: [u8; 7], split_at: usize, body: &[u8], next: &MbapFrame)
             }
             let [tx_high, tx_low, _, _, _, _, unit] = header;
             let frame = Outcome::Frame {
-                header: FrameHeader::new_tcp_header(
-                    UnitId::new(unit),
-                    TxId::new(u16::from_be_bytes([tx_high, tx_low])),
-                ),
+                header: FrameHeader::Tcp {
+                    unit_id: UnitId::new(unit),
+                    tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
+                },
                 payload: pdu.to_vec(),
             };
             let last = chunks.len().checked_sub(1).unwrap();
