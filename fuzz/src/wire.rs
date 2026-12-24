@@ -272,67 +272,56 @@ impl Pipe {
     }
 }
 
-/// What arrived on a serial line since some event, and what of it a reader can't misread
-pub(crate) struct Arrived {
+/// The answers on a serial line
+pub(crate) struct Answers {
     bytes: Vec<u8>,
-    /// how much arrived before a silence that may have cut a frame
-    whole: Option<usize>,
     last: MonotonicTime,
 }
 
-impl Arrived {
+impl Answers {
     pub(crate) fn new() -> Self {
         Self {
             bytes: Vec::new(),
-            whole: None,
             last: MonotonicTime::default(),
         }
     }
 
-    /// `bytes` were read at `now`
+    /// `bytes` were read at `now`, once every whole frame before them was taken. A silence before them
+    /// ended the frame they would otherwise complete
     pub(crate) fn extend(&mut self, bytes: &[u8], now: MonotonicTime) {
         if bytes.is_empty() {
             return;
         }
-        if self.whole.is_none() && now >= later(self.last, SILENCE) {
-            let read: usize = self.answers().iter().map(|(_, pdu)| pdu.len() + 3).sum();
-            self.whole = (read < self.bytes.len()).then_some(read);
+        if now >= later(self.last, SILENCE) {
+            self.bytes.clear();
         }
         self.bytes.extend(bytes);
         self.last = now;
     }
 
-    /// The units and the PDUs of the answers in front, up to anything else
-    pub(crate) fn answers(&self) -> Vec<(u8, &[u8])> {
-        let mut bytes = &self.bytes[..self.whole.unwrap_or(self.bytes.len())];
-        let mut answers = Vec::new();
-        while let Some((frame, rest)) = answer_length(bytes).and_then(|x| bytes.split_at_checked(x))
-        {
-            if crc(frame) != [0, 0] {
-                break;
+    /// Take the unit and the PDU of the next whole answer, without the bytes before it that can't start
+    /// one
+    pub(crate) fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+        loop {
+            let [_, function, count, ..] = *self.bytes else {
+                return None;
+            };
+            let length = match function {
+                1..=4 => 5 + usize::from(count),
+                5 | 6 | 15 | 16 => 8,
+                0x80.. => 5,
+                _ => usize::MAX,
+            };
+            if length <= 256 {
+                let frame = self.bytes.get(..length)?;
+                if crc(frame) == [0, 0] {
+                    let frame: Vec<u8> = self.bytes.drain(..length).collect();
+                    return Some((frame[0], frame[1..length - 2].to_vec()));
+                }
             }
-            answers.push((frame[0], &frame[1..frame.len() - 2]));
-            bytes = rest;
+            self.bytes.remove(0);
         }
-        answers
     }
-
-    /// The units and the PDUs of all that may be a frame, wherever it starts
-    pub(crate) fn frames(&self) -> Vec<(u8, &[u8])> {
-        frames(&self.bytes)
-    }
-}
-
-/// How long the RTU frame of the answer that starts `bytes` is, by its function and byte count, if
-/// that's known
-fn answer_length(bytes: &[u8]) -> Option<usize> {
-    let length = match (bytes.get(1)?, bytes.get(2)?) {
-        (1..=4, count) => 5 + usize::from(*count),
-        (5 | 6 | 15 | 16, _) => 8,
-        (0x81..=0x86 | 0x8F | 0x90, _) => 5,
-        _ => return None,
-    };
-    (length <= 256).then_some(length)
 }
 
 /// The units and the PDUs of all in `bytes` that may be an RTU frame, wherever it starts

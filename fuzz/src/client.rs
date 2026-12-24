@@ -8,15 +8,10 @@
 //!
 //! The harness makes each request's frame itself, and the session must write exactly that.
 //!
-//! The harness predicts what each poll does. Over TCP it reads the answers' stream of bytes itself, and
-//! keeps each request's deadline, so it knows how every request ends, at which poll, and when the session
-//! does.
-//!
-//! On a serial line only the silence says where a frame starts again after bytes that aren't one. So the
-//! harness knows the frames that arrived since the request was written up to the first bytes that aren't
-//! one, and the first of them from the request's unit must end it. After that, the request succeeds or
-//! gets an exception only if a whole valid frame that says so arrived. It times out exactly at its
-//! deadline, which counts from the end of its transmission, and the pause before each request is exact.
+//! The harness reads the answers itself, and keeps each request's deadline, so it predicts what each poll
+//! does: how a request ends, and over TCP whether the session does. On a serial line a deadline counts
+//! from the end of the request's transmission, what arrived before a request was written can't answer it,
+//! bytes that can't start a frame are skipped one at a time, and the pause before each request is exact.
 //!
 //! Time passes while the session reads and writes, and before it's polled. In every case each request
 //! ends exactly once, the session never gets stuck, and everything it logs is formatted.
@@ -41,7 +36,7 @@ use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
 use crate::log::{self, Level};
 use crate::wire::{
-    coils, later, mbap, pack, padded, rtu, unpack, values, words, Address, Arrived, Count, Pace,
+    coils, later, mbap, pack, padded, rtu, unpack, values, words, Address, Answers, Count, Pace,
     Pipe, Stream,
 };
 
@@ -109,6 +104,11 @@ enum Answer {
         mask: u8,
     },
     Cut {
+        seed: u8,
+        length: u8,
+    },
+    /// the right answer right behind bytes that can't start one
+    Noise {
         seed: u8,
         length: u8,
     },
@@ -405,54 +405,22 @@ struct Sent {
     call: Call,
     tx_id: u16,
     deadline: MonotonicTime,
-    /// what arrived on a serial line since it was written
-    arrived: Arrived,
 }
 
 const TIMEOUT: Outcome = Outcome::Failed(RequestErrorKind::ResponseTimeout);
 
 impl Sent {
-    /// On a serial line, the first answer from its unit, if nothing before it can be misread. Unit 0 is
-    /// every unit, and none answers
-    fn answer(&self) -> Option<Outcome> {
-        let answers = self.arrived.answers();
-        let mut mine = answers
-            .iter()
-            .filter(|(unit, _)| *unit == self.call.unit && *unit != 0);
-        mine.next().map(|(_, pdu)| self.call.kind.outcome(pdu))
-    }
-
-    /// Check what a poll of a session on a serial line did at `now`, and return whether it ended the
-    /// request
-    fn check_poll(&self, outcomes: &[Outcome], now: MonotonicTime) -> bool {
-        if let Some(answer) = self.answer() {
-            assert_eq!(outcomes, [answer], "an answer didn't count");
-            return true;
-        }
-        let due = self.deadline <= now;
-        // a write to every unit succeeds once its time has passed
-        let expired = match (self.call.unit, self.call.kind.function()) {
-            (0, 5..) => self.call.kind.outcome(&self.call.kind.answer(0)),
+    /// How the request ends once its deadline passes: a write to every unit on a serial line, which none
+    /// answers, succeeds
+    fn expired(&self, serial: bool) -> Outcome {
+        match (serial, self.call.unit, self.call.kind.function()) {
+            (true, 0, 5..) => self.call.kind.outcome(&self.call.kind.answer(0)),
             _ => TIMEOUT,
-        };
-        match outcomes {
-            [] => assert!(!due, "a request past its deadline is in progress"),
-            [outcome] if *outcome == expired => assert!(due, "a request timed out early"),
-            [outcome] => {
-                let frames = self.arrived.frames();
-                let mut mine = frames
-                    .iter()
-                    .filter(|(unit, _)| *unit == self.call.unit && *unit != 0);
-                let said = mine.any(|(_, pdu)| self.call.kind.outcome(pdu) == *outcome);
-                assert!(said, "no frame says {outcome:?}");
-            }
-            _ => panic!("a request ended more than once: {outcomes:?}"),
         }
-        !outcomes.is_empty()
     }
 }
 
-/// What a poll must do over TCP
+/// What a poll must do
 #[derive(Default)]
 struct Expected {
     outcomes: Vec<Outcome>,
@@ -475,6 +443,8 @@ struct Harness {
     next_tx_id: u16,
     /// what arrived over TCP and isn't yet a whole frame
     stream: Stream,
+    /// what arrived on a serial line since the last request was written
+    answers: Answers,
     timeouts: u32,
     /// how the session said it can't go on, and what a request in progress fails with
     closed: Option<(EndReason, RequestErrorKind)>,
@@ -482,17 +452,19 @@ struct Harness {
 
 impl Harness {
     fn new(case: &Case) -> Self {
+        // few enough for a case to reach
+        let max_timeouts = u32::from(case.max_timeouts % 5);
         let baud_rate = case
             .serial
             .then_some(if case.fast_line { 115_200 } else { 1200 });
         let mut client = match baud_rate {
-            None => Client::tcp(NonZeroUsize::new(case.max_timeouts.into())),
+            None => Client::tcp(NonZeroUsize::new(max_timeouts as usize)),
             Some(rate) => Client::rtu(rate, MonotonicTime::default()),
         };
         client.set_decode_level(log::install(&case.log));
         Self {
             serial: case.serial,
-            max_timeouts: case.max_timeouts.into(),
+            max_timeouts,
             client,
             pipe: Pipe::new(&case.pace, baud_rate),
             outcomes: Outcomes::default(),
@@ -501,6 +473,7 @@ impl Harness {
             last: None,
             next_tx_id: 0,
             stream: Stream::default(),
+            answers: Answers::new(),
             timeouts: 0,
             closed: None,
         }
@@ -515,14 +488,7 @@ impl Harness {
             let expected = self.expect_poll(now);
             let action = self.client.poll(now);
             let outcomes = mem::take(&mut *self.outcomes.borrow_mut());
-            match &self.sent {
-                Some(sent) if self.serial => {
-                    if sent.check_poll(&outcomes, now) {
-                        self.sent = None;
-                    }
-                }
-                _ => assert_eq!(outcomes, expected.outcomes, "requests ended wrongly"),
-            }
+            assert_eq!(outcomes, expected.outcomes, "requests ended wrongly");
             assert_eq!(
                 matches!(action, Action::Close { .. }),
                 expected.close.is_some(),
@@ -536,11 +502,12 @@ impl Harness {
                     let sent_at = self.pipe.write(frame.len());
                     tx.written(self.pipe.now);
                     let (_, tx_id) = self.last.clone().unwrap();
+                    // what arrived before doesn't answer it
+                    self.answers = Answers::new();
                     self.sent = Some(Sent {
                         deadline: later(sent_at, call.timeout()),
                         call,
                         tx_id,
-                        arrived: Arrived::new(),
                     });
                 }
                 Action::Wait {
@@ -553,9 +520,9 @@ impl Harness {
                     let in_time = due.is_none_or(|due| deadline.is_some_and(|x| x <= due));
                     assert!(in_time, "a wait past a request's deadline");
                     if let Some(bytes) = self.pipe.read(read, skip) {
-                        self.stream.extend(&bytes);
-                        if let Some(sent) = &mut self.sent {
-                            sent.arrived.extend(&bytes, now);
+                        match self.serial {
+                            true => self.answers.extend(&bytes, now),
+                            false => self.stream.extend(&bytes),
                         }
                         continue;
                     }
@@ -579,12 +546,16 @@ impl Harness {
         }
     }
 
-    /// What a poll at `now` must do over TCP: read every whole frame that arrived, then time out the
-    /// request in progress
+    /// What a poll at `now` must do: read every whole frame that arrived, then time out the request in
+    /// progress
     fn expect_poll(&mut self, now: MonotonicTime) -> Expected {
         let mut expected = Expected::default();
-        if self.serial {
-            return expected;
+        while let Some((unit, pdu)) = self.answers.next() {
+            // unit 0 is every unit, and none answers
+            let answers = |sent: &mut Sent| unit != 0 && sent.call.unit == unit;
+            if let Some(sent) = self.sent.take_if(answers) {
+                expected.outcomes.push(sent.call.kind.outcome(&pdu));
+            }
         }
         loop {
             match self.stream.next() {
@@ -605,11 +576,11 @@ impl Harness {
         }
         if let Some(sent) = self.sent.take_if(|sent| sent.deadline <= now) {
             self.timeouts += 1;
-            if self.timeouts == self.max_timeouts {
+            if !self.serial && self.timeouts == self.max_timeouts {
                 expected.close = Some(RequestErrorKind::ResponseTimeout);
                 self.sent = Some(sent);
             } else {
-                expected.outcomes.push(TIMEOUT);
+                expected.outcomes.push(sent.expired(self.serial));
             }
         }
         expected
@@ -666,6 +637,11 @@ impl Harness {
                 self.frame(tx_id.wrapping_sub(*offset), call.unit, &right(seed))
             }
             Answer::OtherUnit { seed, unit } => self.frame(tx_id, *unit, &right(seed)),
+            Answer::Noise { seed, length } => {
+                // no function has this code
+                let noise = vec![0x7F; usize::from(length % 8) + 1];
+                [noise, self.frame(tx_id, call.unit, &right(seed))].concat()
+            }
             Answer::Behind { seed, unit } => {
                 let other = self.frame(tx_id, *unit, &right(seed));
                 [other, self.frame(tx_id, call.unit, &right(&!seed))].concat()
