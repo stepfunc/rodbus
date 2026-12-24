@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match line?.as_str() {
             "x" => return Ok(()),
             "help" => print_help(),
-            cmd => run_command(&mut channel, params, &reads, cmd).await,
+            cmd => run_command(&mut channel, params, reads.clone(), cmd).await,
         }
     }
     Ok(())
@@ -196,7 +196,7 @@ fn print_help() {
     println!("  wmr - write holding registers 0 and 1 = 0xCA, 0xFE");
 }
 
-async fn run_command(channel: &mut Channel, params: RequestParam, reads: &ReadSet, cmd: &str) {
+async fn run_command(channel: &mut Channel, params: RequestParam, reads: ReadSet, cmd: &str) {
     match cmd {
         // these commands only request the change; the listener shows the channel's state
         "ec" => {
@@ -247,13 +247,12 @@ async fn run_command(channel: &mut Channel, params: RequestParam, reads: &ReadSe
         }
         "rs" => {
             // ANCHOR: read_set
-            match channel.read_set(params, reads).await {
+            match channel.read_set(params, &reads).await {
                 Ok(values) => {
-                    println!("{cmd}: success");
                     println!("coil 4: {:?}", values.coil(4));
                     println!("holding register 0: {:?}", values.holding_register(0));
                 }
-                Err(err) => println!("{cmd}: {err}"),
+                Err(err) => println!("read set failed: {err}"),
             }
             // ANCHOR_END: read_set
         }

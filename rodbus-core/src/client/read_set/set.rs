@@ -45,8 +45,6 @@ struct Inner {
     rest: Box<[Block]>,
     /// what was added, by table and address. Each lies in one request, and no two share an address
     entries: Box<[Entry]>,
-    /// how many values were added, of all four tables
-    size: usize,
 }
 
 /// Why a [`ReadSet`] can't be built
@@ -130,12 +128,10 @@ impl ReadSet {
             let key = block.key();
             Entry { key, count, at }
         });
-        let entries = entries.collect();
         let inner = Inner {
             first,
             rest: requests.collect(),
-            entries,
-            size,
+            entries: entries.collect(),
         };
         Ok(Self {
             inner: Shared::new(inner),
@@ -160,7 +156,8 @@ impl ReadSet {
 
     /// How many values were added, of all four tables
     pub(crate) fn size(&self) -> usize {
-        self.inner.size
+        let last = self.inner.entries.last();
+        last.map_or(0, |entry| entry.at.saturating_add(entry.count.into()))
     }
 
     /// What was added of the addresses `request` reads. They are neighbors, since every entry

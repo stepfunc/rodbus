@@ -143,14 +143,12 @@ impl ReadSetPlanner {
         self.groups.sort_unstable_by_key(|group| group.key());
         let mut requests: Vec<Block> = Vec::new();
         for group in &self.groups {
-            let last = requests.last_mut();
-            let extended = last.and_then(|last| {
-                *last = self.options.extended(*last, *group)?;
-                Some(())
-            });
-            if extended.is_none() {
-                requests.push(*group);
+            let last = requests.last();
+            let extended = last.and_then(|last| self.options.extended(*last, *group));
+            if extended.is_some() {
+                requests.pop();
             }
+            requests.push(extended.unwrap_or(*group));
         }
         ReadSet::new(requests, self.groups)
     }
@@ -158,17 +156,21 @@ impl ReadSetPlanner {
     fn add(mut self, table: ReadTable, start: u16, count: u16) -> Result<Self, InvalidReadSet> {
         let limit = self.options.limit(table);
         let new = Block::new(table, start, count, limit)?;
-        // no two groups share an address, so those that share one with `new` are all that share
-        // one with what they make together
-        let shared = || self.groups.iter().filter(|group| group.overlaps(new));
-        let start = shared().fold(start, |start, group| start.min(group.range.start()));
-        let end = shared().fold(new.end(), |end, group| end.max(group.end()));
+        // take the groups that share an address with `new` into one. No two groups share one, so
+        // the rest share none with what these make together
+        let (mut start, mut end) = (start, new.end());
+        self.groups.retain(|group| {
+            let shared = group.overlaps(new);
+            if shared {
+                start = start.min(group.range.start());
+                end = end.max(group.end());
+            }
+            !shared
+        });
         let count = end.saturating_sub(table.key(start));
         // more than any request can read, if it doesn't fit
         let count = u16::try_from(count).unwrap_or(u16::MAX);
-        let group = Block::new(table, start, count, limit)?;
-        self.groups.retain(|other| !other.overlaps(group));
-        self.groups.push(group);
+        self.groups.push(Block::new(table, start, count, limit)?);
         Ok(self)
     }
 }

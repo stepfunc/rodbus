@@ -48,11 +48,6 @@ fn at_the_second_of_three_requests(runs: &Runs) -> Harness {
     harness
 }
 
-/// The error of an add or a build, which must have failed
-fn refused<T>(result: Result<T, InvalidReadSet>) -> InvalidReadSet {
-    result.err().unwrap()
-}
-
 fn failed(runs: &Runs) -> Vec<RequestError> {
     runs.take()
         .into_iter()
@@ -62,9 +57,12 @@ fn failed(runs: &Runs) -> Vec<RequestError> {
 
 #[test]
 fn a_set_needs_a_read() {
-    assert_eq!(refused(ReadSet::builder().build()), InvalidReadSet::Empty);
+    assert_eq!(
+        ReadSet::builder().build().unwrap_err(),
+        InvalidReadSet::Empty
+    );
     let planner = ReadSet::planner(ReadPlanOptions::default());
-    assert_eq!(refused(planner.build()), InvalidReadSet::Empty);
+    assert_eq!(planner.build().unwrap_err(), InvalidReadSet::Empty);
 }
 
 #[test]
@@ -72,26 +70,26 @@ fn a_builder_refuses_a_range_that_one_request_cannot_read() {
     let builder = ReadSet::builder;
     let too_large = |count, limit| InvalidRange::CountTooLargeForType(count, limit).into();
     builder().coils(0, 2000).unwrap();
-    assert_eq!(refused(builder().coils(0, 2001)), too_large(2001, 2000));
+    assert_eq!(builder().coils(0, 2001).unwrap_err(), too_large(2001, 2000));
     assert_eq!(
-        refused(builder().discrete_inputs(0, 2001)),
+        builder().discrete_inputs(0, 2001).unwrap_err(),
         too_large(2001, 2000)
     );
     builder().holding_registers(0, 125).unwrap();
     assert_eq!(
-        refused(builder().holding_registers(0, 126)),
+        builder().holding_registers(0, 126).unwrap_err(),
         too_large(126, 125)
     );
     assert_eq!(
-        refused(builder().input_registers(0, 126)),
+        builder().input_registers(0, 126).unwrap_err(),
         too_large(126, 125)
     );
     assert_eq!(
-        refused(builder().coils(0, 0)),
+        builder().coils(0, 0).unwrap_err(),
         InvalidRange::CountOfZero.into()
     );
     assert_eq!(
-        refused(builder().coils(0xFFFF, 2)),
+        builder().coils(0xFFFF, 2).unwrap_err(),
         InvalidRange::AddressOverflow(0xFFFF, 2).into()
     );
 }
@@ -106,39 +104,54 @@ fn a_builder_refuses_ranges_of_one_table_that_overlap() {
         .and_then(|x| x.input_registers(10, 5))
         .unwrap();
     assert_eq!(
-        refused(builder.clone().holding_registers(8, 3)),
+        builder.clone().holding_registers(8, 3).unwrap_err(),
         InvalidReadSet::Overlap(range(10, 5), range(8, 3))
     );
     assert_eq!(
-        refused(builder.holding_registers(19, 1)),
+        builder.holding_registers(19, 1).unwrap_err(),
         InvalidReadSet::Overlap(range(15, 5), range(19, 1))
     );
 }
 
 #[test]
-fn a_planner_allows_no_more_than_the_protocol_does() {
+fn a_planner_reads_nothing_more_by_default_and_never_more_than_the_protocol_allows() {
+    let set = ReadSet::planner(ReadPlanOptions::default())
+        .discrete_inputs(0, 2000)
+        // one address apart
+        .and_then(|x| x.coils(0, 1))
+        .and_then(|x| x.coils(2, 1))
+        .and_then(|x| x.input_registers(0, 1))
+        .and_then(|x| x.input_registers(2, 1))
+        // together one too many
+        .and_then(|x| x.holding_registers(0, 125))
+        .and_then(|x| x.holding_registers(125, 1))
+        .and_then(ReadSetPlanner::build)
+        .unwrap();
+    assert_eq!(set.requests().count(), 7);
+
     let options = ReadPlanOptions::default()
         .max_bits(u16::MAX)
         .max_registers(u16::MAX);
     let planner = ReadSet::planner(options);
     assert_eq!(
-        refused(planner.clone().coils(0, 2001)),
+        planner.clone().coils(0, 2001).unwrap_err(),
         InvalidRange::CountTooLargeForType(2001, 2000).into()
     );
     assert_eq!(
-        refused(planner.holding_registers(0, 126)),
+        planner.holding_registers(0, 126).unwrap_err(),
         InvalidRange::CountTooLargeForType(126, 125).into()
     );
 }
 
 #[test]
 fn a_run_sends_each_request_after_the_answer_to_the_one_before_and_completes_with_what_was_added() {
-    // one request for the registers 7 to 10, of which 8 wasn't added, then one for coils
+    // three requests, the last for the registers 7 to 10, of which 8 wasn't added
     let options = ReadPlanOptions::default().register_gap(1);
     let set = ReadSet::planner(options)
         .coils(9, 2)
-        .and_then(|x| x.holding_registers(9, 2))
-        .and_then(|x| x.holding_registers(7, 1))
+        .and_then(|x| x.input_registers(9, 2))
+        .and_then(|x| x.input_registers(7, 1))
+        .and_then(|x| x.discrete_inputs(5, 1))
         .and_then(ReadSetPlanner::build)
         .unwrap();
     let runs = Runs::new();
@@ -148,15 +161,21 @@ fn a_run_sends_each_request_after_the_answer_to_the_one_before_and_completes_wit
     assert_eq!(harness.take_written(), mbap(0, 1, &[1, 0, 9, 0, 2]));
     harness.receive(&mbap(0, 1, &[1, 1, 0b10]));
     assert!(runs.take().is_empty());
-    assert_eq!(harness.take_written(), mbap(1, 1, &[3, 0, 7, 0, 4]));
-    harness.receive(&mbap(1, 1, &[3, 8, 0, 7, 0, 8, 0, 9, 0, 10]));
-    assert_eq!(harness.take_written(), []);
+    // a request made during a run waits for all of it
+    let reads = Reads::new();
+    harness.send(read(&reads, 2));
+    assert_eq!(harness.take_written(), mbap(1, 1, &[2, 0, 5, 0, 1]));
+    harness.receive(&mbap(1, 1, &[2, 1, 1]));
+    assert_eq!(harness.take_written(), mbap(2, 1, &[4, 0, 7, 0, 4]));
+    harness.receive(&mbap(2, 1, &[4, 8, 0, 7, 0, 8, 0, 9, 0, 10]));
+    assert_eq!(harness.take_written(), mbap(3, 2, &READ_REGISTER));
 
     let values = runs.take().pop().unwrap().unwrap();
     assert_eq!([values.coil(9), values.coil(10)], [Some(false), Some(true)]);
-    assert_eq!(values.holding_register(7), Some(7));
-    assert_eq!(values.holding_register(8), None);
-    assert_eq!(values.holding_registers::<2>(9), Some([9, 10]));
+    assert_eq!(values.discrete_input(5), Some(true));
+    assert_eq!(values.input_register(7), Some(7));
+    assert_eq!(values.input_register(8), None);
+    assert_eq!(values.input_registers::<2>(9), Some([9, 10]));
 }
 
 #[test]
@@ -190,10 +209,7 @@ fn an_exception_or_a_bad_response_fails_the_run_and_its_other_requests_are_not_s
     ] {
         let (runs, reads) = (Runs::new(), Reads::new());
         let mut harness = at_the_second_of_three_requests(&runs);
-        // a request made during a run waits for all of it
         harness.send(read(&reads, 2));
-        assert_eq!(harness.take_written(), []);
-
         harness.receive(&mbap(1, 1, answer));
         assert_eq!(failed(&runs), [error]);
         assert_eq!(harness.take_written(), mbap(2, 2, &READ_REGISTER));
@@ -226,6 +242,9 @@ fn the_end_of_the_session_fails_a_run_once() {
 fn a_run_that_nothing_waits_for_sends_no_more_requests() {
     let (runs, reads) = (Runs::new(), Reads::new());
     let mut harness = at_the_second_of_three_requests(&runs);
+    // another run, which is abandoned before its turn comes
+    let set = ReadSet::builder().coils(0, 3).and_then(|x| x.build());
+    harness.send(run(&runs, &set.unwrap()));
     harness.send(read(&reads, 2));
     runs.abandon();
     harness.receive(&mbap(1, 1, &[0x01, 0x01, 0b101]));

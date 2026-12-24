@@ -154,7 +154,10 @@ proptest! {
             accepted.push((table, start, count));
         }
 
-        let values = run(&build(gap, &accepted));
+        let set = build(gap, &accepted);
+        // there is no room for values that weren't added
+        prop_assert_eq!(set.size(), maps.iter().flatten().count());
+        let values = run(&set);
 
         for address in (0..=100).chain(65_440..=u16::MAX) {
             let expected = |table: ReadTable| maps[index(table)].get(&address).copied();
@@ -177,10 +180,10 @@ proptest! {
     // or gap, or across two tables, one that reads past what was added, and one more than needed
     #[test]
     fn a_plan_is_one_of_the_shortest_there_are(
-        bits in (4..=9u16, 0..=3u16),
-        registers in (4..=9u16, 0..=3u16),
+        bits in (4..=9u16, 0..=12u16),
+        registers in (4..=9u16, 0..=12u16),
         adds in prop::collection::vec(
-            (prop::sample::select(&TABLES[..3]), prop_oneof![0..12u16, 65_524..=65_532u16], 1..=4u16),
+            (prop::sample::select(&TABLES), prop_oneof![0..12u16, 65_524..=65_532u16], 1..=4u16),
             1..11,
         ),
     ) {
