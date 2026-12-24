@@ -6,9 +6,9 @@
 
 //! Coarse performance test for Rodbus
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
-use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use rodbus::client::*;
 use rodbus::constants::limits::MAX_READ_REGISTERS_COUNT;
@@ -17,6 +17,8 @@ use rodbus::RequestError;
 use rodbus::*;
 
 use clap::Parser;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 struct Handler;
 
@@ -29,7 +31,7 @@ impl RequestHandler for Handler {
 
 /// Listener that signals when the client reaches the Connected state
 struct ConnectListener {
-    tx: tokio::sync::watch::Sender<ClientState>,
+    tx: watch::Sender<ClientState>,
 }
 
 impl Listener<ClientState> for ConnectListener {
@@ -40,7 +42,7 @@ impl Listener<ClientState> for ConnectListener {
 }
 
 /// Wait for the client to reach the Connected state
-async fn wait_for_connected(rx: &mut tokio::sync::watch::Receiver<ClientState>) {
+async fn wait_for_connected(rx: &mut watch::Receiver<ClientState>) {
     while *rx.borrow_and_update() != ClientState::Connected {
         rx.changed().await.unwrap();
     }
@@ -49,27 +51,82 @@ async fn wait_for_connected(rx: &mut tokio::sync::watch::Receiver<ClientState>) 
 #[derive(Parser)]
 #[clap(author, version, about, long_about = None)]
 struct Cli {
-    #[clap(short, long, value_parser, default_value_t = NonZeroUsize::MIN)]
+    /// how many connections make requests in parallel
+    #[clap(short, long, default_value_t = NonZeroUsize::MIN)]
     sessions: NonZeroUsize,
-    #[clap(short = 'c', long, value_parser, default_value_t = 5)]
-    seconds: usize,
-    #[clap(short, long, value_parser, default_value_t = false)]
+    /// how many tasks make requests on each connection, each waiting for its response before the next
+    #[clap(short, long, default_value_t = NonZeroUsize::MIN)]
+    tasks: NonZeroUsize,
+    /// how many registers each request reads
+    #[clap(short, long, default_value_t = MAX_READ_REGISTERS_COUNT)]
+    registers: u16,
+    /// how many times to measure: the median tells more than one run
+    #[clap(short = 'n', long, default_value_t = NonZeroUsize::MIN)]
+    runs: NonZeroUsize,
+    /// how long each run lasts
+    #[clap(short = 'c', long, default_value_t = 5)]
+    seconds: u64,
+    #[clap(short, long)]
     log: bool,
-    #[clap(short, long, value_parser, default_value_t = 40000)]
+    #[clap(short, long, default_value_t = 40000)]
     port: u16,
 }
 
-async fn join_and_sum(tasks: Vec<tokio::task::JoinHandle<Result<usize, RequestError>>>) -> usize {
-    let mut total = 0;
-    for task in tasks {
-        total += task.await.unwrap().unwrap();
+/// Read `range` over and over for `duration`, and return how often
+async fn make_requests(
+    channel: Channel,
+    range: AddressRange,
+    duration: Duration,
+) -> Result<u64, RequestError> {
+    let params = RequestParam::new(UnitId::new(1), Period::from_secs(1));
+    let start = Instant::now();
+    let mut requests = 0;
+    while start.elapsed() < duration {
+        channel.read_holding_registers(params, range).await?;
+        requests += 1;
     }
-    total
+    Ok(requests)
+}
+
+/// Make requests with `tasks` tasks on each channel, and return how many completed, and how many per second
+async fn measure(
+    channels: &[Channel],
+    tasks: NonZeroUsize,
+    range: AddressRange,
+    duration: Duration,
+) -> Result<(u64, f64), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let mut running = JoinSet::new();
+    for channel in channels {
+        for _ in 0..tasks.get() {
+            running.spawn(make_requests(channel.clone(), range, duration));
+        }
+    }
+    let mut requests = 0;
+    while let Some(result) = running.join_next().await {
+        requests += result??;
+    }
+    Ok((requests, requests as f64 / start.elapsed().as_secs_f64()))
+}
+
+/// Connect a client to `addr`
+async fn connect(addr: SocketAddr, tasks: NonZeroUsize) -> Channel {
+    let (tx, mut rx) = watch::channel(ClientState::Disabled);
+    let (channel, task) = TcpClient::new(addr.into())
+        // each task has at most one request queued, so none is refused or waits for room
+        .max_queued_requests(tasks)
+        .listener(Box::new(ConnectListener { tx }))
+        .task();
+    tokio::spawn(task.run());
+    channel.enable();
+    wait_for_connected(&mut rx).await;
+    channel
 }
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Cli::parse();
+    let range = AddressRange::try_new(0, args.registers)?;
 
     if args.log {
         // Initialize logging
@@ -79,82 +136,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .init();
     }
 
-    let duration = std::time::Duration::from_secs(args.seconds as u64);
-
-    println!(
-        "creating {} parallel connections and making requests for {:?}",
-        args.sessions, duration
-    );
-
-    let ip = IpAddr::from_str("127.0.0.1")?;
-    let addr = SocketAddr::new(ip, args.port);
-
-    let handler = Handler {}.wrap();
-
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, args.port));
+    let handlers = ServerHandlerMap::single(UnitId::new(1), Handler.wrap());
     let (_handle, task) = TcpServer::new(addr)
         .max_sessions(args.sessions)
-        .bind(ServerHandlerMap::single(UnitId::new(1), handler))
+        .bind(handlers)
         .await?;
     tokio::spawn(task.run());
 
-    // now spawn a bunch of clients, waiting for each to connect
-    let mut channels: Vec<(Channel, RequestParam)> = Vec::new();
+    let mut channels = Vec::new();
     for _ in 0..args.sessions.get() {
-        let (tx, mut rx) = tokio::sync::watch::channel(ClientState::Disabled);
-        let listener = ConnectListener { tx };
-        let (channel, task) = TcpClient::new(addr.into())
-            .listener(Box::new(listener))
-            .task();
-        tokio::spawn(task.run());
-        channel.enable();
-        wait_for_connected(&mut rx).await;
-        let params = RequestParam::new(UnitId::new(1), Period::from_secs(1));
-
-        channels.push((channel, params));
+        channels.push(connect(addr, args.tasks).await);
     }
 
-    let mut query_tasks: Vec<tokio::task::JoinHandle<Result<usize, RequestError>>> = Vec::new();
-
-    let start = std::time::Instant::now();
-
-    // spawn tasks that make requests for the specified duration
-    for (channel, params) in channels {
-        let handle: tokio::task::JoinHandle<Result<usize, RequestError>> =
-            tokio::spawn(async move {
-                let mut iterations = 0;
-                loop {
-                    if let Err(err) = channel
-                        .read_holding_registers(
-                            params,
-                            AddressRange::try_new(0, MAX_READ_REGISTERS_COUNT).unwrap(),
-                        )
-                        .await
-                    {
-                        println!("failure: {err}");
-                        return Err(err);
-                    }
-
-                    iterations += 1;
-                    let elapsed = start.elapsed();
-                    if elapsed >= duration {
-                        return Ok(iterations);
-                    }
-                }
-            });
-        query_tasks.push(handle);
+    println!(
+        "{} connections with {} tasks each, reading {} registers per request",
+        args.sessions, args.tasks, args.registers
+    );
+    let mut results = Vec::new();
+    for run in 1..=args.runs.get() {
+        let duration = Duration::from_secs(args.seconds);
+        let (requests, requests_per_sec) = measure(&channels, args.tasks, range, duration).await?;
+        println!("run {run}: {requests} requests, {requests_per_sec:.0} requests/sec");
+        results.push(requests_per_sec);
     }
 
-    // join the tasks and calculate the total number of iterations that were run
-    let iterations = join_and_sum(query_tasks).await;
-
-    let elapsed = std::time::Instant::now() - start;
-
-    let requests_per_sec: f64 = (iterations as f64) / elapsed.as_secs_f64();
-    let registers_per_sec = requests_per_sec * (MAX_READ_REGISTERS_COUNT as f64);
-
-    println!("performed {iterations} requests in {elapsed:?}");
-    println!("requests/sec == {requests_per_sec:.1}");
-    println!("registers/sec == {registers_per_sec:.1}");
+    results.sort_by(f64::total_cmp);
+    let median = results[results.len() / 2];
+    println!("median: {median:.0} requests/sec");
 
     Ok(())
 }
