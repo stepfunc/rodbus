@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::error::{FrameParseError, InternalError};
+use crate::app::error::InternalError;
 use crate::app::function::{as_exception, is_exception, FunctionCode};
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
+use crate::frame::constants::MAX_PDU_LENGTH;
 use crate::frame::crc::{crc, crc_after};
 use crate::frame::{
     format_bytes, Frame, FrameHeader, FrameParser, FramedReader, FunctionField, Pdu, PduLength,
@@ -22,6 +23,7 @@ use core::ops::Range;
 use core::time::Duration;
 
 use scursor::WriteCursor;
+use thiserror::Error;
 
 pub(crate) mod constants {
     pub(crate) const HEADER_LENGTH: usize = 1;
@@ -48,24 +50,25 @@ enum Direction {
 }
 
 /// Why an RTU reader dropped received bytes while looking for a frame
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Error)]
 pub(crate) enum DiscardReason {
-    /// The bytes at the start of the buffer can't start a valid frame
-    BadFrame(FrameParseError),
+    /// The function code says nothing about the frame's length
+    #[error(
+        "Received unknown function code ({0:#04X}), cannot determine the length of the message"
+    )]
+    UnknownFunctionCode(u8),
+    /// The byte count makes the PDU longer than the largest
+    #[error("Received frame with length ({0}) that exceeds max allowed size ({MAX_PDU_LENGTH})")]
+    TooLong(usize),
+    /// The CRC isn't the frame's
+    #[error("Received incorrect CRC value {received:#06X}, expected {expected:#06X}")]
+    BadCrc { received: u16, expected: u16 },
     /// The line went silent before the frame was complete
+    #[error("The line went silent before the frame was complete")]
     Silence,
     /// A request was sent before the frame was complete, so the frame isn't its response
+    #[error("A request was sent before the frame was complete")]
     RequestSent,
-}
-
-impl core::fmt::Display for DiscardReason {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        match self {
-            Self::BadFrame(err) => err.fmt(f),
-            Self::Silence => f.write_str("The line went silent before the frame was complete"),
-            Self::RequestSent => f.write_str("A request was sent before the frame was complete"),
-        }
-    }
 }
 
 /// What the bytes at the start of an RTU reader's buffer are
@@ -73,7 +76,7 @@ enum Candidate<'a> {
     /// They don't tell yet
     Incomplete,
     /// The first can't start a valid frame, for this reason; the rest follow it
-    Bad(FrameParseError, &'a [u8]),
+    Bad(DiscardReason, &'a [u8]),
     /// A valid frame
     Frame {
         address: UnitId,
@@ -221,10 +224,7 @@ impl RtuParser {
 
     /// The length of the PDU of the frame that starts `bytes`, or `None` until enough of the
     /// frame is buffered to tell
-    fn pdu_length(
-        direction: Direction,
-        bytes: &[u8],
-    ) -> Result<Option<PduLength>, FrameParseError> {
+    fn pdu_length(direction: Direction, bytes: &[u8]) -> Result<Option<PduLength>, DiscardReason> {
         let [_unit_id, function_code, body @ ..] = bytes else {
             return Ok(None);
         };
@@ -232,7 +232,7 @@ impl RtuParser {
         // small constants and a byte count, so the sums never saturate; if one did, the result
         // would still be refused as too long
         let pdu_length = match Self::length_mode(direction, *function_code) {
-            None => return Err(FrameParseError::UnknownFunctionCode(*function_code)),
+            None => return Err(DiscardReason::UnknownFunctionCode(*function_code)),
             Some(LengthMode::Fixed(length)) => {
                 constants::FUNCTION_CODE_LENGTH.saturating_add(length)
             }
@@ -247,10 +247,7 @@ impl RtuParser {
 
         PduLength::new(pdu_length)
             .map(Some)
-            .ok_or(FrameParseError::FrameLengthTooBig(
-                pdu_length,
-                crate::frame::constants::MAX_PDU_LENGTH,
-            ))
+            .ok_or(DiscardReason::TooLong(pdu_length))
     }
 
     /// What `bytes` start with, as a frame in this direction
@@ -261,7 +258,7 @@ impl RtuParser {
         let pdu_length = match Self::pdu_length(direction, bytes) {
             Ok(Some(pdu_length)) => pdu_length,
             Ok(None) => return Candidate::Incomplete,
-            Err(err) => return Candidate::Bad(err, after_address),
+            Err(reason) => return Candidate::Bad(reason, after_address),
         };
         let Some(pdu) = pdu_length.pdu(after_address) else {
             return Candidate::Incomplete;
@@ -278,8 +275,8 @@ impl RtuParser {
         let received = u16::from_le_bytes(*received);
         let expected = crc(adu);
         if received != expected {
-            let err = FrameParseError::CrcValidationFailure(received, expected);
-            return Candidate::Bad(err, after_address);
+            let reason = DiscardReason::BadCrc { received, expected };
+            return Candidate::Bad(reason, after_address);
         }
         Candidate::Frame {
             address: UnitId::new(*address),
@@ -301,10 +298,10 @@ impl RtuParser {
                     cursor.consume(dropped);
                     return None;
                 }
-                Candidate::Bad(err, rest) => {
+                Candidate::Bad(reason, rest) => {
                     bytes = rest;
                     dropped = dropped.saturating_add(1);
-                    self.discard(NonZeroUsize::MIN, DiscardReason::BadFrame(err));
+                    self.discard(NonZeroUsize::MIN, reason);
                 }
                 Candidate::Answer(length) => {
                     self.asked = None;
@@ -449,6 +446,8 @@ mod tests {
     use crate::app::error::InternalError;
     use crate::app::function::FunctionCode;
     use crate::decode::{AppDecodeLevel, DecodeLevel};
+    // named, so that it's the specification's and not the one the parser uses
+    use crate::frame::rtu_harness::MAX_PDU_LENGTH;
     use crate::frame::rtu_harness::*;
     use crate::frame::FramedReader;
     use crate::test_support::{copy_into, with_crc, FailingMessage};
@@ -463,9 +462,9 @@ mod tests {
     }
 
     /// Why `bytes` can't start a frame in this direction, or `None` if they may
-    fn refusal(direction: Direction, bytes: &[u8]) -> Option<FrameParseError> {
+    fn refusal(direction: Direction, bytes: &[u8]) -> Option<DiscardReason> {
         match RtuParser::candidate(direction, bytes) {
-            Candidate::Bad(err, _) => Some(err),
+            Candidate::Bad(reason, _) => Some(reason),
             _ => None,
         }
     }
@@ -804,7 +803,7 @@ mod tests {
     fn waits_for_known_function_codes_and_drops_a_byte_for_the_others() {
         for function in 0..=u8::MAX {
             let known = KNOWN_FUNCTION_CODES.contains(&function);
-            let unknown = FrameParseError::UnknownFunctionCode(function);
+            let unknown = DiscardReason::UnknownFunctionCode(function);
             let readers: [(NewReader, Direction, bool); 2] = [
                 (request_reader, Direction::Request, known),
                 (
@@ -854,7 +853,7 @@ mod tests {
 
     #[test]
     fn drops_a_byte_for_a_response_byte_count_past_the_largest_pdu() {
-        let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
+        let too_big = DiscardReason::TooLong(MAX_PDU_LENGTH + 1);
         for function in READ_FUNCTION_CODES {
             let frame = [UNIT_ID, function, 0xFC];
             assert_eq!(refusal(Direction::Response, &frame), Some(too_big));
@@ -867,7 +866,7 @@ mod tests {
 
     #[test]
     fn drops_a_byte_for_a_request_byte_count_past_the_largest_pdu() {
-        let too_big = FrameParseError::FrameLengthTooBig(MAX_PDU_LENGTH + 1, MAX_PDU_LENGTH);
+        let too_big = DiscardReason::TooLong(MAX_PDU_LENGTH + 1);
         for function in WRITE_MULTIPLE_FUNCTION_CODES {
             let frame = [UNIT_ID, function, 0x00, 0x10, 0x07, 0xC0, 0xF8];
             assert_eq!(refusal(Direction::Request, &frame), Some(too_big));
@@ -893,7 +892,10 @@ mod tests {
         let mut frame = READ_COILS_REQUEST.to_vec();
         // sent low byte first
         copy_into(&mut frame[6..], &[0x34, 0x12]);
-        let crc = FrameParseError::CrcValidationFailure(0x1234, 0x197A);
+        let crc = DiscardReason::BadCrc {
+            received: 0x1234,
+            expected: 0x197A,
+        };
         assert_eq!(refusal(Direction::Request, &frame), Some(crc));
         assert_eq!(dropped_from(request_reader, &bytes_of(&frame[..7])), 0);
         // then function code 0x00 is unknown, and `0x00, 0x10, ...` isn't complete yet

@@ -151,32 +151,18 @@ pub(crate) enum InternalError {
     BadSeekOperation,
 }
 
-/// Errors that occur while parsing a frame off a stream (TCP or serial)
+/// What makes the header of a TCP frame invalid, which ends the session
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq, Error)]
 pub(crate) enum FrameParseError {
     /// Received TCP frame with the length field set to zero
     #[error("Received TCP frame with the length field set to zero")]
     MbapLengthZero,
     /// Received a frame whose length exceeds the max allowed size
-    ///
-    /// Not returned by requests over RTU: an RTU reader drops bytes that can't start a frame
     #[error("Received frame with length ({0}) that exceeds max allowed size ({1})")]
     FrameLengthTooBig(usize, usize), // actual size and the maximum size
     /// Received TCP frame within non-Modbus protocol id
     #[error("Received TCP frame with non-Modbus protocol id: {0}")]
     UnknownProtocolId(u16),
-    /// Unknown function code in an RTU frame
-    ///
-    /// Not returned by requests: an RTU reader drops bytes that can't start a frame
-    #[error(
-        "Received unknown function code ({0:#04X}), cannot determine the length of the message"
-    )]
-    UnknownFunctionCode(u8),
-    /// RTU CRC validation failed
-    ///
-    /// Not returned by requests: an RTU reader drops bytes that can't start a frame
-    #[error("Received incorrect CRC value {0:#06X}, expected {1:#06X}")]
-    CrcValidationFailure(u16, u16), // received CRC, expected CRC
 }
 
 /// Errors that occur while parsing requests and responses
