@@ -77,6 +77,11 @@ Other validations (e.g. checking that a moved class isn't used after the move) a
 If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library: a write handler answers with `server_device_failure`, and an authorization handler with `deny`. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
+### Strings
+
+A string passed to the library, such as a path or a password, must be UTF-8. A call throws a `ParamException` with `ParamError::invalid_utf8` for any other. On
+Windows, convert text from an ANSI code page or UTF-16 first.
+
 ### Iterators
 
 Iterators are wrapped in a class for easier manipulation. Iterating on them should be done like so:
