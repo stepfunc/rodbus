@@ -46,25 +46,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let (handler, map) = create_handler();
 
-    let mut server = match transport {
-        "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map).await?,
+    let server: ServerHandle = match transport {
+        "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map)
+            .await?
+            .into(),
         "rtu" => create_rtu_server(endpoint.unwrap_or(SERIAL_PORT), map),
-        "tls-ca" => {
-            create_tls_server(
-                endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
-                map,
-                get_ca_chain_config()?,
-            )
-            .await?
-        }
-        "tls-self-signed" => {
-            create_tls_server(
-                endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
-                map,
-                get_self_signed_config()?,
-            )
-            .await?
-        }
+        "tls-ca" => create_tls_server(
+            endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
+            map,
+            get_ca_chain_config()?,
+        )
+        .await?
+        .into(),
+        "tls-self-signed" => create_tls_server(
+            endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
+            map,
+            get_self_signed_config()?,
+        )
+        .await?
+        .into(),
         _ => usage(),
     };
 
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match line?.as_str() {
             "x" => return Ok(()),
             "help" => print_help(),
-            cmd => run_command(&mut server, &handler, cmd).await,
+            cmd => run_command(&server, &handler, cmd).await,
         }
     }
     Ok(())
@@ -99,7 +99,7 @@ fn create_handler() -> (
 async fn create_tcp_server(
     endpoint: SocketAddr,
     map: ServerHandlerMap<SimpleHandler>,
-) -> Result<ServerHandle, Box<dyn Error>> {
+) -> Result<TcpServerHandle, Box<dyn Error>> {
     // ANCHOR: tcp_server_create
     let (server, task) = TcpServer::new(endpoint)
         .max_sessions(MAX_SESSIONS)
@@ -135,7 +135,7 @@ async fn create_tls_server(
     endpoint: SocketAddr,
     map: ServerHandlerMap<SimpleHandler>,
     tls_config: TlsServerConfig,
-) -> Result<ServerHandle, Box<dyn Error>> {
+) -> Result<TcpServerHandle, Box<dyn Error>> {
     // ANCHOR: tls_server_create
     let (server, task) = TcpServer::new(endpoint)
         .tls_with_authorization(tls_config, ExampleAuthorizationHandler.wrap())
@@ -193,11 +193,7 @@ fn print_help() {
     println!("  uir - increment every input register");
 }
 
-async fn run_command(
-    server: &mut ServerHandle,
-    handler: &ServerHandlerType<SimpleHandler>,
-    cmd: &str,
-) {
+async fn run_command(server: &ServerHandle, handler: &ServerHandlerType<SimpleHandler>, cmd: &str) {
     match cmd {
         // sessions take the new decode level at their next step
         "ed" => {

@@ -115,12 +115,7 @@ impl RequestHandler for Handler {
 
 async fn test_requests_and_responses() {
     let handler = Handler::new().wrap();
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from_str("127.0.0.1:0").unwrap())
-        .await
-        .unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let (_server, task) = TcpServer::from_listener(listener)
+    let (server, task) = TcpServer::new(SocketAddr::from_str("127.0.0.1:0").unwrap())
         .bind(ServerHandlerMap::single(UnitId::new(1), handler.clone()))
         .await
         .unwrap();
@@ -129,7 +124,9 @@ async fn test_requests_and_responses() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let listener = ClientStateListener { tx };
 
-    let (channel, task) = TcpClient::new(addr.into()).listener(listener).task();
+    let (channel, task) = TcpClient::new(server.local_addr().into())
+        .listener(listener)
+        .task();
     tokio::spawn(task.run());
 
     channel.enable();

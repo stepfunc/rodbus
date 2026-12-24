@@ -99,20 +99,60 @@ impl TcpServer {
     /// Bind the address, unless the server was given a listener, and create the server's task
     /// for `handlers`, keyed by unit ID
     ///
+    /// To let the system choose a free port, bind port 0 and read it from
+    /// [`TcpServerHandle::local_addr`].
+    ///
     /// The server accepts connections once the returned [`ServerTask`] runs, and stops when the
-    /// [`ServerHandle`] is dropped or [`ServerHandle::shutdown`] is called. Fails if the address
-    /// can't be bound, for example when another process already uses it.
+    /// [`TcpServerHandle`] is dropped or [`TcpServerHandle::shutdown`] is called. Fails if the
+    /// address can't be bound, for example when another process already uses it.
     pub async fn bind<T: RequestHandler>(
         self,
         handlers: ServerHandlerMap<T>,
-    ) -> std::io::Result<(ServerHandle, ServerTask<T>)> {
+    ) -> std::io::Result<(TcpServerHandle, ServerTask<T>)> {
         let listener = match self.bind {
             Bind::Address(addr) => TcpListener::bind(addr).await?,
             Bind::Listener(listener) => listener,
         };
-        let span = self.options.connection.span(listener.local_addr().ok());
+        let addr = listener.local_addr()?;
+        let span = self.options.connection.span(addr);
         let (handle, task) = self.options.build(listener, handlers);
-        Ok((handle, ServerTask::tcp(task, span)))
+        Ok((
+            TcpServerHandle { addr, handle },
+            ServerTask::tcp(task, span),
+        ))
+    }
+}
+
+/// Handle to a TCP or TLS server, which stops when the handle is dropped or
+/// [`TcpServerHandle::shutdown`] is called
+///
+/// It is a [`ServerHandle`] that knows its address, and converts into one.
+#[derive(Debug)]
+pub struct TcpServerHandle {
+    addr: SocketAddr,
+    handle: ServerHandle,
+}
+
+impl TcpServerHandle {
+    /// The address the server listens on, which gives the port of a server bound to port 0
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Change the decoding level, as [`ServerHandle::set_decode_level`] does
+    pub fn set_decode_level(&self, level: DecodeLevel) {
+        self.handle.set_decode_level(level);
+    }
+
+    /// Begin shutting down the server, as [`ServerHandle::shutdown`] does
+    pub fn shutdown(&self) {
+        self.handle.shutdown();
+    }
+}
+
+impl From<TcpServerHandle> for ServerHandle {
+    fn from(server: TcpServerHandle) -> Self {
+        server.handle
     }
 }
 

@@ -136,7 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, args.port));
     let handlers = ServerHandlerMap::single(UnitId::new(1), Handler.wrap());
-    let (_handle, task) = TcpServer::new(addr)
+    let (server, task) = TcpServer::new(addr)
         .max_sessions(args.sessions)
         .bind(handlers)
         .await?;
@@ -144,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut channels = Vec::new();
     for _ in 0..args.sessions.get() {
-        channels.push(connect(addr, args.tasks).await?);
+        channels.push(connect(server.local_addr(), args.tasks).await?);
     }
 
     println!(
