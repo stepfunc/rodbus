@@ -20,6 +20,13 @@ pub(crate) use client::*;
 pub use error::*;
 pub(crate) use server::*;
 
+/// The Modbus role in the certificate `cert`, given as DER, for the fuzz target that parses any bytes
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_modbus_role(cert: &[u8]) -> Option<String> {
+    server::extract_modbus_role(cert).ok()
+}
+
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinTlsVersion {

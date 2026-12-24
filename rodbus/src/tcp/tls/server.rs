@@ -407,7 +407,7 @@ pub(crate) enum Refused {
 }
 
 /// The one Modbus role in the certificate `cert`, given as DER
-fn extract_modbus_role(cert: &[u8]) -> Result<String, Refused> {
+pub(super) fn extract_modbus_role(cert: &[u8]) -> Result<String, Refused> {
     let roles = modbus_roles(cert).map_err(Refused::Certificate)?;
     single_role(roles.into_iter())
         .map(str::to_string)
