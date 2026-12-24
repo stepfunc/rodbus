@@ -45,7 +45,10 @@ impl MbapFrame {
 
     fn read(&self) -> Outcome {
         Outcome::Frame {
-            header: FrameHeader::new_tcp_header(UnitId::new(self.unit), TxId::new(self.tx_id)),
+            header: FrameHeader::Tcp {
+                unit_id: UnitId::new(self.unit),
+                tx_id: TxId::new(self.tx_id),
+            },
             payload: self.pdu(),
         }
     }
@@ -219,10 +222,10 @@ fn check_header(header: [u8; 7], split_at: usize, body: &[u8], next: &MbapFrame)
             }
             let [tx_high, tx_low, _, _, _, _, unit] = header;
             let frame = Outcome::Frame {
-                header: FrameHeader::new_tcp_header(
-                    UnitId::new(unit),
-                    TxId::new(u16::from_be_bytes([tx_high, tx_low])),
-                ),
+                header: FrameHeader::Tcp {
+                    unit_id: UnitId::new(unit),
+                    tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
+                },
                 payload: pdu.to_vec(),
             };
             let last = chunks.len().checked_sub(1).unwrap();

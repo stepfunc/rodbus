@@ -14,8 +14,8 @@ use crate::app::types::UnitId;
 use crate::decode::{DecodeLevel, FrameDecodeLevel};
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::mbap::{display_mbap, MbapHeader, MbapParser};
-use crate::frame::rtu::DiscardReason;
+use crate::frame::mbap::{display_mbap, format_mbap, MbapParser};
+use crate::frame::rtu::{display_rtu, format_rtu, DiscardReason, RtuParser};
 
 use scursor::WriteCursor;
 
@@ -104,23 +104,6 @@ impl core::fmt::Display for TxId {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub(crate) enum FrameDestination {
-    /// Normal unit ID
-    UnitId(UnitId),
-    /// Broadcast ID (only in RTU)
-    Broadcast,
-}
-
-impl core::fmt::Display for FrameDestination {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::UnitId(unit_id) => write!(f, "{unit_id}"),
-            Self::Broadcast => write!(f, "BCAST ({})", UnitId::broadcast()),
-        }
-    }
-}
-
 /// Who a frame is for, in the form its transport carries it
 ///
 /// A reply is formatted for the transport its request's header names.
@@ -129,19 +112,37 @@ pub(crate) enum FrameHeader {
     /// MBAP: the unit and the transaction id
     Tcp { unit_id: UnitId, tx_id: TxId },
     /// RTU: the address, which may be the broadcast address
-    Rtu(FrameDestination),
+    Rtu(UnitId),
 }
 
 impl FrameHeader {
-    pub(crate) fn new_tcp_header(unit_id: UnitId, tx_id: TxId) -> Self {
-        Self::Tcp { unit_id, tx_id }
+    /// The unit the frame is for, which over TCP may be unit 0 like any other
+    pub(crate) fn unit_id(self) -> UnitId {
+        match self {
+            Self::Tcp { unit_id, .. } | Self::Rtu(unit_id) => unit_id,
+        }
     }
 
-    /// The unit the frame is for, or broadcast (RTU only)
-    pub(crate) fn destination(&self) -> FrameDestination {
+    /// Whether the frame is a broadcast, which every unit takes and nothing answers: only RTU has them
+    pub(crate) fn is_broadcast(self) -> bool {
+        self == Self::Rtu(UnitId::broadcast())
+    }
+
+    /// Log a frame with this header and the PDU `pdu`, "TX" or "RX" given by `direction`, if `level`
+    /// shows frames
+    fn log(self, direction: &str, level: FrameDecodeLevel, pdu: &[u8]) {
+        if !level.enabled() {
+            return;
+        }
         match self {
-            Self::Tcp { unit_id, .. } => FrameDestination::UnitId(*unit_id),
-            Self::Rtu(destination) => *destination,
+            Self::Tcp { unit_id, tx_id } => {
+                let frame = display_mbap(level, unit_id, tx_id, pdu);
+                info!("MBAP {direction} - {frame}");
+            }
+            Self::Rtu(address) => {
+                let frame = display_rtu(level, address, pdu);
+                info!("RTU {direction} - {frame}");
+            }
         }
     }
 }
@@ -175,7 +176,7 @@ impl Frame {
 
 ///  Defines an interface for parsing frames (TCP or RTU)
 pub(crate) enum FrameParser {
-    Rtu(crate::frame::rtu::RtuParser),
+    Rtu(RtuParser),
     Tcp(MbapParser),
 }
 
@@ -188,11 +189,11 @@ impl FrameParser {
     /// - `Ok(None)` implies that more data is required to complete parsing
     /// - `Ok(Some(..))` will contain a fully parsed frame and will advance the cursor appropriately
     ///
-    /// The frame comes back with its type, for the reader to log. An RTU parser logs what it drops itself
+    /// The reader logs the frame. An RTU parser logs what it drops itself
     pub(crate) fn parse(
         &mut self,
         cursor: &mut ReadBuffer,
-    ) -> Result<Option<(Frame, FrameType)>, FrameParseError> {
+    ) -> Result<Option<Frame>, FrameParseError> {
         match self {
             FrameParser::Rtu(x) => Ok(x.parse(cursor)),
             FrameParser::Tcp(x) => x.parse(cursor),
@@ -200,60 +201,17 @@ impl FrameParser {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum FrameType {
-    Mbap(MbapHeader),
-    // destination and CRC
-    Rtu(FrameDestination, u16),
-}
-
-impl FrameType {
-    /// Log the frame's header and `bytes`, "TX" or "RX" given by `direction`
-    /// Log a frame of this type with the PDU `pdu`, if `level` shows frames
-    fn log(&self, direction: &str, level: FrameDecodeLevel, pdu: &[u8]) {
-        if !level.enabled() {
-            return;
-        }
-        match self {
-            FrameType::Mbap(header) => {
-                info!("MBAP {direction} - {}", display_mbap(level, *header, pdu));
-            }
-            FrameType::Rtu(dest, crc) => {
-                info!(
-                    "RTU {direction} - {}",
-                    crate::frame::rtu::display_rtu(level, *dest, pdu, *crc)
-                );
-            }
-        }
-    }
-}
-
-pub(crate) struct FrameInfo {
-    /// Information about the frame header
-    pub(crate) frame_type: FrameType,
-    /// Where the PDU, the function code and the body, resides within the buffer
-    pub(crate) pdu: Range<usize>,
-}
-
-impl FrameInfo {
-    pub(crate) fn new(frame_type: FrameType, pdu: Range<usize>) -> Self {
-        Self { frame_type, pdu }
-    }
-}
-
+/// Format a frame of `function` with `body`, returning where its PDU, the function code and the body, is
+/// in the buffer
 pub(crate) fn format<T: Serialize>(
     cursor: &mut WriteCursor,
     header: FrameHeader,
     function: FunctionField,
     body: &T,
-) -> Result<FrameInfo, FormatError> {
+) -> Result<Range<usize>, FormatError> {
     match header {
-        FrameHeader::Tcp { unit_id, tx_id } => {
-            crate::frame::mbap::format_mbap(cursor, unit_id, tx_id, function, body)
-        }
-        FrameHeader::Rtu(destination) => {
-            crate::frame::rtu::format_rtu_pdu(cursor, destination, function, body)
-        }
+        FrameHeader::Tcp { unit_id, tx_id } => format_mbap(cursor, unit_id, tx_id, function, body),
+        FrameHeader::Rtu(address) => format_rtu(cursor, address, function, body),
     }
 }
 
@@ -334,10 +292,10 @@ impl FrameWriter {
         level: DecodeLevel,
     ) -> Result<usize, FormatError> {
         let mut cursor = WriteCursor::new(self.buffer.as_mut());
-        let info = format(&mut cursor, header, function, body)?;
+        let pdu = format(&mut cursor, header, function, body)?;
         let len = cursor.position();
 
-        let pdu = self.buffer.get(info.pdu).unwrap_or_default();
+        let pdu = self.buffer.get(pdu).unwrap_or_default();
         if level.application.enabled() {
             let pdu_body = pdu.get(1..).unwrap_or_default();
             info!(
@@ -346,7 +304,7 @@ impl FrameWriter {
                 from_fn(|f| body.log(pdu_body, level.application, f))
             );
         }
-        info.frame_type.log("TX", level.frame, pdu);
+        header.log("TX", level.frame, pdu);
 
         Ok(len)
     }
@@ -401,13 +359,13 @@ impl FramedReader {
         now: MonotonicTime,
         level: DecodeLevel,
     ) -> Result<Option<Frame>, FrameParseError> {
-        let Some((frame, frame_type)) = self.parser.parse(&mut self.buffer)? else {
+        let Some(frame) = self.parser.parse(&mut self.buffer)? else {
             if let FrameParser::Rtu(x) = &mut self.parser {
                 x.expire(&mut self.buffer, now);
             }
             return Ok(None);
         };
-        frame_type.log("RX", level.frame, frame.payload());
+        frame.header.log("RX", level.frame, frame.payload());
         Ok(Some(frame))
     }
 
@@ -424,11 +382,11 @@ impl FramedReader {
         }
     }
 
-    /// The request in `frame` was to `unit_id`, which isn't served here: on a serial line the device that
+    /// The request in `frame` was to a unit that isn't served here: on a serial line the device that
     /// serves it may answer next, and an RTU reader skips its answer
-    pub(crate) fn expect_answer(&mut self, unit_id: UnitId, frame: &Frame) {
+    pub(crate) fn expect_answer(&mut self, frame: &Frame) {
         if let (FrameParser::Rtu(x), Some(function)) = (&mut self.parser, frame.payload().first()) {
-            x.expect_answer(unit_id, *function);
+            x.expect_answer(frame.header.unit_id(), *function);
         }
     }
 
@@ -489,7 +447,10 @@ mod tests {
 
     #[test]
     fn a_frame_holds_exactly_the_pdu_its_length_reads() {
-        let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
+        let header = FrameHeader::Tcp {
+            unit_id: UnitId::new(1),
+            tx_id: TxId::new(7),
+        };
         let bytes: Vec<u8> = (0..=u8::try_from(constants::MAX_PDU_LENGTH).unwrap()).collect();
         // more bytes than the largest PDU, but no length can read them all
         assert_eq!(PduLength::new(bytes.len()), None);
@@ -526,7 +487,10 @@ mod tests {
     // catches a writer that sends what it formatted before a body failed, or loses the error
     #[test]
     fn a_body_that_fails_is_reported_with_its_error() {
-        let header = FrameHeader::new_tcp_header(UnitId::new(1), TxId::new(7));
+        let header = FrameHeader::Tcp {
+            unit_id: UnitId::new(1),
+            tx_id: TxId::new(7),
+        };
         let function = FunctionField::Valid(FunctionCode::ReadHoldingRegisters);
         let result =
             FrameWriter::new().format(header, function, &FailingMessage, DecodeLevel::nothing());

@@ -11,14 +11,14 @@ use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::crc::crc;
+use crate::frame::crc::{crc, crc_after};
 use crate::frame::{
-    format_bytes, Frame, FrameDestination, FrameHeader, FrameInfo, FrameParser, FrameType,
-    FramedReader, FunctionField, Pdu, PduLength,
+    format_bytes, Frame, FrameHeader, FrameParser, FramedReader, FunctionField, Pdu, PduLength,
 };
 
 use core::mem;
 use core::num::NonZeroUsize;
+use core::ops::Range;
 use core::time::Duration;
 
 use scursor::WriteCursor;
@@ -76,9 +76,8 @@ enum Candidate<'a> {
     Bad(FrameParseError, &'a [u8]),
     /// A valid frame
     Frame {
-        destination: FrameDestination,
+        address: UnitId,
         pdu: Pdu<'a>,
-        crc: u16,
         /// how many bytes the whole frame takes
         length: usize,
     },
@@ -282,16 +281,9 @@ impl RtuParser {
             let err = FrameParseError::CrcValidationFailure(received, expected);
             return Candidate::Bad(err, after_address);
         }
-        let unit_id = UnitId::new(*address);
-        let destination = if unit_id == UnitId::broadcast() {
-            FrameDestination::Broadcast
-        } else {
-            FrameDestination::UnitId(unit_id)
-        };
         Candidate::Frame {
-            destination,
+            address: UnitId::new(*address),
             pdu,
-            crc: received,
             length: frame_length,
         }
     }
@@ -299,7 +291,7 @@ impl RtuParser {
     /// Read the frame at the start of the buffer once it is complete, first dropping the bytes
     /// that can't start one
     #[cfg_attr(all(test, rodbus_no_panic), no_panic::no_panic)]
-    pub(crate) fn parse(&mut self, cursor: &mut ReadBuffer) -> Option<(Frame, FrameType)> {
+    pub(crate) fn parse(&mut self, cursor: &mut ReadBuffer) -> Option<Frame> {
         let mut bytes = cursor.peek();
         // how many bytes at the start of the buffer can't start a frame, or are another's answer
         let mut dropped: usize = 0;
@@ -320,16 +312,15 @@ impl RtuParser {
                     dropped = dropped.saturating_add(length);
                 }
                 Candidate::Frame {
-                    destination,
+                    address,
                     pdu,
-                    crc,
                     length,
                 } => {
                     // copied before the bytes are consumed
-                    let frame = Frame::new(FrameHeader::new_rtu_header(destination), pdu);
+                    let frame = Frame::new(FrameHeader::Rtu(address), pdu);
                     cursor.consume(dropped.saturating_add(length));
-                    self.found(destination);
-                    return Some((frame, FrameType::Rtu(destination, crc)));
+                    self.found(address);
+                    return Some(frame);
                 }
             }
         }
@@ -381,21 +372,19 @@ impl RtuParser {
     }
 
     /// Log how many bytes were dropped before a frame that was found, and its address if it's reserved
-    fn found(&mut self, destination: FrameDestination) {
+    fn found(&mut self, address: UnitId) {
         let count = mem::take(&mut self.discarded);
         if count != 0 {
             warn!("discarded {} bytes before a frame", count);
         }
         // processed like any other (MODBUS over Serial Line V1.02 2.2 reserves 248-255 without
         // saying what a receiver does), and logged once, so a device using one can't flood the log
-        if let FrameDestination::UnitId(unit_id) = destination {
-            if unit_id.is_rtu_reserved() && !self.reserved_logged {
-                self.reserved_logged = true;
-                warn!(
-                    "received a frame with the reserved unit ID {}, processing it anyway; others on this port won't be logged",
-                    unit_id
-                );
-            }
+        if address.is_rtu_reserved() && !self.reserved_logged {
+            self.reserved_logged = true;
+            warn!(
+                "received a frame with the reserved unit ID {}, processing it anyway; others on this port won't be logged",
+                address
+            );
         }
     }
 }
@@ -412,30 +401,14 @@ impl FramedReader {
     }
 }
 
-impl FrameDestination {
-    /// The address byte that starts an RTU frame for this destination
-    fn value(&self) -> u8 {
-        match self {
-            Self::UnitId(unit_id) => unit_id.value,
-            Self::Broadcast => UnitId::broadcast().value,
-        }
-    }
-}
-
-impl FrameHeader {
-    pub(crate) fn new_rtu_header(destination: FrameDestination) -> Self {
-        Self::Rtu(destination)
-    }
-}
-
-pub(crate) fn format_rtu_pdu<T: Serialize>(
+pub(crate) fn format_rtu<T: Serialize>(
     cursor: &mut WriteCursor,
-    destination: FrameDestination,
+    address: UnitId,
     function: FunctionField,
     msg: &T,
-) -> Result<FrameInfo, FormatError> {
+) -> Result<Range<usize>, FormatError> {
     let start_frame = cursor.position();
-    cursor.write_u8(destination.value())?;
+    cursor.write_u8(address.value)?;
     let start_pdu = cursor.position();
     cursor.write_u8(function.get_value())?;
     msg.serialize(cursor)?;
@@ -446,27 +419,26 @@ pub(crate) fn format_rtu_pdu<T: Serialize>(
         .ok_or(InternalError::BadSeekOperation)?);
     cursor.write_u16_le(crc)?;
 
-    Ok(FrameInfo::new(
-        FrameType::Rtu(destination, crc),
-        start_pdu..end_pdu,
-    ))
+    Ok(start_pdu..end_pdu)
 }
 
-/// What a frame with the PDU `payload` logs at `level`
+/// What a frame to `address` with the PDU `pdu` logs at `level`
 pub(crate) fn display_rtu(
     level: FrameDecodeLevel,
-    destination: FrameDestination,
-    payload: &[u8],
-    crc: u16,
+    address: UnitId,
+    pdu: &[u8],
 ) -> impl core::fmt::Display + '_ {
     core::fmt::from_fn(move |f| {
-        write!(
-            f,
-            "dest: {destination} crc: {crc:#06X} (payload len = {})",
-            payload.len(),
-        )?;
+        if address == UnitId::broadcast() {
+            write!(f, "dest: BCAST ({address})")?;
+        } else {
+            write!(f, "dest: {address}")?;
+        }
+        // the one the frame ends with
+        let crc = crc_after(crc(&[address.value]), pdu);
+        write!(f, " crc: {crc:#06X} (payload len = {})", pdu.len())?;
         if level.payload_enabled() {
-            format_bytes(f, payload)?;
+            format_bytes(f, pdu)?;
         }
         Ok(())
     })
@@ -755,7 +727,7 @@ mod tests {
     fn frame_on(chunk: usize, frame: &[u8]) -> Outcome {
         Outcome {
             chunk,
-            destination: destination_of(frame),
+            address: UnitId::new(frame[0]),
             payload: pdu(frame),
         }
     }
@@ -1174,9 +1146,9 @@ mod tests {
     fn formatting_reports_a_full_buffer() {
         let mut buffer: [u8; 7] = [0; 7];
         let mut cursor = WriteCursor::new(&mut buffer);
-        let result = format_rtu_pdu(
+        let result = format_rtu(
             &mut cursor,
-            FrameDestination::UnitId(UnitId::new(UNIT_ID)),
+            UnitId::new(UNIT_ID),
             FunctionField::Valid(FunctionCode::ReadCoils),
             &MockMessage {
                 frame: READ_COILS_REQUEST,
@@ -1194,9 +1166,9 @@ mod tests {
     fn formatting_returns_the_message_error() {
         let mut buffer: [u8; 16] = [0; 16];
         let mut cursor = WriteCursor::new(&mut buffer);
-        let result = format_rtu_pdu(
+        let result = format_rtu(
             &mut cursor,
-            FrameDestination::UnitId(UnitId::new(UNIT_ID)),
+            UnitId::new(UNIT_ID),
             FunctionField::Valid(FunctionCode::ReadCoils),
             &FailingMessage,
         );
