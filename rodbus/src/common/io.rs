@@ -9,6 +9,8 @@
 
 use std::io::ErrorKind;
 
+use tokio::task::coop::consume_budget;
+
 use rodbus_core::decode::PhysDecodeLevel;
 use rodbus_core::driver::{Core, Read, Transmit};
 
@@ -32,12 +34,17 @@ pub(crate) async fn write_from<C: Core>(
 /// Read into the space `read` lends, and tell the core what was read and when the read completed
 ///
 /// The end of the stream is an error. Dropped before it completes, it loses nothing.
+///
+/// It spends the task's budget, since a TLS stream may have bytes ready without a read from its
+/// socket, which would. A session only goes on for as long as it reads, so this keeps a busy one from
+/// holding its thread, and it never yields between a read and what follows.
 pub(crate) async fn read_into<C: Core>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     clock: TokioClock,
     mut read: Read<'_, C>,
 ) -> std::io::Result<()> {
+    consume_budget().await;
     let count = io.read(read.space(), level).await?;
     if count == 0 {
         return Err(ErrorKind::UnexpectedEof.into());

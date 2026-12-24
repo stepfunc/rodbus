@@ -52,8 +52,8 @@ impl ServerHandle {
 
     /// Begin shutting down the server task, even while the [`ServerHandle`] is still alive
     ///
-    /// The listener stops accepting connections, and each active session ends at its next write
-    /// or wait. A response that is partially written is abandoned.
+    /// The listener stops accepting connections, and each active session ends at once, or when the
+    /// handler it is running returns. A response that isn't completely written is abandoned.
     ///
     /// Calling this more than once, or after the task has already terminated, has no effect.
     pub fn shutdown(&self) {
@@ -85,7 +85,7 @@ impl ServerObserver {
         (stop.drop_guard(), observer)
     }
 
-    /// The decode level the handle set last, which [`Self::changed`] then waits for a change to
+    /// The decode level the handle set last, which [`Self::level_changed`] then waits for a change to
     pub(crate) fn decode(&mut self) -> DecodeLevel {
         *self.level.borrow_and_update()
     }

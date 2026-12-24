@@ -9,7 +9,6 @@
 use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
-use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
 use rodbus_core::driver::{Fault, MonotonicTime, Read, Wait};
@@ -104,12 +103,12 @@ where
     /// Serve requests over `io` until the session ends. Its core goes with it, so nothing read
     /// on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
-        // one race for the whole session, rather than one for each wait and write: the session is only
-        // ever dropped where it waits or writes
-        let end = tokio::select! {
+        // one race for the whole session, rather than one for each wait and write. A stop can drop a
+        // request that was read, but never one a handler has begun
+        let Err(end) = tokio::select! {
             biased;
-            () = self.control.stopped() => SessionEnd::Shutdown,
-            Err(end) = self.serve(io) => end,
+            () = self.control.stopped() => Err(SessionEnd::Shutdown),
+            result = self.serve(io) => result,
         };
         // a stop isn't an error
         if !matches!(end, SessionEnd::Shutdown) {
@@ -123,9 +122,6 @@ where
         let mut server = self.framing.server();
         loop {
             self.step(&mut server, io, clock).await?;
-            // a step can complete without waiting on anything that spends the budget, as when it
-            // handles a request that gets no reply
-            consume_budget().await;
         }
     }
 
