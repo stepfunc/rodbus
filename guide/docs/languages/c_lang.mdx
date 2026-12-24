@@ -165,6 +165,11 @@ void my_callback(bool_iterator_t* iter, void* ctx)
 Never use an iterator outside its callback. Iterators typically reference stack memory, causing undefined behavior if used after callback completion.
 :::
 
+### Strings
+
+A string passed to the library, such as a path or a password, must be UTF-8. A function that can fail returns `INVALID_UTF8` for any other, and `NULL_PARAMETER` for
+a null one. On Windows, convert text from an ANSI code page or UTF-16 first.
+
 ### Error handling
 
 The C API uses error codes for error handling. Error codes are enum values where the first value equals zero, indicating success.

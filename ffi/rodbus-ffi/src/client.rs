@@ -26,9 +26,7 @@ impl Drop for ClientChannel {
 }
 
 fn get_host_addr(host: &std::ffi::CStr, port: u16) -> Result<HostAddr, ffi::ParamError> {
-    let host = host
-        .to_str()
-        .map_err(|_| ffi::ParamError::InvalidIpAddress)?;
+    let host = host.to_str()?;
 
     if let Ok(x) = host.parse::<IpAddr>() {
         return Ok(HostAddr::ip(x, port));
@@ -100,7 +98,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
 
-    let client = rodbus::client::RtuClient::new(path.to_string_lossy(), serial_params.into())
+    let client = rodbus::client::RtuClient::new(path.to_str()?, serial_params.into())
         .max_queued_requests(at_least_one(max_queued_requests))
         .retry(retry_strategy.into())
         .decode_level(decode_level.into())
@@ -136,9 +134,8 @@ pub(crate) unsafe fn client_channel_create_tls(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
 
-    let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
-
     let host_addr = get_host_addr(host, port)?;
+    let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
 
     let client = TcpClient::new(host_addr)
         .tls(tls_config)
@@ -379,10 +376,11 @@ impl TryFrom<ffi::TlsClientConfig> for rodbus::client::TlsClientConfig {
         let local_cert_path = Path::new(value.local_cert_path().to_str()?);
         let private_key_path = Path::new(value.private_key_path().to_str()?);
 
+        // checked in either mode, though only one uses it
+        let expected_subject_name = value.dns_name().to_str()?;
+
         let config = match value.certificate_mode() {
             ffi::CertificateMode::AuthorityBased => {
-                let expected_subject_name = value.dns_name().to_str()?;
-
                 let expected_subject_name =
                     if value.allow_server_name_wildcard && expected_subject_name == "*" {
                         None

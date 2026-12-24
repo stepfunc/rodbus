@@ -4,7 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-// Shutting an object down doesn't free it, it can be used afterwards, and null arguments are errors.
+// Shutting an object down doesn't free it, it can be used afterwards, and null arguments and strings that
+// aren't UTF-8 are errors.
 // Run by ctest.
 
 #include "rodbus.h"
@@ -39,6 +40,7 @@ static void add_to(void *ctx)
 static int listeners_released = 0;
 
 static void on_state(rodbus_client_state_t state, void *ctx) {}
+static void on_port_state(rodbus_port_state_t state, void *ctx) {}
 
 // a refused request reports nothing else
 static void on_bits(rodbus_bit_value_iterator_t *it, void *ctx)
@@ -158,6 +160,72 @@ static void test_runtime_shutdown(rodbus_runtime_t *runtime)
     check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client on a stopped runtime");
 }
 
+// 0xFC is an accented letter in a common code page of Windows, and never part of UTF-8
+#define NOT_UTF8 "\xFC"
+
+static void check_tls_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_tls_server_config_t config, const char *what)
+{
+    rodbus_server_t *server = NULL;
+    rodbus_address_filter_t *filter = rodbus_address_filter_any();
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
+                rodbus_server_create_tls(runtime, "127.0.0.1", PORT, filter, 1, map, config, rodbus_decode_level_nothing(), &server), what);
+    rodbus_address_filter_destroy(filter);
+}
+
+static void check_tls_client(rodbus_runtime_t *runtime, const char *host, rodbus_tls_client_config_t config, const char *what)
+{
+    int released = 0;
+    rodbus_client_channel_t *channel = NULL;
+    rodbus_client_state_listener_t listener = {on_state, add_to, &released};
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
+                rodbus_client_channel_create_tls(runtime, host, PORT, 1, rodbus_retry_strategy_init(), config, rodbus_decode_level_nothing(), listener, &channel),
+                what);
+    check(released == 1, "a refused TLS client releases its listener once");
+}
+
+static void test_not_utf8(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
+{
+    int released = 0;
+    rodbus_client_channel_t *channel = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, create_client(runtime, NOT_UTF8, &channel, &released), "a host");
+    check(released == 1, "a refused host releases the listener once");
+    rodbus_port_state_listener_t port_listener = {on_port_state, add_to, &released};
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
+                rodbus_client_channel_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), 1, rodbus_retry_strategy_init(),
+                                                 rodbus_decode_level_nothing(), port_listener, &channel),
+                "the path of a client's port");
+    check(released == 2, "a refused port releases the listener once");
+
+    check_tls_client(runtime, NOT_UTF8, rodbus_tls_client_config_init("", "", "", "", ""), "the host of a TLS client");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init(NOT_UTF8, "", "", "", ""), "the DNS name of a client");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", NOT_UTF8, "", "", ""), "the path of a client's CA certificate");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", NOT_UTF8, "", ""), "the path of a client's certificate");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", NOT_UTF8, ""), "the path of a client's key");
+    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", "", NOT_UTF8), "the password of a client");
+    // a self-signed client doesn't use its DNS name
+    rodbus_tls_client_config_t self_signed = rodbus_tls_client_config_init(NOT_UTF8, "", "", "", "");
+    self_signed.certificate_mode = RODBUS_CERTIFICATE_MODE_SELF_SIGNED;
+    check_tls_client(runtime, "127.0.0.1", self_signed, "the DNS name of a self-signed client");
+
+    rodbus_server_t *server = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
+                rodbus_server_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), rodbus_retry_strategy_init(), map, rodbus_decode_level_nothing(),
+                                         &server),
+                "the path of a server's port");
+    check_tls_server(runtime, map, rodbus_tls_server_config_init(NOT_UTF8, "", "", ""), "the path of a server's CA certificate");
+    check_tls_server(runtime, map, rodbus_tls_server_config_init("", NOT_UTF8, "", ""), "the path of a server's certificate");
+    check_tls_server(runtime, map, rodbus_tls_server_config_init("", "", NOT_UTF8, ""), "the path of a server's key");
+    check_tls_server(runtime, map, rodbus_tls_server_config_init("", "", "", NOT_UTF8), "the password of a server");
+
+    rodbus_address_filter_t *filter = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_create(NOT_UTF8, &filter), "an address filter");
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_address_filter_create("127.0.0.1", &filter), "create an address filter");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_server_create_tcp(runtime, NOT_UTF8, PORT, filter, 1, map, rodbus_decode_level_nothing(), &server),
+                "the address of a server");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_add(filter, NOT_UTF8), "an address added to a filter");
+    rodbus_address_filter_destroy(filter);
+}
+
 static rodbus_runtime_t *create_runtime(void)
 {
     rodbus_runtime_t *runtime = NULL;
@@ -175,6 +243,7 @@ int main(void)
     check(rodbus_device_map_add_endpoint(map, 1, write_handler(), configure_map), "add an endpoint");
 
     test_client(runtime);
+    test_not_utf8(runtime, map);
     test_runtime_shutdown(runtime);
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_server(runtime, map, &server), "create a server on a stopped runtime");
