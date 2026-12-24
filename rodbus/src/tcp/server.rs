@@ -353,6 +353,8 @@ mod tests {
 
     /// Read two coils from unit 1, which the default handler answers with an exception
     const READ_COILS: [u8; 12] = [0, 1, 0, 0, 0, 6, 1, 1, 0, 7, 0, 2];
+    /// An MBAP header with a protocol identifier other than Modbus, which ends the session
+    const UNKNOWN_PROTOCOL: [u8; 7] = [0, 1, 0xCA, 0xFE, 0, 6, 1];
     /// The answer to [`READ_COILS`]: exception 0x01, illegal function
     const ILLEGAL_FUNCTION: [u8; 9] = [0, 1, 0, 0, 0, 3, 1, 0x81, 0x01];
 
@@ -903,14 +905,22 @@ mod tests {
         enum Op {
             /// A new session starts
             Open,
-            /// The live session at this position, oldest first, closes
-            Close(Index),
+            /// The live session at this position, oldest first, ends this way
+            End(Index, Ending),
+        }
+
+        /// How a peer ends its session
+        #[derive(Clone, Copy, Debug)]
+        enum Ending {
+            Close,
+            BadFrame,
         }
 
         fn ops() -> impl Strategy<Value = Vec<Op>> {
+            let ending = prop_oneof![Just(Ending::Close), Just(Ending::BadFrame)];
             let op = prop_oneof![
                 2 => Just(Op::Open),
-                1 => any::<Index>().prop_map(Op::Close),
+                1 => (any::<Index>(), ending).prop_map(|(index, ending)| Op::End(index, ending)),
             ];
             prop::collection::vec(op, 0..=32)
         }
@@ -964,9 +974,12 @@ mod tests {
             }
         }
 
-        /// Close a session from its peer, and return once the session has ended
-        async fn close(peer: &mut DuplexStream) {
-            peer.shutdown().await.unwrap();
+        /// End a session from its peer, and return once the session has ended
+        async fn end(peer: &mut DuplexStream, ending: Ending) {
+            match ending {
+                Ending::Close => peer.shutdown().await.unwrap(),
+                Ending::BadFrame => peer.write_all(&UNKNOWN_PROTOCOL).await.unwrap(),
+            }
             // a session's task ends in the poll that drops its socket
             assert_eq!(read_to_close(peer).await, []);
         }
@@ -978,9 +991,9 @@ mod tests {
             for op in ops {
                 match op {
                     Op::Open => model.open(duplex_session(&mut sessions)),
-                    Op::Close(index) => {
+                    Op::End(index, ending) => {
                         if let Some(peer) = model.close(index) {
-                            close(peer).await;
+                            end(peer, *ending).await;
                         }
                     }
                 }

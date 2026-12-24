@@ -323,9 +323,8 @@ mod tests {
         }
     }
 
-    /// Holds the task in the update to `state` until released
+    /// Holds the task in the update to `Shutdown` until released
     struct HoldingListener {
-        state: ClientState,
         tx: tokio::sync::mpsc::UnboundedSender<ClientState>,
         release: Option<tokio::sync::oneshot::Receiver<()>>,
     }
@@ -333,7 +332,7 @@ mod tests {
     impl Listener<ClientState> for HoldingListener {
         fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
             self.tx.send(value).ok();
-            if value != self.state {
+            if value != ClientState::Shutdown {
                 return MaybeAsync::ready(());
             }
             let release = self.release.take().unwrap();
@@ -951,7 +950,6 @@ mod tests {
             let (channel, task) = test_util::memory_channel(
                 connector,
                 in_memory().listener(Box::new(HoldingListener {
-                    state: ClientState::Shutdown,
                     tx,
                     release: Some(release_rx),
                 })),

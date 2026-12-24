@@ -318,23 +318,14 @@ mod tests {
         RequestParam::new(UnitId::new(1), Period::from_secs(1))
     }
 
-    fn range(start: u16, count: u16) -> AddressRange {
-        AddressRange::try_new(start, count).unwrap()
-    }
-
     /// A [`Channel`] with no task: the test is the receiving end of its queue
     fn channel() -> (Channel, Receiver<Request>) {
         test_support::channel(1)
     }
 
-    /// The next request in the queue
-    async fn next_request(rx: &mut Receiver<Request>) -> Request {
-        rx.queue.recv().await.unwrap()
-    }
-
     /// Answers the next request in the queue with `payload`
     async fn answer(rx: &mut Receiver<Request>, payload: &[u8]) {
-        test_support::answer(next_request(rx).await, payload);
+        test_support::answer(rx.queue.recv().await.unwrap(), payload);
     }
 
     #[tokio::test(start_paused = true)]
@@ -342,8 +333,9 @@ mod tests {
         watchdog(async {
             let (channel, rx) = channel();
             drop(rx);
+            let range = AddressRange::try_new(0, 1).unwrap();
             assert_eq!(
-                channel.read_coils(param(), range(0, 1)).await,
+                channel.read_coils(param(), range).await,
                 Err(Shutdown.into())
             );
         })

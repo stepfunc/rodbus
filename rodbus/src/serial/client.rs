@@ -218,34 +218,22 @@ mod tests {
         }
     }
 
-    /// A running channel whose port can't be opened
-    struct UnopenablePort {
-        channel: Channel,
-        states: UnboundedReceiver<PortState>,
-        retry: UnboundedReceiver<RetryCall>,
-    }
-
     /// Spawn a channel on [`UNOPENABLE`], enable it, and return once it has failed to open the port
     /// and started waiting to retry
-    async fn enabled_unopenable_port() -> UnopenablePort {
-        let (states_tx, states) = tokio::sync::mpsc::unbounded_channel();
-        let (strategy, retry) = RecordingRetry::boxed();
+    async fn enabled_unopenable_port() -> Channel {
+        let (states_tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+        let (strategy, mut retry) = RecordingRetry::boxed();
         let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
             .retry(strategy)
             .listener(Box::new(StateRecorder { states: states_tx }))
             .task();
         tokio::spawn(task.run());
-        let mut port = UnopenablePort {
-            channel,
-            states,
-            retry,
-        };
 
-        assert_eq!(port.states.recv().await, Some(PortState::Disabled));
-        port.channel.enable();
-        assert_eq!(port.states.recv().await, Some(PortState::Wait(DELAY)));
-        assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
-        port
+        assert_eq!(states.recv().await, Some(PortState::Disabled));
+        channel.enable();
+        assert_eq!(states.recv().await, Some(PortState::Wait(DELAY)));
+        assert_eq!(retry.recv().await, Some(RetryCall::AfterFailedConnect));
+        channel
     }
 
     // catches another default queue capacity, decode level or retry strategy, or one already
@@ -299,10 +287,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_while_waiting_to_reopen_the_port_fails_at_once_with_no_connection() {
         watchdog(async {
-            let port = enabled_unopenable_port().await;
+            let channel = enabled_unopenable_port().await;
             let waiting_since = Instant::now();
 
-            let request = port.channel.read_coils(
+            let request = channel.read_coils(
                 RequestParam::new(UnitId::new(1), Period::saturating(NEVER)),
                 AddressRange::try_new(0, 1).unwrap(),
             );
