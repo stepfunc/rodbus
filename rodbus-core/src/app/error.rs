@@ -182,14 +182,14 @@ pub(crate) enum FrameParseError {
 /// Errors that occur while parsing requests and responses
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ord, Eq, Error)]
 pub(crate) enum AduParseError {
-    /// Response is too short to be valid
-    #[error("response is too short to be valid")]
+    /// Message is too short to be valid
+    #[error("message is too short to be valid")]
     InsufficientBytes,
     /// Byte count doesn't match the actual number of bytes present
     #[error("byte count ({0}) doesn't match the actual number of bytes remaining ({1})")]
     InsufficientBytesForByteCount(usize, usize), // count / remaining
-    /// Response contains extra trailing bytes
-    #[error("response contains {0} extra trailing bytes")]
+    /// Message contains extra trailing bytes
+    #[error("message contains {0} extra trailing bytes")]
     TrailingBytes(usize),
     /// Parameter expected to be echoed in the reply did not match
     #[error("a parameter expected to be echoed in the reply did not match")]

@@ -64,6 +64,7 @@
 * :wrench: A client or server session listens for a stop once, instead of for each wait and write, so a request over TCP takes about 10% fewer instructions, client and server together. A server session also looks for a stop before it handles each request it has read. See [#503](https://github.com/stepfunc/rodbus/pull/503).
 * :wrench: `default_retry_strategy()` waits at most 10 seconds between attempts instead of 60. `RtuServer` uses it too. The bindings' default was already 10 seconds. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 * :wrench: The log line that ends a client's or a server's session gives the whole I/O error, such as a TLS alert that refuses the client's certificate, instead of only its kind. A failed TLS handshake no longer repeats the client's endpoint, which its span names. See [#489](https://github.com/stepfunc/rodbus/pull/489).
+* :wrench: A server logs a client that closes its connection as `session ended`, at the Info level, instead of warning of a `session error`. The errors logged for a request that can't be parsed no longer call it a response. See [#504](https://github.com/stepfunc/rodbus/pull/504).
 
 ### 1.6.0 ###
 * :rotating_light: **Security advisory:** an unauthenticated peer could make a TCP or TLS server unavailable. Affects 0.9.0 through 1.5.0. See [GHSA-x8fh-359r-wgxm](https://github.com/stepfunc/rodbus/security/advisories/GHSA-x8fh-359r-wgxm), [#213](https://github.com/stepfunc/rodbus/pull/213) and [#214](https://github.com/stepfunc/rodbus/pull/214).
