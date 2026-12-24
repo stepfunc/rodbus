@@ -515,11 +515,10 @@ mod tests {
         .await;
     }
 
-    // catches an accept error that ends the server or isn't delayed as its kind says, a wait for
-    // the stop that a new level ends, which would stop the server, an accept whose delay a
-    // wakeup restarts, and a delay that a stop doesn't end
+    // catches an accept error that ends the server or isn't delayed as its kind says, and a delay
+    // that a stop doesn't end
     #[tokio::test(start_paused = true)]
-    async fn accept_errors_are_retried_after_their_delays_through_a_new_level_until_a_stop() {
+    async fn accept_errors_are_retried_after_their_delays_until_a_stop() {
         // the last error comes after the client is accepted, so the stop ends its delay
         const FAULTS: &[Fault] = &[EMFILE, RESET, UNKNOWN, Fault::None, UNKNOWN];
         watchdog(async {
@@ -527,20 +526,12 @@ mod tests {
                 let (listener, mut peers) = FaultyListener::new(FAULTS);
                 let (mut client, addr) = peers.connect();
                 let (handle, task) = spawn_server_on(listener);
-                // sets a new level during the first delay, which keeps its deadline, and returns the
-                // handle
-                let level_set = tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    handle.set_decode_level(decode_every_layer());
-                    handle
-                });
 
                 expect_attempt_gaps(
                     &mut peers.attempts,
                     &[ACCEPT_ERROR_DELAY, Duration::ZERO, ACCEPT_ERROR_DELAY],
                 )
                 .await;
-                let handle = level_set.await.unwrap();
                 peers.accepts(addr).await;
                 assert_eq!(read_coils(&mut client).await, ILLEGAL_FUNCTION);
 
@@ -1351,11 +1342,10 @@ mod tests {
         }
 
         // catches a handshake without a deadline, or with another than the five seconds the
-        // constructors promise, one that a new level ends or whose timer it restarts, a session
-        // that isn't served during a handshake, and a completed handshake that doesn't take a
-        // slot. With one place: a limit set after TLS is selected that is lost, a place too many,
-        // which would leave the refused peer to its own timeout, and a place that the timed-out
-        // handshake doesn't free, which would refuse the newer client
+        // constructors promise, a session that isn't served during a handshake, and a completed
+        // handshake that doesn't take a slot. With one place: a limit set after TLS is selected that
+        // is lost, a place too many, which would leave the refused peer to its own timeout, and a
+        // place that the timed-out handshake doesn't free, which would refuse the newer client
         #[tokio::test(start_paused = true)]
         async fn a_session_is_served_through_a_handshake_that_stalls_for_five_seconds_and_the_next_displaces_it(
         ) {
@@ -1379,10 +1369,6 @@ mod tests {
                 let (mut refused, refused_at) = server.connect().await;
                 assert_eq!(read_to_close(&mut refused).await, []);
                 assert_eq!(refused_at.elapsed(), Duration::ZERO);
-
-                // a new level halfway through
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                server.handle.set_decode_level(decode_every_layer());
 
                 // the handshake's timer is the only one, so the clock moves straight to it
                 assert_eq!(read_to_close(&mut stalled).await, []);
@@ -1441,8 +1427,6 @@ mod tests {
                     let mut server = spawn_tls_server();
                     let (mut stalled, accepted_at) = server.connect().await;
 
-                    // a new level during the handshake doesn't end it
-                    server.handle.set_decode_level(decode_every_layer());
                     tokio::task::yield_now().await;
                     assert!(!server.task.is_finished(), "{stop:?}");
 

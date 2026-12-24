@@ -8,9 +8,9 @@
 //! and whether to stop
 //!
 //! The handle sets the level and requests the stop, and never waits for the task. The task and
-//! each session look at both wherever they write or wait, so neither has to reach the front of a
-//! queue. The stop is a tree: each TCP session has its own under the server's, which the server
-//! requests when it evicts the session, or when it ends.
+//! each session watch the stop wherever they write or wait, and a session reads the level when a
+//! step starts. The stop is a tree: each TCP session has its own under the server's, which the
+//! server requests when it evicts the session, or when it ends.
 
 use std::future::Future;
 
@@ -102,10 +102,7 @@ impl ServerObserver {
 
     /// Sleep for `duration`, unless the stop is requested first
     #[cfg(feature = "serial")]
-    pub(crate) async fn sleep_for(
-        &mut self,
-        duration: std::time::Duration,
-    ) -> Result<(), Shutdown> {
+    pub(crate) async fn sleep_for(&self, duration: std::time::Duration) -> Result<(), Shutdown> {
         tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(Shutdown),

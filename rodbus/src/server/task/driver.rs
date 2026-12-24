@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
-use rodbus_core::driver::{Fault, MonotonicTime, Read, Wait};
+use rodbus_core::driver::{Fault, Wait};
 use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
 
 use crate::common::clock::TokioClock;
@@ -20,7 +20,7 @@ use crate::common::phys::PhysLayer;
 use crate::server::control::ServerObserver;
 use crate::server::handler::lock_handler;
 use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
-use crate::{DecodeLevel, UnitId};
+use crate::UnitId;
 
 /// Runs a server's sessions over the connections or ports it's given, one at a time
 pub(crate) struct SessionTask<T>
@@ -133,7 +133,7 @@ where
     /// request it hands over, or wait until something ends the wait
     ///
     /// The step takes the decode level the handle set last, and keeps it until it ends.
-    pub(super) async fn step(
+    async fn step(
         &mut self,
         server: &mut Server,
         io: &mut PhysLayer,
@@ -154,9 +154,15 @@ where
             Action::Wait {
                 wait: Wait::Read { read, deadline, .. },
                 ..
-            } => wait(io, clock, decode, read, deadline)
-                .await
-                .map_err(SessionEnd::Io),
+            } => tokio::select! {
+                // what arrived by its deadline counts. A dropped read loses nothing: what was read
+                // stays in the core
+                biased;
+                result = read_into(io, decode.physical, clock, read) => {
+                    result.map_err(SessionEnd::Io)
+                }
+                () = clock.wait(deadline) => Ok(()),
+            },
             Action::Wait {
                 wait: Wait::Until { deadline, .. },
                 ..
@@ -166,23 +172,6 @@ where
             }
             Action::Close { fault, .. } => Err(SessionEnd::Fault(fault)),
         }
-    }
-}
-
-/// Wait for the first of bytes to read into `read` and the deadline
-///
-/// Biased, in that order. A dropped read loses nothing: what was read stays in the core.
-async fn wait(
-    io: &mut PhysLayer,
-    clock: TokioClock,
-    decode: DecodeLevel,
-    read: Read<'_, Server>,
-    deadline: Option<MonotonicTime>,
-) -> std::io::Result<()> {
-    tokio::select! {
-        biased;
-        result = read_into(io, decode.physical, clock, read) => result,
-        () = clock.wait(deadline) => Ok(()),
     }
 }
 

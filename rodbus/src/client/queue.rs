@@ -45,8 +45,8 @@ pub(crate) struct Sender<T> {
     level: watch::Sender<DecodeLevel>,
 }
 
-/// Receiving half of [`bounded`], owned by the task: separate fields, so the task can wait on all
-/// of them at once
+/// Receiving half of [`bounded`], owned by the task: separate fields, so the task can wait for a
+/// stop and a request at once
 pub(crate) struct Receiver<T> {
     /// the channel's run state, as its task observes it
     pub(crate) run: RunObserver,
