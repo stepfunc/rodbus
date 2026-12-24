@@ -8,26 +8,16 @@ use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
-use crate::client::connection::{Connection, OpenError};
+use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
-use crate::client::run_state::StopReason;
 use crate::client::task::{ClientFraming, ClientLoop};
-use crate::maybe_async::MaybeAsync;
 use crate::retry::{default_retry_strategy, RetryStrategy};
 use crate::tcp::connector::TcpConnector;
 use crate::{ChannelLoggingMode, DecodeLevel};
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::pin::pin;
 use std::time::Duration;
-
-fn log_channel_event(mode: ChannelLoggingMode, args: std::fmt::Arguments<'_>) {
-    match mode {
-        ChannelLoggingMode::Verbose => tracing::info!("{args}"),
-        ChannelLoggingMode::StateChanges => tracing::debug!("{args}"),
-    }
-}
 
 /// What a TCP or TLS client is built from, besides the host it connects to
 pub(crate) struct TcpClientConfig {
@@ -60,13 +50,15 @@ impl TcpClientConfig {
         let framing = ClientFraming::Tcp {
             max_timeouts: self.max_timeouts,
         };
-        let task = TcpChannelTask {
-            connector,
-            connect_retry: self.retry,
-            connection_handler: self.connection,
+        let task = ChannelTask {
+            connection: TcpConnection {
+                connector,
+                handler: self.connection,
+                logging: self.channel_logging,
+            },
+            retry: self.retry,
             client_loop: ClientLoop::new(rx, framing),
             listener: self.listener,
-            channel_logging: self.channel_logging,
         };
         (Channel { tx }, task)
     }
@@ -113,32 +105,34 @@ impl TcpTaskConnectionHandler {
     }
 }
 
-pub(crate) struct TcpChannelTask<C = TcpConnector> {
+/// The task of a TCP or TLS client
+pub(crate) type TcpChannelTask<C = TcpConnector> = ChannelTask<TcpConnection<C>>;
+
+/// How a TCP or TLS client connects
+pub(crate) struct TcpConnection<C> {
     connector: C,
-    connect_retry: Box<dyn RetryStrategy>,
-    connection_handler: TcpTaskConnectionHandler,
-    client_loop: ClientLoop,
-    listener: Box<dyn Listener<ClientState>>,
-    channel_logging: ChannelLoggingMode,
+    handler: TcpTaskConnectionHandler,
+    logging: ChannelLoggingMode,
 }
 
-impl<C: Connect> TcpChannelTask<C> {
-    /// Establish a connection, meanwhile failing requests with `NoConnection`. A disable or a
-    /// shutdown abandons the attempt.
-    async fn connect(&mut self) -> Result<std::io::Result<PhysLayer>, StopReason> {
-        let attempt = pin!(Self::establish(&self.connector, &self.connection_handler));
-        self.client_loop.offline_until(attempt).await
+impl<C> TcpConnection<C> {
+    fn log(&self, args: std::fmt::Arguments<'_>) {
+        match self.logging {
+            ChannelLoggingMode::Verbose => tracing::info!("{args}"),
+            ChannelLoggingMode::StateChanges => tracing::debug!("{args}"),
+        }
     }
+}
 
-    /// Connect through `connector` and run the connection handler, e.g. a TLS handshake
-    async fn establish(
-        connector: &C,
-        connection_handler: &TcpTaskConnectionHandler,
-    ) -> std::io::Result<PhysLayer> {
-        let stream = connector.connect().await?;
+impl<C: Connect> Connection for TcpConnection<C> {
+    type State = ClientState;
+
+    /// Connect through the connector and run the connection handler, e.g. a TLS handshake
+    async fn open(&mut self) -> std::io::Result<PhysLayer> {
+        let stream = self.connector.connect().await?;
         let peer = stream.peer_addr();
         stream.set_nodelay();
-        let phys = connection_handler.handle(stream).await?;
+        let phys = self.handler.handle(stream).await?;
         if let Ok(addr) = peer {
             // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
             tracing::info!("connected to: {}", addr);
@@ -146,74 +140,25 @@ impl<C: Connect> TcpChannelTask<C> {
         Ok(phys)
     }
 
-    async fn connected(&mut self) {
-        self.listener.update(ClientState::Connected).get().await;
-        // reset the retry strategy now that we have a successful connection
-        // we do this here so that the reset happens after a TLS handshake
-        self.connect_retry.reset();
+    fn state(state: ClientState) -> Option<ClientState> {
+        Some(state)
     }
 
-    /// Report the failed attempt, and return the delay before the next
-    async fn connect_failed(&mut self, err: std::io::Error) -> Duration {
-        let delay = Duration::from(self.connect_retry.after_failed_connect());
-
-        log_channel_event(
-            self.channel_logging,
-            format_args!(
-                "failed to connect: {err} - waiting {} ms before next attempt",
-                delay.as_millis()
-            ),
-        );
-
-        self.listener
-            .update(ClientState::WaitAfterFailedConnect(delay))
-            .get()
-            .await;
-        delay
-    }
-}
-
-impl<C: Connect> Connection for TcpChannelTask<C> {
-    fn client(&mut self) -> &mut ClientLoop {
-        &mut self.client_loop
+    fn log_open_failed(&self, err: &std::io::Error, delay: Duration) {
+        self.log(format_args!(
+            "failed to connect: {err} - waiting {} ms before next attempt",
+            delay.as_millis()
+        ));
     }
 
-    fn stopped(&mut self, reason: StopReason) -> MaybeAsync<()> {
-        self.listener.update(match reason {
-            StopReason::Disable => ClientState::Disabled,
-            StopReason::Shutdown => ClientState::Shutdown,
-        })
-    }
-
-    async fn open(&mut self) -> Result<PhysLayer, OpenError> {
-        self.listener.update(ClientState::Connecting).get().await;
-        match self.connect().await.map_err(OpenError::Stop)? {
-            Ok(phys) => {
-                self.connected().await;
-                Ok(phys)
-            }
-            Err(err) => Err(OpenError::Retry(self.connect_failed(err).await)),
-        }
-    }
-
-    async fn failed(&mut self) -> Duration {
-        let delay = Duration::from(self.connect_retry.after_disconnect());
-        log_channel_event(
-            self.channel_logging,
-            format_args!("waiting {delay:?} to reconnect"),
-        );
-        self.listener
-            .update(ClientState::WaitAfterDisconnect(delay))
-            .get()
-            .await;
-        delay
+    fn log_reopen(&self, delay: Duration) {
+        self.log(format_args!("waiting {delay:?} to reconnect"));
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_util {
     use super::*;
-    use crate::client::connection::run_connection;
     use crate::client::TcpClient;
     use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::{Fault, PIPE};
@@ -343,7 +288,7 @@ pub(crate) mod test_util {
         client: TcpClient,
     ) -> (Channel, impl Future<Output = ()> + Send) {
         let (channel, mut task) = client.config.build(connector);
-        (channel, async move { run_connection(&mut task).await })
+        (channel, async move { task.run().await })
     }
 }
 
@@ -351,6 +296,7 @@ pub(crate) mod test_util {
 mod tests {
     use super::*;
     use crate::client::message::{Promise, Request};
+    use crate::client::run_state::StopReason;
     use crate::client::test_support::{read_coils, stop, Completions};
     use crate::client::TcpClient;
     use crate::common::test_support::{assert_default_retry, decode_every_layer};
@@ -755,10 +701,10 @@ mod tests {
         assert_eq!(task.client_loop.max_queued_requests(), 16);
         assert_eq!(max_timeouts(&task.client_loop), None);
         assert_eq!(task.client_loop.decode_level(), DecodeLevel::default());
-        assert_eq!(task.channel_logging, ChannelLoggingMode::Verbose);
-        assert_eq!(task.connector.timeout, None);
-        assert_eq!(task.connection_handler.mode(), "plain");
-        assert_default_retry(task.connect_retry);
+        assert_eq!(task.connection.logging, ChannelLoggingMode::Verbose);
+        assert_eq!(task.connection.connector.timeout, None);
+        assert_eq!(task.connection.handler.mode(), "plain");
+        assert_default_retry(task.retry);
     }
 
     // catches a setter or an assembly that drops an option or gives it to another, and a setter that
@@ -792,15 +738,15 @@ mod tests {
                 .fold(in_memory(), |client, set| set(client, &recorder));
 
             let (_channel, mut task) = client.build();
-            assert_eq!(task.connector.host, host());
-            assert_eq!(task.connector.timeout, Some(CONNECT));
-            assert_eq!(task.connection_handler.mode(), mode);
+            assert_eq!(task.connection.connector.host, host());
+            assert_eq!(task.connection.connector.timeout, Some(CONNECT));
+            assert_eq!(task.connection.handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
             assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
-            assert_eq!(task.channel_logging, ChannelLoggingMode::StateChanges);
+            assert_eq!(task.connection.logging, ChannelLoggingMode::StateChanges);
             assert_eq!(
-                task.connect_retry.after_failed_connect(),
+                task.retry.after_failed_connect(),
                 Period::saturating(FAILED)
             );
             assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
