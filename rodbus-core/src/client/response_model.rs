@@ -70,7 +70,7 @@ where
     let result = request.handle_response(payload, AppDecodeLevel::Nothing);
     let mut delivered = results.take().into_iter().map(|x| x.map(wrap));
     match (result, delivered.next(), delivered.next()) {
-        (Ok(()), Some(Ok(value)), None) => value,
+        (Ok(None), Some(Ok(value)), None) => value,
         (Err(err), Some(Err(reported)), None) if err == reported => Outcome::Rejected(err),
         (result, first, second) => {
             panic!("returned {result:?}, but the request completed with {first:?} then {second:?}")

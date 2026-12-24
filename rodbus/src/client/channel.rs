@@ -12,7 +12,7 @@ use tracing::{Instrument, Span};
 use rodbus_core::app::{
     AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, UnitId,
 };
-use rodbus_core::client::{LimitedWrite, WriteMultiple};
+use rodbus_core::client::{LimitedWrite, ReadSet, ReadSetValues, WriteMultiple};
 
 use crate::client::message::Request;
 use crate::client::queue::Sender;
@@ -272,6 +272,22 @@ impl Channel {
             Request::write_multiple_registers,
         )
         .await
+    }
+
+    /// Send the requests of `reads` to the server in order, and return the values of the whole set
+    /// together
+    ///
+    /// `param` applies to each request, so its timeout is for one response, not for the whole set.
+    /// The first request that fails, fails the call with its error, and no values are returned.
+    /// Dropping the future stops the set after the request in progress.
+    ///
+    /// Currently, other requests on the channel wait until the set is done.
+    pub async fn read_set(
+        &self,
+        param: RequestParam,
+        reads: &ReadSet,
+    ) -> Result<ReadSetValues, RequestError> {
+        self.request(param, reads, Request::read_set).await
     }
 
     /// Change the decode level

@@ -4,10 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::fmt::Display;
+
 use crate::app::error::RequestError;
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::{display_block, ReadRange};
+use crate::app::types::{display_block, AddressRange, ReadRange};
 use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
 
@@ -49,16 +51,25 @@ where
         let response = self.range.parse(&mut cursor).map_err(Into::into);
 
         if let Ok(values) = response {
-            if decode.enabled() {
-                info!(
-                    "PDU RX - {} {}",
-                    function,
-                    display_block(decode, self.range.addresses(), values)
-                );
-            }
+            log_response(decode, function, self.range.addresses(), values);
         }
 
         self.sink.complete(response);
         response.map(|_| ())
+    }
+}
+
+/// Log the response to a read of `range` at the level `decode`
+pub(super) fn log_response<I>(
+    decode: AppDecodeLevel,
+    function: FunctionCode,
+    range: AddressRange,
+    values: I,
+) where
+    I: Iterator<Item: Display> + Clone,
+{
+    if decode.enabled() {
+        let block = display_block(decode, range, values);
+        info!("PDU RX - {} {}", function, block);
     }
 }

@@ -16,7 +16,9 @@
 //!   broadcasts included
 //! - a client session over the same: making one, giving it any request, any step of its I/O loop,
 //!   and ending it for any reason. A step writes a request, or reads, matches a response to its
-//!   request, parses it and completes the request with its values, an exception or a timeout
+//!   request, parses it and completes the request with its values, an exception or a timeout.
+//!   A request can be a run of a read set, which keeps the values of each response
+//! - every lookup in the values of a read set
 //! - framing a request or a reply into a buffer that is too small
 //!
 //! These are outside the check:
@@ -57,7 +59,7 @@ use crate::app::period::Period;
 use crate::app::traits::Serialize;
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::client::{self, Client, Complete, Completions};
+use crate::client::{self, Client, Complete, Completions, ReadSet, ReadSetValues};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
@@ -186,12 +188,16 @@ impl Completions for InputSinks {
     type Registers = ValuesSink;
 }
 
-/// takes a write's result
+/// takes the result of a write or a read set, which may be abandoned
 struct InputSink;
 
 impl<T> Complete<Result<T, RequestError>> for InputSink {
     fn complete(self, result: Result<T, RequestError>) {
         black_box(&result);
+    }
+
+    fn is_abandoned(&self) -> bool {
+        black_box(false)
     }
 }
 
@@ -515,6 +521,17 @@ fn client_end(client: Client<InputSinks>, reason: EndReason) {
     client.end(reason);
 }
 
+/// every lookup of the values of a run of a set, at `address`
+#[no_panic::no_panic]
+fn read_set_lookups(values: &ReadSetValues, address: u16) {
+    black_box(values.coil(address));
+    black_box(values.discrete_input(address));
+    black_box(values.holding_register(address));
+    black_box(values.input_register(address));
+    black_box(values.holding_registers::<2>(address));
+    black_box(values.input_registers::<125>(address));
+}
+
 #[test]
 fn client_session_with_unknown_input() {
     // each call is checked for any arguments of these types, since `black_box` hides these ones
@@ -544,5 +561,12 @@ fn client_session_with_unknown_input() {
             black_box(MonotonicTime::default()),
         );
         client_end(black_box(client), black_box(EndReason::Shutdown));
+    }
+    // the values of a set are checked for any set and any values, as a run is, since the request
+    // above stands for any request
+    let set = ReadSet::builder().coils(0, 1).and_then(|x| x.build());
+    if let Ok(set) = black_box(set) {
+        let values = black_box(ReadSetValues::new(&set));
+        read_set_lookups(black_box(&values), black_box(0));
     }
 }

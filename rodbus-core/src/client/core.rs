@@ -100,6 +100,17 @@ impl<S: Completions> Client<S> {
         if !self.has_room() {
             return Err(request);
         }
+        self.stage(request);
+        Ok(())
+    }
+
+    /// Format `request` as the next to write: one just taken, or a run of a set at its next request
+    ///
+    /// A run that nothing waits for any more ends here, with the rest of its requests unsent.
+    fn stage(&mut self, request: Request<S>) {
+        if request.is_abandoned() {
+            return;
+        }
         let tx_id = self.tx_id.next();
         let header = self.line.request_header(request.id, tx_id);
         let span = if self.decode == DecodeLevel::nothing() {
@@ -126,7 +137,6 @@ impl<S: Completions> Client<S> {
                 self.timeouts.reset();
             }
         }
-        Ok(())
     }
 
     /// Whether [`Self::send`] would take a request now
@@ -199,10 +209,13 @@ impl<S: Completions> Client<S> {
         };
         let result =
             span.in_scope(|| request.handle_response(frame.payload(), self.decode.application));
-        if let Err(err) = result {
-            warn!("request error: {err}");
-        }
         self.timeouts.reset();
+        match result {
+            // a run of a set, which goes on with its next request
+            Ok(Some(request)) => self.stage(request),
+            Ok(None) => {}
+            Err(err) => warn!("request error: {err}"),
+        }
     }
 
     /// Give up the sent request if its deadline passed by `now`
