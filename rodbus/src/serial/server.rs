@@ -216,7 +216,7 @@ mod tests {
                 decode_every_layer(),
             ),
         ] {
-            let (_handle, mut task) = server.build(handlers());
+            let (_handle, task) = server.build(handlers());
             assert_eq!(task.port, PATH);
             assert_eq!(task.settings, other_settings());
             assert_eq!(task.session.control.decode(), level);

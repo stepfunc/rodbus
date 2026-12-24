@@ -8,15 +8,16 @@
 //! and whether to stop
 //!
 //! The handle sets the level and requests the stop, and never waits for the task. The task and
-//! each session look at both wherever they write or wait, so neither has to reach the front of a
-//! queue. The stop is a tree: each TCP session has its own under the server's, which the server
-//! requests when it evicts the session, or when it ends.
+//! each session watch the stop wherever they write or wait, and a session reads the level when a
+//! step starts. The stop is a tree: each TCP session has its own under the server's, which the
+//! server requests when it evicts the session, or when it ends.
 
 use std::future::Future;
 
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+#[cfg(feature = "serial")]
 use rodbus_core::app::Shutdown;
 use rodbus_core::decode::DecodeLevel;
 
@@ -43,9 +44,8 @@ pub struct ServerHandle {
 impl ServerHandle {
     /// Change the decoding level for future sessions and the active ones
     ///
-    /// Each active session takes the latest level at its next step: at once while it waits for
-    /// a request, or after the response it is writing. The call doesn't wait for that, and has no
-    /// effect once the server has stopped.
+    /// Each active session takes the latest level at its next step, so what it reads next can be logged at
+    /// the old one. The call doesn't wait for that, and has no effect once the server has stopped.
     pub fn set_decode_level(&self, level: DecodeLevel) {
         self.level.send_replace(level);
     }
@@ -85,9 +85,9 @@ impl ServerObserver {
         (stop.drop_guard(), observer)
     }
 
-    /// The decode level the handle set last, which [`Self::level_changed`] then waits for a change to
-    pub(crate) fn decode(&mut self) -> DecodeLevel {
-        *self.level.borrow_and_update()
+    /// The decode level the handle set last
+    pub(crate) fn decode(&self) -> DecodeLevel {
+        *self.level.borrow()
     }
 
     /// True once the stop was requested
@@ -102,21 +102,12 @@ impl ServerObserver {
 
     /// Sleep for `duration`, unless the stop is requested first
     #[cfg(feature = "serial")]
-    pub(crate) async fn sleep_for(
-        &mut self,
-        duration: std::time::Duration,
-    ) -> Result<(), Shutdown> {
+    pub(crate) async fn sleep_for(&self, duration: std::time::Duration) -> Result<(), Shutdown> {
         tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(Shutdown),
             () = tokio::time::sleep(duration) => Ok(()),
         }
-    }
-
-    /// Wait until the handle sets a level after the one [`Self::decode`] returned. Fails once the
-    /// handle is dropped, which is a stop
-    pub(crate) async fn level_changed(&mut self) -> Result<(), Shutdown> {
-        self.level.changed().await.map_err(|_| Shutdown)
     }
 }
 
@@ -129,8 +120,8 @@ mod tests {
     // which sees only the level set before the session started
     #[test]
     fn set_decode_level_reaches_the_task_and_its_sessions() {
-        let (handle, mut observer) = pair(DecodeLevel::nothing());
-        let (_stop, mut session) = observer.session();
+        let (handle, observer) = pair(DecodeLevel::nothing());
+        let (_stop, session) = observer.session();
         let level = decode_every_layer();
 
         handle.set_decode_level(level);

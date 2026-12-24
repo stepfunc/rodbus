@@ -122,32 +122,6 @@ async fn a_write_reaches_its_unit_and_a_broadcast_write_reaches_every_unit_once_
     .await;
 }
 
-/// How long the retry sleep below lasts unless something ends it
-const RETRY_DELAY: Duration = Duration::from_secs(3600);
-
-/// When the retry sleep below gets a new level
-const DURING_THE_SLEEP: Duration = Duration::from_secs(60);
-
-// catches a sleep that a new level ends, like a stop, or restarts
-#[tokio::test(start_paused = true)]
-async fn a_retry_sleep_lasts_its_duration_through_a_new_level() {
-    crate::common::test_support::watchdog(async {
-        let (handle, mut session) = rtu_values_session();
-        let start = tokio::time::Instant::now();
-        // the task returns the handle, so it outlives the sleep
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(DURING_THE_SLEEP).await;
-            handle.set_decode_level(decode_every_layer());
-            handle
-        });
-        assert_eq!(session.control.sleep_for(RETRY_DELAY).await, Ok(()));
-        // the paused clock may round the timer up to the next millisecond
-        assert_eq!(start.elapsed().as_secs(), RETRY_DELAY.as_secs());
-        drop(handle.await.unwrap());
-    })
-    .await;
-}
-
 /// The baud rate of the timed sessions, slow enough that t3.5 and four character times wake
 /// tokio's timer at different milliseconds
 const BAUD_RATE: u32 = 1200;

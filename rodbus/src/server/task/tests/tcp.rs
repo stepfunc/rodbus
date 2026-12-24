@@ -7,23 +7,19 @@
 //! Server sessions over TCP framing: what the handle sets, and replies that can't be written
 
 use std::assert_matches;
-use std::future::Future;
 use std::io::ErrorKind;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_test::{assert_pending, assert_ready};
 
 use rodbus_core::decode::DecodeLevel;
-use rodbus_core::server::Server;
 
 use super::harness::*;
-use crate::common::clock::TokioClock;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, mbap, watchdog, Stop, READ_REGISTER};
+use crate::common::test_support::{mbap, watchdog, Stop, READ_REGISTER};
 use crate::server::control::{pair, ServerObserver};
+use crate::server::task::SessionEnd;
 #[cfg(feature = "tls")]
-use crate::server::task::AuthorizationType;
-use crate::server::task::{SessionEnd, SessionTask};
+use crate::server::task::{AuthorizationType, SessionTask};
 #[cfg(feature = "tls")]
 use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 use crate::server::{RequestHandler, ServerHandlerMap};
@@ -32,64 +28,6 @@ use crate::tcp::tls::server::RoleAuthorizer;
 #[cfg(feature = "tls")]
 use crate::AddressRange;
 use crate::UnitId;
-
-/// A session serving nothing over TCP, which steps with what `control` says, over a port
-/// that stays open and quiet
-struct QuietSession {
-    session: SessionTask<Values>,
-    io: PhysLayer,
-    core: Server,
-    _peer: tokio::io::DuplexStream,
-}
-
-impl QuietSession {
-    fn new(control: ServerObserver) -> Self {
-        let (local, peer) = tokio::io::duplex(64);
-        Self {
-            session: unauthorized(ServerHandlerMap::new(), control),
-            io: PhysLayer::new_duplex(local),
-            core: Server::tcp(),
-            _peer: peer,
-        }
-    }
-
-    /// One step of the session, which waits for a request
-    fn step(
-        &mut self,
-        clock: TokioClock,
-    ) -> tokio_test::task::Spawn<impl Future<Output = Result<(), SessionEnd>> + '_> {
-        tokio_test::task::spawn(self.session.step(&mut self.core, &mut self.io, clock))
-    }
-}
-
-// catches a wait that only a stop ends, where a waiting session takes a new level only when a
-// request arrives, and a session that reads the level without marking it seen, whose next
-// step would end at once (what the step hands the core isn't observable here)
-#[test]
-fn a_new_level_ends_a_waiting_step_and_a_session_started_after_it_steps_with_it() {
-    let (handle, control) = pair(DecodeLevel::nothing());
-    let clock = TokioClock::new();
-    let (_running_stop, running_control) = control.session();
-    let mut running = QuietSession::new(running_control);
-    let mut step = running.step(clock);
-    assert_pending!(step.poll());
-
-    handle.set_decode_level(decode_every_layer());
-    assert!(step.is_woken());
-    assert_ready!(step.poll()).unwrap();
-    drop(step);
-    let mut running_step = running.step(clock);
-    assert_pending!(running_step.poll());
-
-    let (_started_stop, started_control) = control.session();
-    let mut started = QuietSession::new(started_control);
-    let mut started_step = started.step(clock);
-    assert_pending!(started_step.poll());
-
-    handle.set_decode_level(DecodeLevel::nothing());
-    assert_ready!(running_step.poll()).unwrap();
-    assert_ready!(started_step.poll()).unwrap();
-}
 
 // catches a failed reply write that ends the session as anything but a write error, or that
 // lets the next pipelined request run
@@ -203,26 +141,6 @@ async fn a_stop_wins_over_room_to_write_the_rest_of_a_reply() {
             assert_eq!(written, mbap(1, 1, &REGISTER_0X10)[..8], "{stop:?}");
             assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
         }
-    })
-    .await;
-}
-
-// catches a write that a new level cuts short like a stop, which the next step would start
-// over, sending the start of the reply twice
-#[tokio::test(start_paused = true)]
-async fn a_new_level_leaves_a_reply_being_written_whole() {
-    watchdog(async {
-        let (handle, control) = pair(DecodeLevel::nothing());
-        let (mut peer, task) = session_writing_a_reply(control).await;
-
-        handle.set_decode_level(decode_every_layer());
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        assert!(!task.is_finished());
-
-        peer.shutdown().await.unwrap();
-        let mut written = Vec::new();
-        peer.read_to_end(&mut written).await.unwrap();
-        assert_eq!(written, mbap(1, 1, &REGISTER_0X10));
     })
     .await;
 }

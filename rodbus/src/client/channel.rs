@@ -276,9 +276,8 @@ impl Channel {
 
     /// Change the decode level
     ///
-    /// The channel takes the latest level at its next step: at once while it waits, or after the
-    /// request it is writing. The call doesn't wait for that, and has no effect once the channel has
-    /// shut down.
+    /// The channel takes the latest level at its next step, so one more request can be logged at the old
+    /// one. The call doesn't wait for that, and has no effect once the channel has shut down.
     pub fn set_decode_level(&self, level: DecodeLevel) {
         self.tx.set_decode_level(level);
     }

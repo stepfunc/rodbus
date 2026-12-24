@@ -189,7 +189,7 @@ impl ClientLoop {
         io: &mut PhysLayer,
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
-        let decode = *self.rx.level.borrow_and_update();
+        let decode = *self.rx.level.borrow();
         client.set_decode_level(decode);
         let action = client.poll(clock.now());
         // [`Self::run`] sees a stop once the task is polled again. One made since, as by a callback the
@@ -216,8 +216,6 @@ impl ClientLoop {
             Action::Close { fault, .. } => return Err(fault.into()),
         };
         if let Some(request) = request {
-            // it is formatted and logged here, and the level can have changed since the step began
-            client.set_decode_level(*self.rx.level.borrow());
             // requests are only taken while there is room
             if let Err(request) = client.send(request) {
                 request.fail(EndReason::Disconnected);
@@ -226,15 +224,13 @@ impl ClientLoop {
         Ok(())
     }
 
-    /// Wait for the first of bytes to read into `read`, a request if there is room for one, a new
-    /// decode level, and the deadline. Returns the request, to send once the read no longer
-    /// borrows the core
+    /// Wait for the first of bytes to read into `read`, a request if there is room for one, and the
+    /// deadline. Returns the request, to send once the read no longer borrows the core
     ///
     /// Biased, in a fixed order: the read before the queue, so requests can't starve the peer, and
-    /// before the level and the deadline, so what arrived by its deadline counts, even if a new level
-    /// comes with it. One ready request is taken with each read, so a peer that keeps the socket
-    /// readable can't starve the handles either; the next step takes the level anyway. A dropped read
-    /// loses nothing: what was read stays in the core.
+    /// before the deadline, so what arrived by its deadline counts. One ready request is taken with
+    /// each read, so a peer that keeps the socket readable can't starve the handles either. A dropped
+    /// read loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
@@ -255,12 +251,9 @@ impl ClientLoop {
                     Ok(None)
                 }
             }
-            // the queue and the watch close only with the last handle, whose drop is a shutdown
+            // the queue closes only with the last handle, whose drop is a shutdown
             request = self.rx.queue.recv(), if has_room => {
                 request.map(Some).ok_or(SessionEnd::Stopped(StopReason::Shutdown))
-            }
-            changed = self.rx.level.changed() => {
-                changed.map(|()| None).map_err(|_| SessionEnd::Stopped(StopReason::Shutdown))
             }
             () = clock.wait(deadline) => Ok(None),
         }
@@ -1007,58 +1000,6 @@ mod tests {
             let (ended, client_loop) = session.task.await.unwrap();
             assert_matches!(ended, SessionEnd::Stopped(StopReason::Disable));
             assert_eq!(client_loop.decode_level(), decode_every_layer());
-        })
-        .await;
-    }
-
-    /// Check that the step waits, and that setting `level` ends it
-    fn assert_a_level_ends_the_wait<F>(step: F, channel: &Channel, level: DecodeLevel)
-    where
-        F: Future<Output = Result<(), SessionEnd>>,
-    {
-        let mut step = spawn(step);
-        assert!(step.poll().is_pending());
-        channel.set_decode_level(level);
-        assert!(step.is_woken());
-        assert_matches!(step.poll(), Poll::Ready(Ok(())));
-    }
-
-    // catches a wait, for a request or for a response, that a new level doesn't end, so what arrives
-    // next is logged at the old one
-    #[tokio::test(start_paused = true)]
-    async fn a_new_level_ends_a_wait() {
-        let (channel, mut client_loop) = Setup::tcp().build();
-        let clock = TokioClock::new();
-        let mut client = client_loop.framing.client(clock.now());
-        let (local, _peer) = tokio::io::duplex(PIPE);
-        let mut io = PhysLayer::new_duplex(local);
-
-        let idle = client_loop.step(&mut client, &mut io, clock);
-        assert_a_level_ends_the_wait(idle, &channel, decode_every_layer());
-
-        let _request = read_coils(&channel, TIMEOUT);
-        tokio::task::yield_now().await;
-        // one step takes the request and the next writes it
-        for _ in 0..2 {
-            client_loop.step(&mut client, &mut io, clock).await.unwrap();
-        }
-        let waiting = client_loop.step(&mut client, &mut io, clock);
-        assert_a_level_ends_the_wait(waiting, &channel, DecodeLevel::nothing());
-    }
-
-    // catches a wait that looks for a new level before it reads, so the next step finds the deadline
-    // passed and times the request out
-    #[tokio::test(start_paused = true)]
-    async fn a_response_that_arrives_with_a_new_level_by_its_deadline_counts() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_coils(&channel, TIMEOUT);
-            session.expect(&mbap(0, 1, &READ_COILS)).await;
-            // the session sees all three at once
-            session.send(&mbap(0, 1, &COILS_ON_OFF)).await;
-            channel.set_decode_level(decode_every_layer());
-            tokio::time::advance(TIMEOUT).await;
-            request.await.unwrap().unwrap();
         })
         .await;
     }

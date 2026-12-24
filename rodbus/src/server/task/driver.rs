@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
-use rodbus_core::app::Shutdown;
-use rodbus_core::driver::{Fault, MonotonicTime, Read, Wait};
+use rodbus_core::driver::{Fault, Wait};
 use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
 
 use crate::common::clock::TokioClock;
@@ -21,7 +20,7 @@ use crate::common::phys::PhysLayer;
 use crate::server::control::ServerObserver;
 use crate::server::handler::lock_handler;
 use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
-use crate::{DecodeLevel, UnitId};
+use crate::UnitId;
 
 /// Runs a server's sessions over the connections or ports it's given, one at a time
 pub(crate) struct SessionTask<T>
@@ -133,9 +132,8 @@ where
     /// Poll `server` and do the one thing it returns: write the reply it offers, handle the
     /// request it hands over, or wait until something ends the wait
     ///
-    /// The step takes the decode level the handle set last; a wait also ends when the handle
-    /// sets another, so the next step takes that one.
-    pub(super) async fn step(
+    /// The step takes the decode level the handle set last, and keeps it until it ends.
+    async fn step(
         &mut self,
         server: &mut Server,
         io: &mut PhysLayer,
@@ -156,46 +154,23 @@ where
             Action::Wait {
                 wait: Wait::Read { read, deadline, .. },
                 ..
-            } => self.wait(io, clock, decode, read, deadline).await,
+            } => tokio::select! {
+                // what arrived by its deadline counts. A dropped read loses nothing: what was read
+                // stays in the core
+                biased;
+                result = read_into(io, decode.physical, clock, read) => {
+                    result.map_err(SessionEnd::Io)
+                }
+                () = clock.wait(deadline) => Ok(()),
+            },
             Action::Wait {
                 wait: Wait::Until { deadline, .. },
                 ..
-            } => self.wait_until(clock, deadline).await,
-            Action::Close { fault, .. } => Err(SessionEnd::Fault(fault)),
-        }
-    }
-
-    /// Wait for the first of a new level from the handle, bytes to read into `read`, and the deadline
-    ///
-    /// Biased, in that order. A dropped read loses nothing: what was read stays in the core.
-    async fn wait(
-        &mut self,
-        io: &mut PhysLayer,
-        clock: TokioClock,
-        decode: DecodeLevel,
-        read: Read<'_, Server>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<(), SessionEnd> {
-        tokio::select! {
-            biased;
-            changed = self.control.level_changed() => changed.map_err(SessionEnd::from),
-            result = read_into(io, decode.physical, clock, read) => {
-                result.map_err(SessionEnd::Io)
+            } => {
+                clock.sleep_until(deadline).await;
+                Ok(())
             }
-            () = clock.wait(deadline) => Ok(()),
-        }
-    }
-
-    /// Wait for the first of a new level from the handle and the deadline, reading nothing
-    async fn wait_until(
-        &mut self,
-        clock: TokioClock,
-        deadline: MonotonicTime,
-    ) -> Result<(), SessionEnd> {
-        tokio::select! {
-            biased;
-            changed = self.control.level_changed() => changed.map_err(SessionEnd::from),
-            () = clock.wait(Some(deadline)) => Ok(()),
+            Action::Close { fault, .. } => Err(SessionEnd::Fault(fault)),
         }
     }
 }
@@ -216,12 +191,6 @@ pub(crate) enum SessionEnd {
     /// A reply couldn't be formatted
     #[error(transparent)]
     Reply(ReplyError),
-}
-
-impl From<Shutdown> for SessionEnd {
-    fn from(_: Shutdown) -> Self {
-        Self::Shutdown
-    }
 }
 
 impl<T: RequestHandler> Units for SessionUnits<T> {
