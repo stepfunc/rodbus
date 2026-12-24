@@ -5,38 +5,18 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::exception::ExceptionCode;
-use crate::app::types::{ReadBitsRange, ReadRegistersRange};
 
-pub(crate) struct BitWriter<T>
-where
-    T: Fn(u16) -> Result<bool, ExceptionCode>,
-{
-    pub(crate) range: ReadBitsRange,
+/// The reply to a read of `range`, whose values `getter` gives by their address
+pub(crate) struct ReadReply<R, T> {
+    pub(crate) range: R,
     pub(crate) getter: T,
 }
 
-impl<T> BitWriter<T>
-where
-    T: Fn(u16) -> Result<bool, ExceptionCode>,
-{
-    pub(crate) fn new(range: ReadBitsRange, getter: T) -> Self {
-        Self { range, getter }
-    }
-}
-
-pub(crate) struct RegisterWriter<T>
-where
-    T: Fn(u16) -> Result<u16, ExceptionCode>,
-{
-    pub(crate) range: ReadRegistersRange,
-    pub(crate) getter: T,
-}
-
-impl<T> RegisterWriter<T>
-where
-    T: Fn(u16) -> Result<u16, ExceptionCode>,
-{
-    pub(crate) fn new(range: ReadRegistersRange, getter: T) -> Self {
+impl<R, T> ReadReply<R, T> {
+    pub(crate) fn new<V>(range: R, getter: T) -> Self
+    where
+        T: Fn(u16) -> Result<V, ExceptionCode>,
+    {
         Self { range, getter }
     }
 }

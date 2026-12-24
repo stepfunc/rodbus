@@ -7,10 +7,10 @@
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{
-    coil_to_u16, display_block, AddressRange, BitIterator, Indexed, RegisterIterator,
+    coil_to_u16, display_block, AddressRange, Indexed, ReadBitsRange, ReadRange, ReadRegistersRange,
 };
 use crate::client::requests::write_multiple::LimitedWrite;
-use crate::server::response::{BitWriter, RegisterWriter};
+use crate::server::response::ReadReply;
 
 use scursor::{ReadCursor, WriteCursor};
 
@@ -102,7 +102,7 @@ fn write_packed_bits(
     Ok(())
 }
 
-impl<T> Serialize for BitWriter<T>
+impl<T> Serialize for ReadReply<ReadBitsRange, T>
 where
     T: Fn(u16) -> Result<bool, ExceptionCode>,
 {
@@ -115,25 +115,7 @@ where
     }
 }
 
-impl<T> Loggable for BitWriter<T>
-where
-    T: Fn(u16) -> Result<bool, ExceptionCode>,
-{
-    fn log(
-        &self,
-        payload: &[u8],
-        level: crate::decode::AppDecodeLevel,
-        f: &mut core::fmt::Formatter,
-    ) -> core::fmt::Result {
-        let mut cursor = ReadCursor::new(payload);
-        match BitIterator::parse_counted(self.range.get(), &mut cursor) {
-            Ok(values) => write!(f, "{}", display_block(level, self.range.get(), values)),
-            Err(_) => Ok(()),
-        }
-    }
-}
-
-impl<T> Serialize for RegisterWriter<T>
+impl<T> Serialize for ReadReply<ReadRegistersRange, T>
 where
     T: Fn(u16) -> Result<u16, ExceptionCode>,
 {
@@ -151,10 +133,7 @@ where
     }
 }
 
-impl<T> Loggable for RegisterWriter<T>
-where
-    T: Fn(u16) -> Result<u16, ExceptionCode>,
-{
+impl<R: ReadRange, T> Loggable for ReadReply<R, T> {
     fn log(
         &self,
         payload: &[u8],
@@ -162,8 +141,12 @@ where
         f: &mut core::fmt::Formatter,
     ) -> core::fmt::Result {
         let mut cursor = ReadCursor::new(payload);
-        match RegisterIterator::parse_counted(self.range.get(), &mut cursor) {
-            Ok(values) => write!(f, "{}", display_block(level, self.range.get(), values)),
+        match self.range.parse(&mut cursor) {
+            Ok(values) => write!(
+                f,
+                "{}",
+                display_block(level, self.range.addresses(), values)
+            ),
             Err(_) => Ok(()),
         }
     }
@@ -199,7 +182,6 @@ mod tests {
     use crate::app::error::{AduParseError, InternalError, InvalidRange};
     use crate::app::function::FunctionCode;
     use crate::app::types::strategies::{packed_bits, packed_registers};
-    use crate::app::types::{ReadBitsRange, ReadRegistersRange};
     use crate::client::requests::write::WriteRequest;
     use crate::client::requests::write_multiple::LimitedWrite;
     use crate::client::WriteMultiple;
@@ -516,7 +498,7 @@ mod tests {
             AddressRange::try_new(start, u16::try_from(bits.len()).unwrap()).unwrap(),
         )
         .unwrap();
-        let writer = BitWriter::new(range, |address| {
+        let writer = ReadReply::new(range, |address| {
             Ok(bits[usize::from(address.checked_sub(start).unwrap())])
         });
         assert_eq!(bytes_of(&writer), expected);
@@ -528,7 +510,7 @@ mod tests {
             AddressRange::try_new(start, u16::try_from(values.len()).unwrap()).unwrap(),
         )
         .unwrap();
-        let writer = RegisterWriter::new(range, |address| {
+        let writer = ReadReply::new(range, |address| {
             Ok(values[usize::from(address.checked_sub(start).unwrap())])
         });
         assert_eq!(bytes_of(&writer), expected);
@@ -621,7 +603,7 @@ mod tests {
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
         let range = ReadBitsRange::new(AddressRange::try_new(START, count).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
-        let writer = BitWriter::new(range, |address| {
+        let writer = ReadReply::new(range, |address| {
             let mut log = asked.take();
             log.push(address);
             asked.set(log);
@@ -681,7 +663,7 @@ mod tests {
     ) -> (Result<Vec<u8>, FormatError>, Vec<u16>) {
         let range = ReadRegistersRange::new(AddressRange::try_new(START, 3).unwrap()).unwrap();
         let asked = core::cell::Cell::new(Vec::new());
-        let writer = RegisterWriter::new(range, |address| {
+        let writer = ReadReply::new(range, |address| {
             let mut log = asked.take();
             log.push(address);
             asked.set(log);

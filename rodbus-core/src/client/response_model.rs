@@ -303,7 +303,7 @@ mod properties {
     use crate::app::exception::ExceptionCode;
     use crate::app::traits::Serialize;
     use crate::app::types::strategies::{packed_bits, packed_registers, values};
-    use crate::server::response::{BitWriter, RegisterWriter};
+    use crate::server::response::ReadReply;
 
     /// The kinds of request
     #[derive(Clone, Copy, Debug)]
@@ -420,7 +420,7 @@ mod properties {
         bits: Vec<bool>,
     ) -> Answered {
         let count = u16::try_from(bits.len()).unwrap();
-        let writer = BitWriter::new(read_bits_range(start, count), |address| {
+        let writer = ReadReply::new(read_bits_range(start, count), |address| {
             Ok(bits[usize::from(address.checked_sub(start).unwrap())])
         });
         Answered {
@@ -439,7 +439,7 @@ mod properties {
         values: Vec<u16>,
     ) -> Answered {
         let count = u16::try_from(values.len()).unwrap();
-        let writer = RegisterWriter::new(read_registers_range(start, count), |address| {
+        let writer = ReadReply::new(read_registers_range(start, count), |address| {
             Ok(values[usize::from(address.checked_sub(start).unwrap())])
         });
         Answered {

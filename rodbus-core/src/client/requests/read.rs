@@ -4,54 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::fmt::Display;
-
-use crate::app::error::{AduParseError, RequestError};
+use crate::app::error::RequestError;
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::{
-    display_block, AddressRange, BitIterator, ReadBitsRange, ReadRegistersRange, RegisterIterator,
-};
+use crate::app::types::{display_block, ReadRange};
 use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
 
 use scursor::{ReadCursor, WriteCursor};
-
-/// The validated range of a read, which tells the reads of bits and of registers apart
-pub(crate) trait ReadRange: Copy {
-    /// The values of a response, borrowed from its frame
-    type Iter<'a>: Iterator<Item: Display> + Copy;
-
-    /// The addresses to read
-    fn addresses(self) -> AddressRange;
-
-    /// The values from a response's byte count and the bytes that follow it
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError>;
-}
-
-impl ReadRange for ReadBitsRange {
-    type Iter<'a> = BitIterator<'a>;
-
-    fn addresses(self) -> AddressRange {
-        self.get()
-    }
-
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
-        BitIterator::parse_counted(self.get(), cursor)
-    }
-}
-
-impl ReadRange for ReadRegistersRange {
-    type Iter<'a> = RegisterIterator<'a>;
-
-    fn addresses(self) -> AddressRange {
-        self.get()
-    }
-
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
-        RegisterIterator::parse_counted(self.get(), cursor)
-    }
-}
 
 /// A read of bits or of registers, and the sink its response completes
 pub(crate) struct ReadRequest<R: ReadRange, P> {

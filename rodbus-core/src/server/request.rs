@@ -14,7 +14,7 @@ use crate::app::traits::FormatError;
 use crate::app::types::*;
 use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::frame::{FrameHeader, FrameWriter, FunctionField};
-use crate::server::response::{BitWriter, RegisterWriter};
+use crate::server::response::ReadReply;
 use crate::server::{RequestHandler, RequestKind, WriteCoils, WriteRegisters};
 
 use scursor::ReadCursor;
@@ -90,19 +90,19 @@ impl<'a> Request<'a> {
         let function = FunctionField::Valid(self.get_function());
         match self {
             Request::ReadCoils(range) => {
-                let bits = BitWriter::new(*range, |i| handler.read_coil(i));
+                let bits = ReadReply::new(*range, |i| handler.read_coil(i));
                 writer.format(header, function, &bits, level)
             }
             Request::ReadDiscreteInputs(range) => {
-                let bits = BitWriter::new(*range, |i| handler.read_discrete_input(i));
+                let bits = ReadReply::new(*range, |i| handler.read_discrete_input(i));
                 writer.format(header, function, &bits, level)
             }
             Request::ReadHoldingRegisters(range) => {
-                let registers = RegisterWriter::new(*range, |i| handler.read_holding_register(i));
+                let registers = ReadReply::new(*range, |i| handler.read_holding_register(i));
                 writer.format(header, function, &registers, level)
             }
             Request::ReadInputRegisters(range) => {
-                let registers = RegisterWriter::new(*range, |i| handler.read_input_register(i));
+                let registers = ReadReply::new(*range, |i| handler.read_input_register(i));
                 writer.format(header, function, &registers, level)
             }
             // a successful write is answered with what it wrote

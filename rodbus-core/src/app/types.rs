@@ -135,6 +135,42 @@ impl ReadRegistersRange {
     }
 }
 
+/// The validated range of a read, which tells the reads of bits and of registers apart
+pub(crate) trait ReadRange: Copy {
+    /// The values of a response, borrowed from its frame
+    type Iter<'a>: Iterator<Item: Display> + Copy;
+
+    /// The addresses to read
+    fn addresses(self) -> AddressRange;
+
+    /// The values from a response's byte count and the bytes that follow it
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError>;
+}
+
+impl ReadRange for ReadBitsRange {
+    type Iter<'a> = BitIterator<'a>;
+
+    fn addresses(self) -> AddressRange {
+        self.get()
+    }
+
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
+        BitIterator::parse_counted(self.get(), cursor)
+    }
+}
+
+impl ReadRange for ReadRegistersRange {
+    type Iter<'a> = RegisterIterator<'a>;
+
+    fn addresses(self) -> AddressRange {
+        self.get()
+    }
+
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
+        RegisterIterator::parse_counted(self.get(), cursor)
+    }
+}
+
 /// The number of bytes `count` registers take, two each
 pub(crate) fn num_bytes_for_registers(count: u16) -> usize {
     usize::from(count).saturating_mul(2)
