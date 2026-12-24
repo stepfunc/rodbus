@@ -151,7 +151,13 @@ impl ClientLoop {
         let mut client = self.framing.client(clock.now());
         // moved here, after the client, so it's dropped first even if this future is
         let mut io = io;
-        let Err(end) = self.run_client(&mut client, &mut io, clock).await;
+        // one race for the whole session, rather than one for each wait and write: the session is only
+        // ever dropped where it waits or writes
+        let end = tokio::select! {
+            biased;
+            reason = self.rx.run.stopped() => SessionEnd::Stopped(reason),
+            Err(end) = self.run_client(&mut client, &mut io, clock) => end,
+        };
         drop(io);
         client.end((&end).into());
         match end {
@@ -178,23 +184,24 @@ impl ClientLoop {
     /// Poll `client` and do the one thing it returns: write the request it offers, or wait until
     /// something ends the wait
     ///
-    /// Whatever stops the channel ends either at once. It comes first, so a channel already stopped
-    /// writes nothing more, and a write it cuts short is the last on this connection.
+    /// Whatever stops the channel ends either at once, and a write it cuts short is the last on this
+    /// connection.
     async fn step(
         &mut self,
         client: &mut Client<Promises>,
         io: &mut PhysLayer,
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
+        // [`Self::run`] sees a stop once the task is polled again. One made since, as by a callback, is
+        // seen here, before the session writes anything more
+        if let Some(reason) = self.rx.run.stop() {
+            return Err(SessionEnd::Stopped(reason));
+        }
         let decode = *self.rx.level.borrow_and_update();
         client.set_decode_level(decode);
         let request = match client.poll(clock.now()) {
             Action::Transmit { tx, .. } => {
-                tokio::select! {
-                    biased;
-                    reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
-                    result = write_from(io, decode.physical, clock, tx) => result?,
-                }
+                write_from(io, decode.physical, clock, tx).await?;
                 None
             }
             Action::Wait {
@@ -205,11 +212,8 @@ impl ClientLoop {
                 wait: Wait::Until { deadline, .. },
                 ..
             } => {
-                tokio::select! {
-                    biased;
-                    reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
-                    () = clock.sleep_until(deadline) => None,
-                }
+                clock.sleep_until(deadline).await;
+                None
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         };
@@ -222,15 +226,15 @@ impl ClientLoop {
         Ok(())
     }
 
-    /// Wait for the first of a stop, bytes to read into `read`, a request if there is room for one, a
-    /// new decode level, and the deadline. Returns the request, to send once the read no longer
+    /// Wait for the first of bytes to read into `read`, a request if there is room for one, a new
+    /// decode level, and the deadline. Returns the request, to send once the read no longer
     /// borrows the core
     ///
-    /// Biased, in a fixed order: the stop first, so nothing holds it off; the read before the queue,
-    /// so requests can't starve the peer, and before the level and the deadline, so what arrived by
-    /// its deadline counts, even if a new level comes with it. One ready request is taken with each
-    /// read, so a peer that keeps the socket readable can't starve the handles either; the next step
-    /// takes the level anyway. A dropped read loses nothing: what was read stays in the core.
+    /// Biased, in a fixed order: the read before the queue, so requests can't starve the peer, and
+    /// before the level and the deadline, so what arrived by its deadline counts, even if a new level
+    /// comes with it. One ready request is taken with each read, so a peer that keeps the socket
+    /// readable can't starve the handles either; the next step takes the level anyway. A dropped read
+    /// loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
@@ -242,7 +246,6 @@ impl ClientLoop {
         let has_room = read.has_room();
         tokio::select! {
             biased;
-            reason = self.rx.run.stopped() => Err(SessionEnd::Stopped(reason)),
             result = read_into(io, decode.physical, clock, read) => {
                 result?;
                 if has_room {
@@ -285,6 +288,8 @@ mod tests {
     use super::*;
     use crate::client::message::Promise;
     use crate::client::test_support::{self, io_error, read_coils, stop};
+    #[cfg(feature = "ffi")]
+    use crate::client::FfiChannel;
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
@@ -892,6 +897,27 @@ mod tests {
             }
         })
         .await;
+    }
+
+    // catches a session that sees a stop only once its task is polled again: the callback runs in the
+    // poll that would go on to write the request queued behind it
+    #[cfg(feature = "ffi")]
+    #[tokio::test(start_paused = true)]
+    async fn a_callback_that_disables_the_channel_ends_the_session_before_the_next_request() {
+        let (channel, mut session) = Setup::tcp().spawn();
+        let ffi = FfiChannel::new(channel.clone());
+        let param = RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT));
+        let range = AddressRange::try_new(0, 1).unwrap();
+        ffi.read_coils(param, range, move |_| channel.disable())
+            .unwrap();
+        ffi.read_coils(param, range, |_| ()).unwrap();
+
+        session.expect(&mbap(0, 1, &[1, 0, 0, 0, 1])).await;
+        session.send(&mbap(0, 1, &[1, 1, 0])).await;
+
+        let mut rest = Vec::new();
+        session.peer.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, [], "the session wrote after its stop");
     }
 
     // catches a session that ends when its decode level changes or its channel is enabled again

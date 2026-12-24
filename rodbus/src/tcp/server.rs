@@ -715,7 +715,7 @@ mod tests {
         let phys = PhysLayer::new_duplex(tokio::io::duplex(PIPE).0);
         assert_fits(
             &sessions.session(0, phys, AuthorizationType::None, control),
-            2016,
+            1904,
         );
     }
 

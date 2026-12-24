@@ -91,26 +91,13 @@ impl ServerObserver {
     }
 
     /// True once the stop was requested
-    #[cfg(feature = "serial")]
     pub(crate) fn is_stopped(&self) -> bool {
         self.stop.is_cancelled()
     }
 
-    /// Wait until the stop is requested
-    pub(crate) async fn stopped(&self) {
-        self.stop.cancelled().await;
-    }
-
-    /// Run `operation` to completion, unless the stop is requested first, in which case it's
-    /// dropped
-    pub(crate) async fn until_stopped<F: Future>(&mut self, operation: F) -> Option<F::Output> {
-        // tokio-util's `run_until_cancelled` polls the operation first, so an operation that is
-        // ready would win over a stop already requested
-        tokio::select! {
-            biased;
-            () = self.stop.cancelled() => None,
-            output = operation => Some(output),
-        }
+    /// Wait until the stop is requested, without borrowing the observer
+    pub(crate) fn stopped(&self) -> impl Future<Output = ()> + use<> {
+        self.stop.clone().cancelled_owned()
     }
 
     /// Sleep for `duration`, unless the stop is requested first
@@ -119,20 +106,17 @@ impl ServerObserver {
         &mut self,
         duration: std::time::Duration,
     ) -> Result<(), Shutdown> {
-        self.until_stopped(tokio::time::sleep(duration))
-            .await
-            .ok_or(Shutdown)
-    }
-
-    /// Wait until the handle sets a level after the one [`Self::decode`] returned, or the stop is
-    /// requested, and fail for the stop
-    pub(crate) async fn changed(&mut self) -> Result<(), Shutdown> {
         tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(Shutdown),
-            // the watch closes only with the handle, whose drop is a stop
-            changed = self.level.changed() => changed.map_err(|_| Shutdown),
+            () = tokio::time::sleep(duration) => Ok(()),
         }
+    }
+
+    /// Wait until the handle sets a level after the one [`Self::decode`] returned. Fails once the
+    /// handle is dropped, which is a stop
+    pub(crate) async fn level_changed(&mut self) -> Result<(), Shutdown> {
+        self.level.changed().await.map_err(|_| Shutdown)
     }
 }
 
