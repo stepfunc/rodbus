@@ -15,8 +15,8 @@ use rodbus::server::fuzz_modbus_role;
 /// What the harness does in one run
 #[derive(Arbitrary, Debug)]
 pub struct Case {
-    /// the fields before the extensions, which the parser skips
-    fields: Vec<Vec<u8>>,
+    /// the fields before the extensions, which the parser skips: a type and any content
+    fields: Vec<(u8, Vec<u8>)>,
     extensions: Vec<Extension>,
     /// bytes to change, each at an index
     damage: Vec<(u16, u8)>,
@@ -57,6 +57,10 @@ const UTF8_STRING: u8 = 0x0C;
 const SEQUENCE: u8 = 0x30;
 /// `[3] EXPLICIT`, the tag of the extensions
 const EXTENSIONS: u8 = 0xA3;
+
+/// The tags of the fields before the extensions: the version, the serial number, names and such, and the
+/// issuer's and the subject's unique identifiers
+const FIELDS: [u8; 5] = [0xA0, INTEGER, SEQUENCE, 0x81, 0x82];
 
 /// `content` in DER with `tag`
 fn der(tag: u8, content: &[u8]) -> Vec<u8> {
@@ -113,7 +117,8 @@ impl Extension {
 
 impl Case {
     fn certificate(&self) -> Vec<u8> {
-        let mut fields: Vec<u8> = self.fields.iter().flat_map(|x| der(INTEGER, x)).collect();
+        let field = |(tag, content): &(u8, Vec<u8>)| der(FIELDS[usize::from(tag % 5)], content);
+        let mut fields: Vec<u8> = self.fields.iter().flat_map(field).collect();
         let extensions: Vec<u8> = self.extensions.iter().flat_map(Extension::der).collect();
         fields.extend(der(EXTENSIONS, &der(SEQUENCE, &extensions)));
         let algorithm = der(SEQUENCE, &[]);
