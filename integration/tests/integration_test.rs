@@ -38,14 +38,8 @@ struct ClientStateListener {
 }
 
 impl Listener<ClientState> for ClientStateListener {
-    fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
-        let update = {
-            let tx = self.tx.clone();
-            async move {
-                let _ = tx.send(value).await;
-            }
-        };
-        MaybeAsync::asynchronous(update)
+    async fn update(&mut self, value: ClientState) {
+        let _ = self.tx.send(value).await;
     }
 }
 
@@ -135,9 +129,7 @@ async fn test_requests_and_responses() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let listener = ClientStateListener { tx };
 
-    let (channel, task) = TcpClient::new(addr.into())
-        .listener(Box::new(listener))
-        .task();
+    let (channel, task) = TcpClient::new(addr.into()).listener(listener).task();
     tokio::spawn(task.run());
 
     channel.enable();

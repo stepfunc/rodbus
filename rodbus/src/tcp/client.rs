@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::{Channel, ClientState, HostAddr, Listener, NullListener};
+use crate::client::{BoxedListener, Channel, ClientState, HostAddr};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
@@ -23,7 +23,7 @@ use std::time::Duration;
 pub(crate) struct TcpClientConfig {
     pub(crate) connection: TcpTaskConnectionHandler,
     pub(crate) retry: Box<dyn RetryStrategy>,
-    pub(crate) listener: Box<dyn Listener<ClientState>>,
+    pub(crate) listener: Option<Box<dyn BoxedListener<ClientState>>>,
     pub(crate) channel_logging: ChannelLoggingMode,
     pub(crate) max_queued_requests: NonZeroUsize,
     pub(crate) decode_level: DecodeLevel,
@@ -36,7 +36,7 @@ impl TcpClientConfig {
         Self {
             connection: TcpTaskConnectionHandler::Tcp,
             retry: default_retry_strategy(),
-            listener: NullListener::create(),
+            listener: None,
             channel_logging: ChannelLoggingMode::default(),
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
             decode_level: DecodeLevel::default(),
@@ -159,8 +159,7 @@ impl<C: Connect> Connection for TcpConnection<C> {
 #[cfg(test)]
 pub(crate) mod test_util {
     use super::*;
-    use crate::client::TcpClient;
-    use crate::maybe_async::MaybeAsync;
+    use crate::client::{Listener, TcpClient};
     use crate::tcp::accept::test_util::{Fault, PIPE};
     use crate::Period;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -259,9 +258,8 @@ pub(crate) mod test_util {
     }
 
     impl Listener<ClientState> for Recorder {
-        fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: ClientState) {
             self.tx.send(Event::State(value)).ok();
-            MaybeAsync::ready(())
         }
     }
 
@@ -296,11 +294,9 @@ pub(crate) mod test_util {
 mod tests {
     use super::*;
     use crate::client::message::{Promise, Request};
-
     use crate::client::test_support::{read_coils, Completions};
-    use crate::client::TcpClient;
+    use crate::client::{Listener, TcpClient};
     use crate::common::test_support::{assert_default_retry, decode_every_layer};
-    use crate::maybe_async::MaybeAsync;
     use crate::tcp::accept::test_util::Fault;
     use crate::{Period, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
@@ -317,28 +313,23 @@ mod tests {
     }
 
     impl Listener<ClientState> for StateRecorder {
-        fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: ClientState) {
             self.tx.send(value).ok();
-            MaybeAsync::ready(())
         }
     }
 
     /// Holds the task in the update to `Shutdown` until released
     struct HoldingListener {
         tx: tokio::sync::mpsc::UnboundedSender<ClientState>,
-        release: Option<tokio::sync::oneshot::Receiver<()>>,
+        release: tokio::sync::oneshot::Receiver<()>,
     }
 
     impl Listener<ClientState> for HoldingListener {
-        fn update(&mut self, value: ClientState) -> MaybeAsync<()> {
+        async fn update(&mut self, value: ClientState) {
             self.tx.send(value).ok();
-            if value != ClientState::Shutdown {
-                return MaybeAsync::ready(());
+            if value == ClientState::Shutdown {
+                (&mut self.release).await.ok();
             }
-            let release = self.release.take().unwrap();
-            MaybeAsync::asynchronous(async move {
-                release.await.ok();
-            })
         }
     }
 
@@ -520,7 +511,7 @@ mod tests {
                 .select(in_memory())
                 .retry(Box::new(recorder.clone()))
                 .max_response_timeouts(NonZeroUsize::MIN)
-                .listener(Box::new(recorder));
+                .listener(recorder);
             let (channel, task) = test_util::memory_channel(connector, client);
             tokio::spawn(task);
             Self {
@@ -721,7 +712,7 @@ mod tests {
         };
         let mut setters: Vec<Setter> = vec![
             |client, recorder| client.retry(Box::new(recorder.clone())),
-            |client, recorder| client.listener(Box::new(recorder.clone())),
+            |client, recorder| client.listener(recorder.clone()),
             |client, _| client.decode_level(decode_every_layer()),
             |client, _| client.connect_timeout(CONNECT),
             |client, _| client.max_queued_requests(QUEUED),
@@ -749,7 +740,10 @@ mod tests {
                 Period::saturating(FAILED)
             );
             assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
-            task.listener.update(ClientState::Connected).get().await;
+            task.listener
+                .unwrap()
+                .update_boxed(ClientState::Connected)
+                .await;
             assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
             setters.reverse();
         }
@@ -760,7 +754,7 @@ mod tests {
         crate::common::test_support::watchdog(async {
             let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
             // the channel is never enabled, so the host is never dialed
-            let (channel, task) = in_memory().listener(Box::new(StateRecorder { tx })).task();
+            let (channel, task) = in_memory().listener(StateRecorder { tx }).task();
             let task = tokio::spawn(task.run());
 
             assert_eq!(states.recv().await, Some(ClientState::Disabled));
@@ -781,7 +775,7 @@ mod tests {
         crate::common::test_support::watchdog(async {
             let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
             let (recorder, mut events) = Recorder::new();
-            let client = in_memory().listener(Box::new(recorder));
+            let client = in_memory().listener(recorder);
             let (channel, task) = test_util::memory_channel(connector, client);
             channel.enable();
             channel.shutdown();
@@ -806,7 +800,7 @@ mod tests {
                 connector,
                 in_memory()
                     .retry(Box::new(NeverRetry))
-                    .listener(Box::new(StateRecorder { tx })),
+                    .listener(StateRecorder { tx }),
             );
             let task = tokio::spawn(task);
             channel.enable();
@@ -842,10 +836,8 @@ mod tests {
     ) {
         let (connector, peers) = test_util::MemoryConnector::new(Vec::new());
         let (tx, states) = tokio::sync::mpsc::unbounded_channel();
-        let (channel, task) = test_util::memory_channel(
-            connector,
-            in_memory().listener(Box::new(StateRecorder { tx })),
-        );
+        let (channel, task) =
+            test_util::memory_channel(connector, in_memory().listener(StateRecorder { tx }));
         (channel, tokio::spawn(task), states, peers)
     }
 
@@ -949,10 +941,10 @@ mod tests {
 
             let (channel, task) = test_util::memory_channel(
                 connector,
-                in_memory().listener(Box::new(HoldingListener {
+                in_memory().listener(HoldingListener {
                     tx,
-                    release: Some(release_rx),
-                })),
+                    release: release_rx,
+                }),
             );
             let task = tokio::spawn(task);
             channel.enable();
@@ -1032,7 +1024,7 @@ mod tests {
                 in_memory()
                     .tls(client_config(MinTlsVersion::V1_2))
                     .retry(Box::new(NeverRetry))
-                    .listener(Box::new(StateRecorder { tx })),
+                    .listener(StateRecorder { tx }),
             );
             tokio::spawn(task);
             channel.enable();
@@ -1066,7 +1058,7 @@ mod tests {
                 let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
                 let (channel, task) = TcpClient::new(addr.into())
                     .tls(client_config(MinTlsVersion::V1_2))
-                    .listener(Box::new(StateRecorder { tx }))
+                    .listener(StateRecorder { tx })
                     .task();
                 tokio::spawn(task.run());
                 channel.enable();

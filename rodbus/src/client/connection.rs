@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use crate::client::run_state::StopReason;
 use crate::client::task::{ClientLoop, SessionEnd};
-use crate::client::{ClientState, Listener};
+use crate::client::{BoxedListener, ClientState};
 use crate::common::phys::PhysLayer;
 use crate::retry::RetryStrategy;
 
@@ -43,7 +43,7 @@ pub(crate) struct ChannelTask<C: Connection> {
     pub(crate) retry: Box<dyn RetryStrategy>,
     /// runs the channel's sessions and answers its handles in between
     pub(crate) client_loop: ClientLoop,
-    pub(crate) listener: Box<dyn Listener<C::State>>,
+    pub(crate) listener: Option<Box<dyn BoxedListener<C::State>>>,
 }
 
 impl<C: Connection> ChannelTask<C> {
@@ -118,8 +118,8 @@ impl<C: Connection> ChannelTask<C> {
     }
 
     async fn tell(&mut self, state: ClientState) {
-        if let Some(state) = C::state(state) {
-            self.listener.update(state).get().await;
+        if let (Some(listener), Some(state)) = (&mut self.listener, C::state(state)) {
+            listener.update_boxed(state).await;
         }
     }
 }

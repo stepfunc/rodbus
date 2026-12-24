@@ -16,7 +16,7 @@ use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
 use crate::client::task::{ClientFraming, ClientLoop};
-use crate::client::{Channel, ClientState, ClientTask, Listener, NullListener, PortState};
+use crate::client::{BoxedListener, Channel, ClientState, ClientTask, Listener, PortState};
 use crate::retry::{default_retry_strategy, RetryStrategy};
 
 /// A Modbus RTU client on a serial port
@@ -43,7 +43,7 @@ pub struct RtuClient {
     path: String,
     settings: SerialSettings,
     retry: Box<dyn RetryStrategy>,
-    listener: Box<dyn Listener<PortState>>,
+    listener: Option<Box<dyn BoxedListener<PortState>>>,
     decode: DecodeLevel,
     max_queued_requests: NonZeroUsize,
 }
@@ -56,7 +56,7 @@ impl RtuClient {
             path: path.into(),
             settings,
             retry: default_retry_strategy(),
-            listener: NullListener::create(),
+            listener: None,
             decode: DecodeLevel::default(),
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
         }
@@ -75,8 +75,8 @@ impl RtuClient {
     ///
     /// Note: defaults to none
     #[must_use]
-    pub fn listener(mut self, listener: Box<dyn Listener<PortState>>) -> Self {
-        self.listener = listener;
+    pub fn listener<L: Listener<PortState> + 'static>(mut self, listener: L) -> Self {
+        self.listener = Some(Box::new(listener));
         self
     }
 
@@ -195,7 +195,6 @@ mod tests {
 
     use crate::client::RequestParam;
     use crate::common::test_support::{assert_default_retry, decode_every_layer, rtu, watchdog};
-    use crate::maybe_async::MaybeAsync;
     use crate::{AddressRange, Indexed, Period, UnitId};
 
     use super::*;
@@ -212,9 +211,8 @@ mod tests {
     }
 
     impl Listener<PortState> for StateRecorder {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
+        async fn update(&mut self, state: PortState) {
             self.states.send(state).ok();
-            MaybeAsync::ready(())
         }
     }
 
@@ -225,7 +223,7 @@ mod tests {
         let (strategy, mut retry) = RecordingRetry::boxed();
         let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
             .retry(strategy)
-            .listener(Box::new(StateRecorder { states: states_tx }))
+            .listener(StateRecorder { states: states_tx })
             .task();
         tokio::spawn(task.run());
 
@@ -256,7 +254,7 @@ mod tests {
         for reversed in [false, true] {
             let (retry, mut retry_calls) = RecordingRetry::boxed();
             let (states_tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-            let listener = Box::new(StateRecorder { states: states_tx });
+            let listener = StateRecorder { states: states_tx };
             let client = RtuClient::new(PATH, other_settings());
             let client = if reversed {
                 client
@@ -279,7 +277,7 @@ mod tests {
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             task.retry.reset();
             assert_eq!(retry_calls.try_recv(), Ok(RetryCall::Reset));
-            task.listener.update(PortState::Open).get().await;
+            task.listener.unwrap().update_boxed(PortState::Open).await;
             assert_eq!(states.try_recv(), Ok(PortState::Open));
         }
     }
@@ -353,9 +351,8 @@ mod tests {
     }
 
     impl Listener<PortState> for PortWatcher {
-        fn update(&mut self, state: PortState) -> MaybeAsync<()> {
+        async fn update(&mut self, state: PortState) {
             self.states.send((state, PeerView::of(&mut self.peer))).ok();
-            MaybeAsync::ready(())
         }
     }
 
@@ -399,10 +396,10 @@ mod tests {
             let (strategy, retry) = RecordingRetry::boxed();
             let (channel, task) = RtuClient::new(UNOPENABLE, SerialSettings::default())
                 .retry(strategy)
-                .listener(Box::new(PortWatcher {
+                .listener(PortWatcher {
                     states: states_tx,
                     peer,
-                }))
+                })
                 .build();
             channel.enable();
             let mut task = ChannelTask {

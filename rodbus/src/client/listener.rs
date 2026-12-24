@@ -4,33 +4,42 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::MaybeAsync;
+use std::future::Future;
+use std::pin::Pin;
 
-/// Generic listener type that can be invoked multiple times
+/// Told each new state of a client's connection or serial port
+///
+/// Implement [`update`](Self::update) as an `async fn`:
+///
+/// ```
+/// use rodbus::client::{ClientState, Listener};
+///
+/// struct PrintState;
+///
+/// impl Listener<ClientState> for PrintState {
+///     async fn update(&mut self, state: ClientState) {
+///         println!("client state: {state:?}");
+///     }
+/// }
+/// ```
 pub trait Listener<T>: Send {
     /// Inform the listener that the value has changed
     ///
-    /// The task delivering the update awaits the returned [`MaybeAsync`], so an implementation
-    /// that never completes stalls that task, even once it is asked to shut down. This includes
-    /// the terminal update delivered while shutting down, which the task awaits before it finishes:
-    /// a listener that never completes an update keeps the task alive indefinitely.
-    fn update(&mut self, value: T) -> MaybeAsync<()>;
+    /// The client's task waits for the update to complete, so one that never does stalls the client,
+    /// even once it is asked to shut down. This includes the last update, of the shutdown itself.
+    fn update(&mut self, value: T) -> impl Future<Output = ()> + Send;
 }
 
-/// Listener that does nothing
-#[derive(Copy, Clone)]
-pub(crate) struct NullListener;
-
-impl NullListener {
-    /// Create a `Box<dyn Listener<T>>` that does nothing
-    pub(crate) fn create<T>() -> Box<dyn Listener<T>> {
-        Box::new(NullListener)
-    }
+/// A [`Listener`] as a trait object, so that a client's type doesn't name its listener's
+///
+/// Each update allocates its future, which is rare enough: a state changes when a connection does.
+pub(crate) trait BoxedListener<T>: Send {
+    fn update_boxed(&mut self, value: T) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
-impl<T> Listener<T> for NullListener {
-    fn update(&mut self, _value: T) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+impl<T: 'static, L: Listener<T>> BoxedListener<T> for L {
+    fn update_boxed(&mut self, value: T) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(self.update(value))
     }
 }
 
