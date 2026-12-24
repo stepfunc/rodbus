@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::vec::Vec;
 use core::fmt::Display;
 
 use crate::app::bits::num_bytes_for_bits;
@@ -289,18 +288,6 @@ impl<'a> RegisterIterator<'a> {
         Ok(Self::new(range, bytes))
     }
 
-    /// The registers not yet yielded, several times faster than collecting them one at a time
-    pub fn into_vec(self) -> Vec<Indexed<u16>> {
-        let AddressIterator { next, left } = self.addresses;
-        let (values, _) = self.bytes.as_chunks();
-        // both sides of the zip know their length, so nothing is checked for each register
-        (0..left)
-            .zip(values)
-            // wraps only after 0xFFFF, when none are left
-            .map(|(i, value)| Indexed::new(next.wrapping_add(i), u16::from_be_bytes(*value)))
-            .collect()
-    }
-
     /// The range and the values, as `level` logs them
     pub(crate) fn display(self, level: AppDecodeLevel) -> impl Display + 'a {
         display_block(level, self.range, self)
@@ -357,6 +344,18 @@ impl<'a> Iterator for RegisterIterator<'a> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.addresses.size_hint()
+    }
+
+    /// The same as the provided method, but both sides of the zip know their length, so nothing is
+    /// checked for each register
+    fn collect<B: FromIterator<Self::Item>>(self) -> B {
+        let AddressIterator { next, left } = self.addresses;
+        let (values, _) = self.bytes.as_chunks();
+        (0..left)
+            .zip(values)
+            // wraps only after 0xFFFF, when none are left
+            .map(|(i, value)| Indexed::new(next.wrapping_add(i), u16::from_be_bytes(*value)))
+            .collect()
     }
 }
 
@@ -907,6 +906,18 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_full_read_up_to_the_last_address_is_collected() {
+        let range = AddressRange::try_new(0xFFFF - 124, 125).unwrap();
+        let bytes: Vec<u8> = (0..125u16).flat_map(u16::to_be_bytes).collect();
+        let registers: Vec<_> = RegisterIterator::new(range, &bytes).collect();
+        let expected: Vec<_> = (0xFFFF - 124..=0xFFFF)
+            .zip(0..)
+            .map(Indexed::from)
+            .collect();
+        assert_eq!(registers, expected);
+    }
+
     mod properties {
         use proptest::prelude::*;
 
@@ -1002,7 +1013,7 @@ mod tests {
             }
 
             #[test]
-            fn a_vec_holds_the_registers_not_yet_yielded(
+            fn the_registers_not_yet_yielded_are_collected(
                 (range, bytes) in ranges_and_bytes(1..=125, 16),
                 yielded in 0..=126usize,
             ) {
@@ -1012,7 +1023,7 @@ mod tests {
                     .into_iter()
                     .skip(yielded)
                     .collect();
-                prop_assert_eq!(registers.into_vec(), expected);
+                prop_assert_eq!(registers.collect::<Vec<_>>(), expected);
             }
         }
     }

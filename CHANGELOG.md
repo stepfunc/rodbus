@@ -42,7 +42,6 @@
 * :star: `TcpClient` and `RtuClient` build Rust clients with optional settings and return a `Channel` and a `ClientTask` that runs in the client's tracing span. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 * :star: `TcpClient::connect_timeout` limits how long a client tries to connect to each address of its host. Without it, the operating system sets the limit, as before. See [#418](https://github.com/stepfunc/rodbus/issues/418).
 * :star: Bindings: `WriteResult` has a value for a write that failed, `failure_init`, which the client receives as `SERVER_DEVICE_FAILURE`. See [#424](https://github.com/stepfunc/rodbus/issues/424).
-* :star: `RegisterIterator::into_vec` collects the registers of a read faster than `collect()`, and `Channel` uses it. See [#502](https://github.com/stepfunc/rodbus/pull/502).
 * :star: `BadIpv4Wildcard` implements `Display` and `std::error::Error`. See [#458](https://github.com/stepfunc/rodbus/pull/458).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
@@ -61,6 +60,7 @@
 * :wrench: A TCP or TLS client's transaction ids start at 0 on each connection instead of counting on from the last one. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :wrench: A client's logs name its endpoint as `host:port`, with an IPv6 address in brackets, in its span and in `HostAddr`'s `Display`. Disabling or shutting down a client no longer logs warnings. A TLS client logs that it connected once the handshake is done, and logs a handshake that times out once, at the level of any other failed attempt, instead of as a warning. See [#459](https://github.com/stepfunc/rodbus/pull/459).
 * :wrench: A client logs an exception response at the Info level when application decoding is on, instead of always at Debug. Frame decoding shows the PDU of a frame that is sent, as it does for one that is received, instead of the whole frame. See [#484](https://github.com/stepfunc/rodbus/pull/484).
+* :wrench: A client reads registers with fewer instructions, and so does an application that collects a `RegisterIterator`. See [#502](https://github.com/stepfunc/rodbus/pull/502).
 * :wrench: `default_retry_strategy()` waits at most 10 seconds between attempts instead of 60. `RtuServer` uses it too. The bindings' default was already 10 seconds. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 * :wrench: The log line that ends a client's or a server's session gives the whole I/O error, such as a TLS alert that refuses the client's certificate, instead of only its kind. A failed TLS handshake no longer repeats the client's endpoint, which its span names. See [#489](https://github.com/stepfunc/rodbus/pull/489).
 
