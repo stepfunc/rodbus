@@ -15,8 +15,6 @@ use crate::app::period::Period;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
 use crate::client::requests::read::ReadRequest;
-use crate::client::requests::read_bits::Bits;
-use crate::client::requests::read_registers::Registers;
 use crate::client::requests::write::WriteRequest;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
@@ -48,10 +46,10 @@ impl<S: Completions> core::fmt::Debug for Request<S> {
 
 /// What a request asks for, by its function, and the sink that completes it
 pub(crate) enum RequestDetails<S: Completions> {
-    ReadCoils(ReadRequest<Bits, S::Bits>),
-    ReadDiscreteInputs(ReadRequest<Bits, S::Bits>),
-    ReadHoldingRegisters(ReadRequest<Registers, S::Registers>),
-    ReadInputRegisters(ReadRequest<Registers, S::Registers>),
+    ReadCoils(ReadRequest<ReadBitsRange, S::Bits>),
+    ReadDiscreteInputs(ReadRequest<ReadBitsRange, S::Bits>),
+    ReadHoldingRegisters(ReadRequest<ReadRegistersRange, S::Registers>),
+    ReadInputRegisters(ReadRequest<ReadRegistersRange, S::Registers>),
     WriteSingleCoil(WriteRequest<Indexed<bool>, S::Sink<Indexed<bool>>>),
     WriteSingleRegister(WriteRequest<Indexed<u16>, S::Sink<Indexed<u16>>>),
     WriteMultipleCoils(WriteRequest<LimitedWrite<bool>, S::Sink<AddressRange>>),
@@ -324,11 +322,11 @@ impl<S: Completions> Loggable for RequestDetails<S> {
     ) -> core::fmt::Result {
         match self {
             RequestDetails::ReadCoils(details) | RequestDetails::ReadDiscreteInputs(details) => {
-                write!(f, "{}", details.request.get())
+                write!(f, "{}", details.range.get())
             }
             RequestDetails::ReadHoldingRegisters(details)
             | RequestDetails::ReadInputRegisters(details) => {
-                write!(f, "{}", details.request.get())
+                write!(f, "{}", details.range.get())
             }
             RequestDetails::WriteSingleCoil(details) => write!(f, "{}", details.request),
             RequestDetails::WriteSingleRegister(details) => write!(f, "{}", details.request),

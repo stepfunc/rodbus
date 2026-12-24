@@ -9,55 +9,69 @@ use core::fmt::Display;
 use crate::app::error::{AduParseError, RequestError};
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::AddressRange;
+use crate::app::types::{
+    display_block, AddressRange, BitIterator, ReadBitsRange, ReadRegistersRange, RegisterIterator,
+};
 use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
 
 use scursor::{ReadCursor, WriteCursor};
 
-/// What tells the reads of bits and of registers apart: the range a request may read, the
-/// values the response holds, and how they are parsed and logged
-pub(crate) trait ReadKind {
-    /// The validated range a request reads
-    type Range: Copy;
+/// The validated range of a read, which tells the reads of bits and of registers apart
+pub(crate) trait ReadRange: Copy {
     /// The values of a response, borrowed from its frame
-    type Iter<'a>: Copy;
+    type Iter<'a>: Iterator<Item: Display> + Copy;
 
-    /// The addresses `range` reads
-    fn addresses(range: Self::Range) -> AddressRange;
+    /// The addresses to read
+    fn addresses(self) -> AddressRange;
 
-    /// The values of `range` from a response's byte count and the bytes that follow it
-    fn parse<'a>(
-        range: AddressRange,
-        cursor: &'a mut ReadCursor,
-    ) -> Result<Self::Iter<'a>, AduParseError>;
-
-    /// The values as the decode level logs them
-    ///
-    /// Implementations name the iterator `Self::Iter<'_>`, as here: its lifetime then appears only
-    /// in a projection on both sides, which the returned `impl Display` needs to match
-    fn display(level: AppDecodeLevel, iter: Self::Iter<'_>) -> impl Display;
+    /// The values from a response's byte count and the bytes that follow it
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError>;
 }
 
-/// A read of bits or of registers, and the sink its response completes
-pub(crate) struct ReadRequest<K: ReadKind, P> {
-    pub(crate) request: K::Range,
-    sink: P,
-}
+impl ReadRange for ReadBitsRange {
+    type Iter<'a> = BitIterator<'a>;
 
-impl<K: ReadKind, P> ReadRequest<K, P> {
-    pub(crate) fn new(request: K::Range, sink: P) -> Self {
-        Self { request, sink }
+    fn addresses(self) -> AddressRange {
+        self.get()
+    }
+
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
+        BitIterator::parse_counted(self.get(), cursor)
     }
 }
 
-impl<K, P> ReadRequest<K, P>
+impl ReadRange for ReadRegistersRange {
+    type Iter<'a> = RegisterIterator<'a>;
+
+    fn addresses(self) -> AddressRange {
+        self.get()
+    }
+
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
+        RegisterIterator::parse_counted(self.get(), cursor)
+    }
+}
+
+/// A read of bits or of registers, and the sink its response completes
+pub(crate) struct ReadRequest<R: ReadRange, P> {
+    pub(crate) range: R,
+    sink: P,
+}
+
+impl<R: ReadRange, P> ReadRequest<R, P> {
+    pub(crate) fn new(range: R, sink: P) -> Self {
+        Self { range, sink }
+    }
+}
+
+impl<R, P> ReadRequest<R, P>
 where
-    K: ReadKind,
-    P: for<'a> Complete<Result<K::Iter<'a>, RequestError>>,
+    R: ReadRange,
+    P: for<'a> Complete<Result<R::Iter<'a>, RequestError>>,
 {
     pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-        K::addresses(self.request).serialize(cursor)
+        self.range.addresses().serialize(cursor)
     }
 
     pub(crate) fn fail(self, err: RequestError) {
@@ -72,11 +86,15 @@ where
         function: FunctionCode,
         decode: AppDecodeLevel,
     ) -> Result<(), RequestError> {
-        let response = K::parse(K::addresses(self.request), &mut cursor).map_err(Into::into);
+        let response = self.range.parse(&mut cursor).map_err(Into::into);
 
         if let Ok(values) = response {
             if decode.enabled() {
-                info!("PDU RX - {} {}", function, K::display(decode, values));
+                info!(
+                    "PDU RX - {} {}",
+                    function,
+                    display_block(decode, self.range.addresses(), values)
+                );
             }
         }
 
