@@ -14,6 +14,7 @@
     clippy::not_unsafe_ptr_arg_deref,
     clippy::uninlined_format_args,
     unused_variables,
+    clippy::too_many_arguments,
     dead_code
 )]
 // ^ these lints don't matter in the generated code

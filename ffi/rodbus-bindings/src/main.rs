@@ -9,13 +9,14 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
         .init();
 
-    let library = rodbus_schema::build_lib().unwrap();
+    let library =
+        rodbus_schema::build_lib().map_err(|err| anyhow::anyhow!("invalid schema: {err}"))?;
 
     let builder_settings = oo_bindgen::cli::BindingBuilderSettings {
         ffi_target_name: "rodbus-ffi-c",
@@ -27,5 +28,5 @@ fn main() {
         library: Rc::new(library),
     };
 
-    oo_bindgen::cli::run(builder_settings);
+    oo_bindgen::cli::run(builder_settings)
 }

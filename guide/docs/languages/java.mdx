@@ -7,7 +7,7 @@ slug: /java
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
 
-The Java bindings are distributed as a JAR targeting Java 8. Native libraries for multiple platforms are embedded in the JAR's `resources` directory. The
+The Java bindings are distributed as a JAR targeting Java 17. Native libraries for multiple platforms are embedded in the JAR's `resources` directory. The
 correct native library will automatically load during static initialization. These native libraries wrap the underlying C API with a thin layer of
 [JNI](https://docs.oracle.com/javase/8/docs/technotes/guides/jni/).
 
@@ -76,7 +76,7 @@ Java is an object-oriented language that supports all the abstract patterns mode
 C API errors are transformed into exceptions containing the error enum. The exception class inherits from `RuntimeException`.
 
 :::warning
-Uncaught exceptions thrown in callbacks will terminate the program. Always wrap your callback logic using `try/catch` syntax if there's a possibility the callback will throw.
+If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library: a write handler answers with `SERVER_DEVICE_FAILURE`, and an authorization handler with `DENY`. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators
@@ -92,11 +92,12 @@ Each field has a `with<FieldName>` method that sets the field and returns the st
 ### Classes
 
 Classes are mapped to Java classes. They have a private pointer to the underlying native resource. There are two types of generated classes in Java:
-* Generated classes that only have a `finalize` method: These are automatically garbage collected, while native resources are deallocated in the class's finalize method. These are
+* Generated classes without a `shutdown()` method: their native resources are released once the garbage collector finds them unreachable. These are
 short-lived objects such as `DeviceMap` and `AddressFilter`.
-* Generated classes that also provide a public `shutdown()` method to proactively release native resources: These represent long-lived resources such as `Runtime`, `ClientChannel`, or `Server`.
-They map to an asynchronous Rust task executing on the Tokio runtime. The `shutdown()` method lets you precisely control when the resource/task will stop. The garbage collector also
-shuts them down, so keep a reference to them for as long as they should run.
+* Generated classes that also provide a public `shutdown()` method: `Runtime`, `ClientChannel` and `Server`. They map to asynchronous Rust tasks executing on the Tokio
+runtime, and `shutdown()` stops them when you choose. Afterwards, a request on a `ClientChannel` throws a `ParamException` with `ParamError.SHUTDOWN`, `Server.updateDatabase()` still works, and
+calling `shutdown()`, `enable()`, `disable()` or `setDecodeLevel()` has no effect. Garbage collection also stops the object, so keep a reference to it for as long as it should run,
+including while a request is pending.
 
 ### Asynchronous methods
 

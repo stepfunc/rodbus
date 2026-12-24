@@ -18,6 +18,7 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
+anyhow = "1"
 oo-bindgen = { workspace = true }
 rodbus-schema = { path = "../rodbus-schema" }
 tracing = { workspace = true }

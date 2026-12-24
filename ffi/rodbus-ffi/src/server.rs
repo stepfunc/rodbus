@@ -276,7 +276,7 @@ fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::Pa
 /// Bind `server` and spawn its task, which serves `endpoints` in up to `max_sessions` sessions,
 /// where zero is treated as one
 fn spawn_tcp_server(
-    runtime: &crate::Runtime,
+    runtime: &crate::RuntimeHandle,
     server: TcpServer,
     max_sessions: u16,
     endpoints: &mut crate::DeviceMap,
@@ -294,7 +294,6 @@ fn spawn_tcp_server(
     };
 
     let inner = runtime
-        .handle()
         .block_on(create_server)?
         .map_err(|_| ffi::ParamError::ServerBindError)?;
 
@@ -311,7 +310,7 @@ pub(crate) unsafe fn server_create_tcp(
     endpoints: *mut crate::DeviceMap,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
@@ -319,7 +318,7 @@ pub(crate) unsafe fn server_create_tcp(
     let server = TcpServer::new(address)
         .filter(filter.into())
         .decode_level(decode_level.into());
-    spawn_tcp_server(runtime, server, max_sessions, endpoints)
+    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
 }
 
 #[cfg(not(feature = "serial"))]
@@ -343,25 +342,16 @@ pub(crate) unsafe fn server_create_rtu(
     endpoints: *mut crate::DeviceMap,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let handler_map = endpoints.take();
-
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-
     let (handle, task) = RtuServer::new(path.to_string_lossy(), serial_params.into())
         .retry(retry.into())
         .decode_level(decode_level.into())
-        .task(handler_map.clone());
-    tokio::spawn(task.run());
+        .task(endpoints.inner.clone());
+    runtime.spawn(task.run())?;
 
-    let server_handle = Server {
-        inner: handle,
-        map: handler_map,
-    };
-
-    Ok(Box::into_raw(Box::new(server_handle)))
+    let map = endpoints.take();
+    Ok(Box::into_raw(Box::new(Server { inner: handle, map })))
 }
 
 pub(crate) unsafe fn server_create_tls(
@@ -443,7 +433,7 @@ pub(crate) unsafe fn server_create_tls_impl(
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     use std::path::Path;
 
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
@@ -479,12 +469,18 @@ pub(crate) unsafe fn server_create_tls_impl(
         }
         None => server.tls(tls_config),
     };
-    spawn_tcp_server(runtime, server, max_sessions, endpoints)
+    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {
     if !server.is_null() {
         drop(Box::from_raw(server));
+    }
+}
+
+pub(crate) unsafe fn server_shutdown(server: *mut crate::Server) {
+    if let Some(server) = server.as_ref() {
+        server.inner.shutdown();
     }
 }
 

@@ -87,18 +87,19 @@ a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter err
 :::
 
 :::warning
-Shutting down a server in the bindings frees it, without waiting for a callback that is running. Don't use the server after that,
-not even from such a callback.
+In C and C++, destroying a server or a client channel frees it without waiting for a callback that is running. Don't use it after
+that, not even from such a callback. Shutting it down doesn't free it.
 :::
 
 ## Shutdown
 
 Shutting down the runtime is typically one of the last operations your program should perform before exiting. The call
-to shutdown is synchronous. When it completes you are assured there are no longer any tasks running and all of the Tokio
-worker threads have been joined.
+to shutdown is synchronous and, unless you set a shutdown timeout, when it completes you are assured there are no longer any
+tasks running and all of the Tokio worker threads have been joined.
 
 :::warning
-Never shut down the runtime from within a callback. It can abort your process.
+Don't shut down the runtime from within a callback. The bindings refuse it there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
+callback runs on one of the threads that the shutdown would wait for.
 :::
 
 :::warning
@@ -111,6 +112,9 @@ time limit on shutdown. Call this method immediately after creating the Runtime.
 **Shutting down with a timeout can leak memory**, because worker threads that haven't stopped when the timeout occurs are left running. Only
 use this method if you are exiting the process anyway.
 :::
+
+In the bindings, client channels and servers outlive the runtime they were created on, and behave as if they had been shut down.
+Creating a new one on it fails with `RUNTIME_DESTROYED`.
 
 ### Shutdown examples
 
@@ -148,7 +152,7 @@ The runtime shuts down when the `Runtime` object is destroyed, for example when 
 ```
 
 :::note
-If you don't call `shutdown()` before exiting, the JVM will shutdown the runtime in its finalize method. However, garbage collection is not deterministic, so your program may never properly exit. Make sure you explicitly shut down the runtime before exiting.
+If you don't call `shutdown()`, the runtime shuts down once the garbage collector finds it unreachable. That isn't deterministic, so your program may never properly exit. Make sure you explicitly shut down the runtime before exiting.
 :::
 
 </TabItem>
@@ -159,7 +163,7 @@ If you don't call `shutdown()` before exiting, the JVM will shutdown the runtime
 ```
 
 :::note
-If you don't call `Shutdown` before exiting, the .NET runtime will shut down the runtime in its finalizer (also called the destructor). Again, you should explicitly shut down the runtime before exiting instead of relying on this behavior.
+If you don't call `Shutdown`, the runtime shuts down once the garbage collector finds it unreachable, which may never happen. Explicitly shut down the runtime before exiting instead of relying on this behavior.
 :::
 
 </TabItem>

@@ -45,16 +45,14 @@ fn at_least_one(max_queued_requests: u16) -> NonZeroUsize {
 
 /// Spawn the task of `client` and wrap its channel
 fn spawn_channel(
-    runtime: &crate::Runtime,
+    runtime: &crate::RuntimeHandle,
     (channel, task): (Channel, ClientTask),
-) -> *mut crate::ClientChannel {
-    // enter the runtime context so we can spawn
-    let _enter = runtime.enter();
-    tokio::spawn(task.run());
+) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
+    runtime.spawn(task.run())?;
 
-    Box::into_raw(Box::new(ClientChannel {
+    Ok(Box::into_raw(Box::new(ClientChannel {
         inner: FfiChannel::new(channel),
-    }))
+    })))
 }
 
 pub(crate) unsafe fn client_channel_create_tcp(
@@ -66,7 +64,7 @@ pub(crate) unsafe fn client_channel_create_tcp(
     decode_level: ffi::DecodeLevel,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
 
     let client = TcpClient::new(get_host_addr(host, port)?)
         .max_queued_requests(at_least_one(max_queued_requests))
@@ -74,7 +72,7 @@ pub(crate) unsafe fn client_channel_create_tcp(
         .decode_level(decode_level.into())
         .listener(listener.into())
         .task();
-    Ok(spawn_channel(runtime, client))
+    spawn_channel(&runtime, client)
 }
 
 #[cfg(not(feature = "serial"))]
@@ -100,7 +98,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
     decode_level: ffi::DecodeLevel,
     listener: ffi::PortStateListener,
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
 
     let client = rodbus::client::RtuClient::new(path.to_string_lossy(), serial_params.into())
         .max_queued_requests(at_least_one(max_queued_requests))
@@ -108,7 +106,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
         .decode_level(decode_level.into())
         .listener(listener.into())
         .task();
-    Ok(spawn_channel(runtime, client))
+    spawn_channel(&runtime, client)
 }
 
 #[cfg(not(feature = "tls"))]
@@ -136,7 +134,7 @@ pub(crate) unsafe fn client_channel_create_tls(
     decode_level: ffi::DecodeLevel,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = crate::runtime_handle(runtime)?;
 
     let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
 
@@ -149,13 +147,19 @@ pub(crate) unsafe fn client_channel_create_tls(
         .decode_level(decode_level.into())
         .listener(listener.into())
         .task();
-    Ok(spawn_channel(runtime, client))
+    spawn_channel(&runtime, client)
 }
 
 pub(crate) unsafe fn client_channel_destroy(channel: *mut crate::ClientChannel) {
     if !channel.is_null() {
         drop(Box::from_raw(channel));
     };
+}
+
+pub(crate) unsafe fn client_channel_shutdown(channel: *mut crate::ClientChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.inner.shutdown();
+    }
 }
 
 pub(crate) unsafe fn client_channel_read_coils(

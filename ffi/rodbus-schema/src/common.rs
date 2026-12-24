@@ -99,13 +99,13 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "no_support",
             "The FFI library was compiled without support for this feature",
         )?
-        .add_error("null_parameter", "Null parameter")?
+        .add_null_error("null_parameter", "Null parameter")?
         .add_error(
             "logging_already_configured",
             "Logging can only be configured once",
         )?
         .add_error("runtime_creation_failure", "Failed to create Tokio runtime")?
-        .add_error("runtime_destroyed", "Runtime was already disposed of")?
+        .add_error("runtime_destroyed", "Runtime was already shut down")?
         .add_error(
             "runtime_cannot_block_within_async",
             "Runtime cannot execute blocking call within asynchronous context",
@@ -123,7 +123,7 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
         )?
         .add_error("invalid_dns_name", "Invalid DNS name")?
         .add_error("bad_tls_config", "Bad TLS configuration")?
-        .add_error("shutdown", "The task has been shutdown")?
+        .add_error("shutdown", "The object was already shut down")?
         .add_error("invalid_utf8", "String argument was not valid UTF-8")?
         .add_error(
             "too_many_requests",

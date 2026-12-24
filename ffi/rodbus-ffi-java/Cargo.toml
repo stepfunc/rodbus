@@ -9,7 +9,7 @@ build = "build.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-jni = "0.19"
+jni = "0.22"
 rodbus-ffi = { path = "../rodbus-ffi", default-features = false }
 
 [features]
