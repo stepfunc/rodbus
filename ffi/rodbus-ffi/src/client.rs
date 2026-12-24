@@ -26,9 +26,7 @@ impl Drop for ClientChannel {
 }
 
 fn get_host_addr(host: &std::ffi::CStr, port: u16) -> Result<HostAddr, ffi::ParamError> {
-    let host = host
-        .to_str()
-        .map_err(|_| ffi::ParamError::InvalidIpAddress)?;
+    let host = host.to_str()?;
 
     if let Ok(x) = host.parse::<IpAddr>() {
         return Ok(HostAddr::ip(x, port));
@@ -100,7 +98,7 @@ pub(crate) unsafe fn client_channel_create_rtu(
 ) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
 
-    let client = rodbus::client::RtuClient::new(path.to_string_lossy(), serial_params.into())
+    let client = rodbus::client::RtuClient::new(path.to_str()?, serial_params.into())
         .max_queued_requests(at_least_one(max_queued_requests))
         .retry(retry_strategy.into())
         .decode_level(decode_level.into())

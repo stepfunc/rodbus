@@ -295,8 +295,7 @@ pub(crate) unsafe fn device_map_add_endpoint(
 }
 
 fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::ParamError> {
-    let ip = ip.to_str().map_err(|_| ffi::ParamError::InvalidIpAddress)?;
-    let ip = ip.parse::<IpAddr>()?;
+    let ip = ip.to_str()?.parse::<IpAddr>()?;
     Ok(SocketAddr::new(ip, port))
 }
 
@@ -371,7 +370,7 @@ pub(crate) unsafe fn server_create_rtu(
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let (handle, task) = RtuServer::new(path.to_string_lossy(), serial_params.into())
+    let (handle, task) = RtuServer::new(path.to_str()?, serial_params.into())
         .retry(retry.into())
         .decode_level(decode_level.into())
         .task(endpoints.inner.clone());
@@ -465,8 +464,7 @@ pub(crate) unsafe fn server_create_tls_impl(
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
 
-    let password = tls_config.password().to_string_lossy();
-    let optional_password = match password.as_ref() {
+    let optional_password = match tls_config.password().to_str()? {
         "" => None,
         password => Some(password),
     };
@@ -476,9 +474,9 @@ pub(crate) unsafe fn server_create_tls_impl(
         ffi::CertificateMode::SelfSigned => TlsServerConfig::self_signed,
     };
     let tls_config = create(
-        Path::new(tls_config.peer_cert_path().to_string_lossy().as_ref()),
-        Path::new(tls_config.local_cert_path().to_string_lossy().as_ref()),
-        Path::new(tls_config.private_key_path().to_string_lossy().as_ref()),
+        Path::new(tls_config.peer_cert_path().to_str()?),
+        Path::new(tls_config.local_cert_path().to_str()?),
+        Path::new(tls_config.private_key_path().to_str()?),
         optional_password,
         tls_config.min_tls_version().into(),
     )
@@ -569,7 +567,7 @@ impl From<BadIpv4Wildcard> for ffi::ParamError {
 }
 
 pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::ParamError> {
-    let address = parse_address_filter(address.to_string_lossy().as_ref())?;
+    let address = parse_address_filter(address.to_str()?)?;
     Ok(Box::into_raw(Box::new(address)))
 }
 
@@ -580,7 +578,7 @@ pub unsafe fn address_filter_add(
     let address_filter = address_filter
         .as_mut()
         .ok_or(ffi::ParamError::NullParameter)?;
-    let address = address.to_string_lossy().parse()?;
+    let address = address.to_str()?.parse()?;
 
     match address_filter {
         AddressFilter::Any => {
