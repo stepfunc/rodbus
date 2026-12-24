@@ -6,17 +6,16 @@
 
 //! Command-line Modbus client
 
-use std::net::{AddrParseError, SocketAddr};
+use std::net::SocketAddr;
 use std::num::{NonZeroUsize, ParseIntError};
 use std::process::ExitCode;
-use std::str::{FromStr, ParseBoolError};
+use std::str::FromStr;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 
 use rodbus::client::*;
 use rodbus::*;
-use rodbus::{InvalidRange, Shutdown};
 use thiserror::Error;
 
 const CHANNEL_BUFFER_SIZE: usize = 32;
@@ -27,18 +26,12 @@ const MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::MIN;
 enum Error {
     #[error("Invalid range: {0}")]
     BadRange(#[from] InvalidRange),
-    #[error("The provided string cannot be parsed into a address: {0}")]
-    BadAddr(std::net::AddrParseError),
     #[error("Cannot parse this value as an integer")]
-    BadInt(std::num::ParseIntError),
-    #[error("An error returned when parsing a bool using [from_str] fails")]
-    BadBool(std::str::ParseBoolError),
+    BadInt(#[from] ParseIntError),
     #[error("Bad character in bit string: {0}")]
     BadCharInBitString(char),
     #[error("Request error: {0}")]
-    Request(rodbus::RequestError),
-    #[error("Channel was shutdown")]
-    Shutdown,
+    Request(#[from] RequestError),
     #[error("Unable to connect")]
     Connect,
     #[error("Unable to open the serial port")]
@@ -437,34 +430,4 @@ fn parse_register_values(values_str: &str) -> Result<Vec<u16>, ParseIntError> {
         values.push(u16::from_str(value)?);
     }
     Ok(values)
-}
-
-impl From<rodbus::RequestError> for Error {
-    fn from(err: rodbus::RequestError) -> Self {
-        Error::Request(err)
-    }
-}
-
-impl From<AddrParseError> for Error {
-    fn from(err: AddrParseError) -> Self {
-        Error::BadAddr(err)
-    }
-}
-
-impl From<ParseIntError> for Error {
-    fn from(err: ParseIntError) -> Self {
-        Error::BadInt(err)
-    }
-}
-
-impl From<ParseBoolError> for Error {
-    fn from(err: ParseBoolError) -> Self {
-        Error::BadBool(err)
-    }
-}
-
-impl From<Shutdown> for Error {
-    fn from(_: Shutdown) -> Self {
-        Self::Shutdown
-    }
 }

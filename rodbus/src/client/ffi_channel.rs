@@ -26,7 +26,7 @@ pub struct FfiChannel {
 }
 
 /// Errors returned on methods of the [`FfiChannel`]
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FfiChannelError {
     /// Channel is full
     ChannelFull,
@@ -237,22 +237,6 @@ mod tests {
     use crate::common::test_support::decode_every_layer;
     use crate::Shutdown;
 
-    /// An [`FfiChannelError`] in a form the tests can compare
-    #[derive(Copy, Clone, Debug, PartialEq)]
-    enum Rejected {
-        ChannelFull,
-        ChannelClosed,
-        BadRange(InvalidRange),
-    }
-
-    fn outcome(result: Result<(), FfiChannelError>) -> Result<(), Rejected> {
-        result.map_err(|err| match err {
-            FfiChannelError::ChannelFull => Rejected::ChannelFull,
-            FfiChannelError::ChannelClosed => Rejected::ChannelClosed,
-            FfiChannelError::BadRange(err) => Rejected::BadRange(err),
-        })
-    }
-
     fn param() -> RequestParam {
         RequestParam::new(UnitId::new(1), Period::from_secs(1))
     }
@@ -274,7 +258,7 @@ mod tests {
     fn fill(channel: &mut FfiChannel) -> Completions<Vec<Indexed<bool>>> {
         let queued = Completions::new();
         assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 1), queued.bits())),
+            channel.read_coils(param(), range(0, 1), queued.bits()),
             Ok(())
         );
         queued
@@ -289,7 +273,7 @@ mod tests {
     }
 
     /// Check that `channel` refuses every kind of request, and never calls its callback
-    fn assert_refuses_every_request(channel: &mut FfiChannel, expected: Rejected) {
+    fn assert_refuses_every_request(channel: &mut FfiChannel, expected: FfiChannelError) {
         let calls: [Call; 8] = [
             |channel| channel.read_coils(param(), range(0, 1), |_| refused_but_called()),
             |channel| channel.read_discrete_inputs(param(), range(0, 1), |_| refused_but_called()),
@@ -313,7 +297,7 @@ mod tests {
             },
         ];
         for call in calls {
-            assert_eq!(outcome(call(channel)), Err(expected));
+            assert_eq!(call(channel), Err(expected));
         }
     }
 
@@ -324,7 +308,7 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         let queued = fill(&mut channel);
 
-        assert_refuses_every_request(&mut channel, Rejected::ChannelFull);
+        assert_refuses_every_request(&mut channel, FfiChannelError::ChannelFull);
 
         // the queued request is untouched and is the only thing queued
         assert_eq!(queued.take(), []);
@@ -353,7 +337,7 @@ mod tests {
         let (mut channel, rx) = channel(1);
         drop(rx);
 
-        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
+        assert_refuses_every_request(&mut channel, FfiChannelError::ChannelClosed);
         channel.enable();
         channel.disable();
     }
@@ -364,7 +348,7 @@ mod tests {
         let (mut channel, mut rx) = channel(1);
         channel.clone().shutdown();
 
-        assert_refuses_every_request(&mut channel, Rejected::ChannelClosed);
+        assert_refuses_every_request(&mut channel, FfiChannelError::ChannelClosed);
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
     }
 
@@ -433,7 +417,7 @@ mod tests {
 
         let (mut channel, mut rx) = channel(1);
         for (call, expected) in cases {
-            assert_eq!(outcome(call(&mut channel)), Ok(()), "{expected:02X?}");
+            assert_eq!(call(&mut channel), Ok(()), "{expected:02X?}");
             assert_eq!(pdu(next_request(&mut rx)), expected);
         }
     }
@@ -445,10 +429,7 @@ mod tests {
         let timeout = Duration::from_millis(7300);
         let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
         let (channel, mut rx) = channel(1);
-        assert_eq!(
-            outcome(channel.read_coils(param, range(0, 1), |_| {})),
-            Ok(())
-        );
+        assert_eq!(channel.read_coils(param, range(0, 1), |_| {}), Ok(()));
         let sent = test_support::unit_and_timeout(next_request(&mut rx));
         assert_eq!(sent, (0x82, Some(timeout)));
     }
@@ -459,28 +440,22 @@ mod tests {
 
         let too_many_bits = InvalidRange::CountTooLargeForType(2001, 2000);
         assert_eq!(
-            outcome(channel.read_coils(param(), range(0, 2001), |_| refused_but_called())),
-            Err(Rejected::BadRange(too_many_bits))
+            channel.read_coils(param(), range(0, 2001), |_| refused_but_called()),
+            Err(FfiChannelError::BadRange(too_many_bits))
         );
         assert_eq!(
-            outcome(
-                channel.read_discrete_inputs(param(), range(0, 2001), |_| refused_but_called())
-            ),
-            Err(Rejected::BadRange(too_many_bits))
+            channel.read_discrete_inputs(param(), range(0, 2001), |_| refused_but_called()),
+            Err(FfiChannelError::BadRange(too_many_bits))
         );
 
         let too_many_registers = InvalidRange::CountTooLargeForType(126, 125);
         assert_eq!(
-            outcome(channel.read_holding_registers(
-                param(),
-                range(0, 126),
-                |_| refused_but_called()
-            )),
-            Err(Rejected::BadRange(too_many_registers))
+            channel.read_holding_registers(param(), range(0, 126), |_| refused_but_called()),
+            Err(FfiChannelError::BadRange(too_many_registers))
         );
         assert_eq!(
-            outcome(channel.read_input_registers(param(), range(0, 126), |_| refused_but_called())),
-            Err(Rejected::BadRange(too_many_registers))
+            channel.read_input_registers(param(), range(0, 126), |_| refused_but_called()),
+            Err(FfiChannelError::BadRange(too_many_registers))
         );
 
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
@@ -492,25 +467,25 @@ mod tests {
         let (channel, mut rx) = channel(2);
 
         assert_eq!(
-            outcome(channel.write_multiple_coils(
+            channel.write_multiple_coils(
                 param(),
                 WriteMultiple::try_new(0, vec![true; 1969]).unwrap(),
                 |_| refused_but_called()
-            )),
-            Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
-                1969, 1968
-            )))
+            ),
+            Err(FfiChannelError::BadRange(
+                InvalidRange::CountTooLargeForType(1969, 1968)
+            ))
         );
 
         assert_eq!(
-            outcome(channel.write_multiple_registers(
+            channel.write_multiple_registers(
                 param(),
                 WriteMultiple::try_new(0, vec![0; 124]).unwrap(),
                 |_| refused_but_called()
-            )),
-            Err(Rejected::BadRange(InvalidRange::CountTooLargeForType(
-                124, 123
-            )))
+            ),
+            Err(FfiChannelError::BadRange(
+                InvalidRange::CountTooLargeForType(124, 123)
+            ))
         );
         assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
 
@@ -518,19 +493,19 @@ mod tests {
         let coils = Completions::new();
         let registers = Completions::new();
         assert_eq!(
-            outcome(channel.write_multiple_coils(
+            channel.write_multiple_coils(
                 param(),
                 WriteMultiple::try_new(0, vec![true; 1968]).unwrap(),
                 coils.callback()
-            )),
+            ),
             Ok(())
         );
         assert_eq!(
-            outcome(channel.write_multiple_registers(
+            channel.write_multiple_registers(
                 param(),
                 WriteMultiple::try_new(0, vec![0; 123]).unwrap(),
                 registers.callback()
-            )),
+            ),
             Ok(())
         );
         test_support::answer(next_request(&mut rx), &[0x0F, 0x00, 0x00, 0x07, 0xB0]);
