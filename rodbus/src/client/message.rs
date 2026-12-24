@@ -89,16 +89,27 @@ where
 pub(crate) trait ReadValues: Sized {
     /// The values, borrowed from the frame that holds them
     type Iter<'a>: Iterator<Item = Indexed<Self>>;
+
+    /// The values, owned
+    fn collect(iter: Self::Iter<'_>) -> Vec<Indexed<Self>>;
 }
 
 /// A coil or a discrete input
 impl ReadValues for bool {
     type Iter<'a> = BitIterator<'a>;
+
+    fn collect(iter: BitIterator) -> Vec<Indexed<bool>> {
+        iter.collect()
+    }
 }
 
 /// A holding or an input register
 impl ReadValues for u16 {
     type Iter<'a> = RegisterIterator<'a>;
+
+    fn collect(iter: RegisterIterator) -> Vec<Indexed<u16>> {
+        iter.into_vec()
+    }
 }
 
 /// The promise of a read of coils or discrete inputs
@@ -142,7 +153,7 @@ impl<V: ReadValues> ReadPromise<V> {
 impl<'a, V: ReadValues> Complete<Result<V::Iter<'a>, RequestError>> for ReadPromise<V> {
     fn complete(self, result: Result<V::Iter<'a>, RequestError>) {
         match self {
-            Self::Oneshot(tx) => drop(tx.send(result.map(Iterator::collect))),
+            Self::Oneshot(tx) => drop(tx.send(result.map(V::collect))),
             Self::Boxed(callback) => callback(result),
         }
     }
