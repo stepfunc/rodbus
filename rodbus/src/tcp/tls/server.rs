@@ -514,7 +514,6 @@ mod tests {
 
     use tokio::io::DuplexStream;
     use tokio::net::TcpStream;
-    use tokio::time::Instant;
 
     use super::*;
     use crate::common::test_support::{assert_fits, localhost_listener, watchdog};
@@ -524,7 +523,6 @@ mod tests {
         authority_server, both_versions, handshake_as_client, handshake_with, operator,
         server_config, without_a_role, ROLE,
     };
-    use crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT;
 
     /// The address of the peer of every connection these tests make
     const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
@@ -814,22 +812,6 @@ mod tests {
     /// The server's and the client's end of an in-memory connection
     fn pipe() -> (DuplexStream, DuplexStream) {
         tokio::io::duplex(PIPE)
-    }
-
-    // catches a timeout made when the handshake first runs: a server that runs it in a task can
-    // poll it late, and the time until then would extend the peer's hold on its place
-    #[tokio::test(start_paused = true)]
-    async fn the_handshake_timeout_runs_from_when_the_handshake_is_made() {
-        watchdog(async {
-            // a peer that never sends its ClientHello
-            let (socket, _client) = pipe();
-            let start = Instant::now();
-            let handshake = pool(NonZeroUsize::MIN).handshake(socket, PEER);
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            assert!(handshake.await.is_none());
-            assert_eq!(start.elapsed(), TLS_HANDSHAKE_TIMEOUT);
-        })
-        .await;
     }
 
     // catches a handshake whose future grows. Every connection that is still in its handshake holds

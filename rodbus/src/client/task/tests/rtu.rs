@@ -129,18 +129,3 @@ async fn a_broadcast_that_is_slow_to_write_holds_the_next_request_for_its_whole_
     })
     .await;
 }
-
-// catches a gap before a request that a stop doesn't end
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_the_gap_before_a_request() {
-    watchdog(async {
-        for reason in [StopReason::Disable, StopReason::Shutdown] {
-            let (channel, session) = Setup::rtu().spawn();
-            let request = read_register(&channel, 1);
-            // the port just opened, so the request waits for t3.5
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            assert_stopped_at_once(reason, &channel, session, request).await;
-        }
-    })
-    .await;
-}

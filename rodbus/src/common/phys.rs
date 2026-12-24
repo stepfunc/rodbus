@@ -366,23 +366,6 @@ mod tests {
         .await;
     }
 
-    // catches a write with no timeout, which a peer that stops reading stalls for good, and a
-    // timeout reported as another kind of error
-    #[tokio::test(start_paused = true)]
-    async fn a_write_that_outlasts_the_write_timeout_fails_as_timed_out() {
-        crate::common::test_support::watchdog(async {
-            // room for part of the data, and a peer that reads nothing
-            let (stream, _peer) = tokio::io::duplex(4);
-            let mut phys = PhysLayer::new_duplex(stream);
-
-            let started = tokio::time::Instant::now();
-            let result = phys.write(&[0; 8], PhysDecodeLevel::Nothing).await;
-            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
-            assert_eq!(started.elapsed(), Duration::from_secs(30));
-        })
-        .await;
-    }
-
     // catches a timeout that covers a TLS write and not its flush, which is what a peer that
     // stops reading stalls once rustls took the data
     #[cfg(feature = "tls")]

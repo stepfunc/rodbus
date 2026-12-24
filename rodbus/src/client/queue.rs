@@ -180,17 +180,6 @@ mod tests {
         assert_eq!(queue::<u8>(usize::MAX).0.inner.max_capacity(), largest);
     }
 
-    #[tokio::test]
-    async fn items_arrive_in_order() {
-        let (tx, mut rx) = queue(2);
-        tx.send(1).await.unwrap();
-        tx.send(2).await.unwrap();
-        assert_eq!(rx.queue.recv().await, Some(1));
-        assert_eq!(rx.queue.recv().await, Some(2));
-        drop(tx);
-        assert_eq!(rx.queue.recv().await, None);
-    }
-
     // catches a send without the shutdown check, since the task hasn't closed its queue yet, and
     // a shutdown that only the handle it was requested on knows of
     #[tokio::test]

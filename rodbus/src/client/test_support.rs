@@ -150,6 +150,7 @@ fn wait(client: &mut Client<Promises>) -> (Read<'_, Client<Promises>>, Option<Mo
 
 /// The PDU `request` is sent as: its function code, then its fields. The request is then dropped
 /// unanswered
+#[cfg(feature = "ffi")]
 pub(crate) fn pdu(request: Request) -> Vec<u8> {
     let (_, frame) = send(request);
     // the MBAP header is 7 bytes
@@ -158,6 +159,7 @@ pub(crate) fn pdu(request: Request) -> Vec<u8> {
 
 /// The unit `request` is sent to, and how long a session waits for the answer. The request is then
 /// dropped unanswered
+#[cfg(feature = "ffi")]
 pub(crate) fn unit_and_timeout(request: Request) -> (u8, Option<Duration>) {
     let (mut client, frame) = send(request);
     let (_, deadline) = wait(&mut client);

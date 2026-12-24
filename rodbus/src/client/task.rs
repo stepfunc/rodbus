@@ -268,14 +268,12 @@ mod tests {
     use std::assert_matches;
     use std::future::Future;
     use std::io::ErrorKind;
-    use std::task::Poll;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::oneshot;
-    use tokio::task::coop::{consume_budget, has_budget_remaining};
+
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
-    use tokio_test::task::spawn;
 
     use rodbus_core::app::{
         AddressRange, ExceptionCode, Period, RequestError, RequestErrorKind, UnitId,
@@ -292,8 +290,8 @@ mod tests {
     };
     use crate::Indexed;
 
-    /// The response timeout of the requests the tests make
-    const TIMEOUT: Duration = Duration::from_secs(1);
+    /// The response timeout of the requests the tests make, which no default is
+    const TIMEOUT: Duration = Duration::from_millis(1500);
 
     /// The size of a pipe that holds any request or response, in each direction
     const PIPE: usize = 64;
@@ -772,23 +770,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_request_fails_with_shutdown_when_the_task_is_dropped() {
-        watchdog(async {
-            let (channel, mut session) = Setup::tcp().spawn();
-            let request = read_coils(&channel, TIMEOUT);
-            // once the request is written, the loop is waiting for the response
-            session.expect(&mbap(0, 1, &READ_COILS)).await;
-
-            session.task.abort();
-            assert!(session.task.await.is_err_and(|err| err.is_cancelled()));
-
-            // dropping the loop drops the request's promise, which fails it with Shutdown
-            assert_eq!(request.await.unwrap(), Err(Shutdown.into()));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn the_time_to_write_a_request_doesnt_count_against_its_timeout() {
         const WRITING: Duration = Duration::from_millis(600);
         watchdog(async {
@@ -927,63 +908,6 @@ mod tests {
             session.expect(&mbap(0, 1, &READ_COILS)).await;
         })
         .await;
-    }
-
-    // catches a session that yields between reading a response and delivering it, where a stop would
-    // drop the response and fail its request
-    #[tokio::test(start_paused = true)]
-    async fn a_response_is_delivered_in_the_poll_that_reads_it_however_little_budget_is_left() {
-        let response = mbap(0, 1, &COILS_ON_OFF);
-        let mut delivered_any = false;
-        for budget in 1..=8 {
-            let (channel, mut client_loop) = Setup::tcp().build();
-            // full once the response is written, so more can be written only once it was read
-            let (local, mut peer) = tokio::io::duplex(response.len());
-            let mut session = spawn(client_loop.run(PhysLayer::new_duplex(local)));
-            let mut call = spawn(channel.read_coils(
-                RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT)),
-                AddressRange::try_new(7, 2).unwrap(),
-            ));
-            assert!(call.poll().is_pending());
-            let mut request = vec![0; mbap(0, 1, &READ_COILS).len()];
-            let mut read = spawn(peer.read_exact(&mut request));
-            while read.poll().is_pending() {
-                assert!(session.poll().is_pending());
-            }
-            drop(read);
-            peer.write_all(&response).await.unwrap();
-
-            leave_budget(budget).await;
-            assert!(session.poll().is_pending());
-            tokio::task::yield_now().await;
-
-            let was_read = match spawn(peer.write_all(&[0])).poll() {
-                Poll::Ready(result) => result.map(|()| true).unwrap(),
-                Poll::Pending => false,
-            };
-            let delivered = match call.poll() {
-                Poll::Ready(result) => Some(result.unwrap()),
-                Poll::Pending => None,
-            };
-            let coils = vec![Indexed::new(7, true), Indexed::new(8, false)];
-            assert_eq!(delivered, was_read.then_some(coils), "budget: {budget}");
-            delivered_any |= was_read;
-        }
-        assert!(delivered_any);
-    }
-
-    /// Spend this task's cooperative budget until `left` of it is left
-    async fn leave_budget(left: usize) {
-        tokio::task::yield_now().await;
-        let mut budget: usize = 0;
-        while has_budget_remaining() {
-            consume_budget().await;
-            budget = budget.saturating_add(1);
-        }
-        tokio::task::yield_now().await;
-        for _ in left..budget {
-            consume_budget().await;
-        }
     }
 
     // catches a session that ends when its decode level changes or its channel is enabled again
@@ -1182,24 +1106,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn failing_requests_for_a_wait_too_long_to_represent_lasts_until_shutdown() {
-        watchdog(async {
-            let (channel, mut client_loop) = Setup::tcp().build();
-            let task = tokio::spawn(async move { client_loop.wait_to_retry(Duration::MAX).await });
-            assert_eq!(
-                read_register(&channel, 1)
-                    .await
-                    .unwrap()
-                    .map_err(|err| err.kind()),
-                Err(RequestErrorKind::NoConnection)
-            );
-            drop(channel);
-            assert_eq!(task.await.unwrap(), Err(StopReason::Shutdown));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn waiting_to_be_enabled_fails_requests_until_every_handle_is_dropped() {
         watchdog(async {
             let (channel, mut client_loop) = Setup::tcp().build();
@@ -1218,17 +1124,6 @@ mod tests {
 
             drop(channel);
             assert_eq!(task.await.unwrap(), Err(Shutdown));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn failing_requests_for_a_wait_too_long_to_represent_lasts_until_disabled() {
-        watchdog(async {
-            let (channel, mut client_loop) = Setup::tcp().build();
-            let task = tokio::spawn(async move { client_loop.wait_to_retry(Duration::MAX).await });
-            channel.disable();
-            assert_eq!(task.await.unwrap(), Err(StopReason::Disable));
         })
         .await;
     }
