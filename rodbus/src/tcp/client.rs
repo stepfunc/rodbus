@@ -56,8 +56,8 @@ impl TcpClientConfig {
                 handler: self.connection,
                 logging: self.channel_logging,
             },
-            client_loop: ClientLoop::new(rx, framing),
             retry: self.retry,
+            client_loop: ClientLoop::new(rx, framing),
             listener: self.listener,
         };
         (Channel { tx }, task)
@@ -110,9 +110,9 @@ pub(crate) type TcpChannelTask<C = TcpConnector> = ChannelTask<TcpConnection<C>>
 
 /// How a TCP or TLS client connects
 pub(crate) struct TcpConnection<C> {
-    pub(crate) connector: C,
-    pub(crate) handler: TcpTaskConnectionHandler,
-    pub(crate) logging: ChannelLoggingMode,
+    connector: C,
+    handler: TcpTaskConnectionHandler,
+    logging: ChannelLoggingMode,
 }
 
 impl<C> TcpConnection<C> {
@@ -144,14 +144,15 @@ impl<C: Connect> Connection for TcpConnection<C> {
         Some(state)
     }
 
-    fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration) {
-        match err {
-            Some(err) => self.log(format_args!(
-                "failed to connect: {err} - waiting {} ms before next attempt",
-                delay.as_millis()
-            )),
-            None => self.log(format_args!("waiting {delay:?} to reconnect")),
-        }
+    fn log_open_failed(&self, err: &std::io::Error, delay: Duration) {
+        self.log(format_args!(
+            "failed to connect: {err} - waiting {} ms before next attempt",
+            delay.as_millis()
+        ));
+    }
+
+    fn log_reopen(&self, delay: Duration) {
+        self.log(format_args!("waiting {delay:?} to reconnect"));
     }
 }
 
@@ -1065,6 +1066,51 @@ mod tests {
 
             assert_eq!(states.recv().await, Some(ClientState::Disabled));
             assert!(peers.is_empty());
+        })
+        .await;
+    }
+
+    // catches a wait that the listener isn't awaited for, and a delay that runs while it is
+    #[tokio::test(start_paused = true)]
+    async fn the_retry_delay_starts_once_the_listener_has_taken_the_wait() {
+        crate::common::test_support::watchdog(async {
+            let delay = Duration::from_secs(3);
+            let (connector, mut peers) = test_util::MemoryConnector::new(Vec::new());
+            let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+            let (channel, task) = test_util::memory_channel(
+                connector,
+                in_memory()
+                    .retry(crate::retry::doubling_retry_strategy(
+                        Period::saturating(delay),
+                        Period::saturating(delay),
+                    ))
+                    .listener(Box::new(HoldingListener {
+                        state: ClientState::WaitAfterDisconnect(delay),
+                        tx,
+                        release: Some(release_rx),
+                    })),
+            );
+            tokio::spawn(task);
+            channel.enable();
+            drop(peers.recv().await.unwrap());
+            connected(&mut states).await;
+            assert_eq!(
+                states.recv().await,
+                Some(ClientState::WaitAfterDisconnect(delay))
+            );
+
+            // the listener takes longer than the delay
+            tokio::time::sleep(2 * delay).await;
+            assert_eq!(
+                states.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            );
+
+            let released_at = tokio::time::Instant::now();
+            release_tx.send(()).unwrap();
+            assert_eq!(states.recv().await, Some(ClientState::Connecting));
+            assert_eq!(released_at.elapsed(), delay);
         })
         .await;
     }

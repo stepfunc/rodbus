@@ -126,8 +126,8 @@ impl RtuClient {
                 path: self.path,
                 settings: self.settings,
             },
-            client_loop: ClientLoop::new(rx, framing),
             retry: self.retry,
+            client_loop: ClientLoop::new(rx, framing),
             listener: self.listener,
         };
         (Channel { tx }, task)
@@ -163,7 +163,7 @@ impl Connection for SerialPort {
         Ok(PhysLayer::new_serial(port))
     }
 
-    /// A port has no state for an attempt to open it, which takes no time, and one for both waits
+    /// A port has no state for an attempt to open it, which never waits, and one for both waits
     fn state(state: ClientState) -> Option<PortState> {
         match state {
             ClientState::Disabled => Some(PortState::Disabled),
@@ -175,11 +175,12 @@ impl Connection for SerialPort {
         }
     }
 
-    fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration) {
-        match err {
-            Some(err) => tracing::warn!("{err} - waiting {} ms to re-open port", delay.as_millis()),
-            None => tracing::warn!("waiting {} ms to re-open port", delay.as_millis()),
-        }
+    fn log_open_failed(&self, err: &std::io::Error, delay: Duration) {
+        tracing::warn!("{err} - waiting {} ms to re-open port", delay.as_millis());
+    }
+
+    fn log_reopen(&self, delay: Duration) {
+        tracing::warn!("waiting {} ms to re-open port", delay.as_millis());
     }
 }
 
@@ -521,29 +522,25 @@ mod tests {
         }
     }
 
-    /// A port that first opens as one end of an in-memory pipe, and then by its path, which fails
-    struct PipePort {
-        port: SerialPort,
-        pipe: Option<PhysLayer>,
-    }
+    /// A port that opens once, as one end of an in-memory pipe
+    struct PipePort(Option<PhysLayer>);
 
     impl Connection for PipePort {
         type State = PortState;
 
         async fn open(&mut self) -> std::io::Result<PhysLayer> {
-            match self.pipe.take() {
-                Some(port) => Ok(port),
-                None => self.port.open().await,
-            }
+            self.0
+                .take()
+                .ok_or_else(|| std::io::ErrorKind::NotFound.into())
         }
 
         fn state(state: ClientState) -> Option<PortState> {
             SerialPort::state(state)
         }
 
-        fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration) {
-            self.port.log_wait(err, delay);
-        }
+        fn log_open_failed(&self, _err: &std::io::Error, _delay: Duration) {}
+
+        fn log_reopen(&self, _delay: Duration) {}
     }
 
     /// A running channel whose [`PipePort`] opened, and the only handle of it
@@ -572,12 +569,9 @@ mod tests {
                 .build();
             channel.enable();
             let mut task = ChannelTask {
-                connection: PipePort {
-                    port: task.connection,
-                    pipe: Some(PhysLayer::new_duplex(port)),
-                },
-                client_loop: task.client_loop,
+                connection: PipePort(Some(PhysLayer::new_duplex(port))),
                 retry: task.retry,
+                client_loop: task.client_loop,
                 listener: task.listener,
             };
             let task = tokio::spawn(async move { task.run().await });
@@ -601,9 +595,11 @@ mod tests {
     async fn when_the_peer_closes_the_port_is_dropped_before_waiting_after_disconnect() {
         watchdog(async {
             // the end of file is an I/O error, which ends an RTU session; bad frames don't
+            let opened_at = Instant::now();
             let mut port = OpenPort::new(true).await;
             let waiting = Some((PortState::Wait(DELAY), PeerView::Closed));
             assert_eq!(port.states.recv().await, waiting);
+            assert_eq!(opened_at.elapsed(), Duration::ZERO);
             assert_eq!(port.retry.recv().await, Some(RetryCall::AfterDisconnect));
 
             // the port can't be opened again

@@ -19,28 +19,30 @@ use crate::retry::RetryStrategy;
 
 /// What differs between the clients: how to open the connection or port, and which of the
 /// channel's states its listener hears
-pub(crate) trait Connection: Send {
+pub(crate) trait Connection {
     /// What the listener is told
-    type State: Send + 'static;
+    type State;
 
-    /// Open the connection or port. Dropped before it completes, it opens nothing
+    /// Open the connection or port. Dropped before it completes, it leaves nothing open
     fn open(&mut self) -> impl Future<Output = std::io::Result<PhysLayer>> + Send;
 
     /// What the listener is told when the channel is in `state`, if anything
     fn state(state: ClientState) -> Option<Self::State>;
 
-    /// Log that the channel waits `delay` before it opens again: after the attempt failed with
-    /// `err`, or after a session failed
-    fn log_wait(&self, err: Option<&std::io::Error>, delay: Duration);
+    /// Log that opening failed with `err`, and that the channel waits `delay` before it tries again
+    fn log_open_failed(&self, err: &std::io::Error, delay: Duration);
+
+    /// Log that the channel waits `delay` before it opens again, after a session failed
+    fn log_reopen(&self, delay: Duration);
 }
 
 /// A channel's task: it opens the connection or port, runs a session on it, and waits before it
 /// opens the next
 pub(crate) struct ChannelTask<C: Connection> {
     pub(crate) connection: C,
+    pub(crate) retry: Box<dyn RetryStrategy>,
     /// runs the channel's sessions and answers its handles in between
     pub(crate) client_loop: ClientLoop,
-    pub(crate) retry: Box<dyn RetryStrategy>,
     pub(crate) listener: Box<dyn Listener<C::State>>,
 }
 
@@ -95,12 +97,12 @@ impl<C: Connection> ChannelTask<C> {
                 let end = self.client_loop.run(phys).await;
                 session_ended(&self.client_loop, end)?;
                 let delay = Duration::from(self.retry.after_disconnect());
-                self.connection.log_wait(None, delay);
+                self.connection.log_reopen(delay);
                 (delay, ClientState::WaitAfterDisconnect(delay))
             }
             Err(err) => {
                 let delay = Duration::from(self.retry.after_failed_connect());
-                self.connection.log_wait(Some(&err), delay);
+                self.connection.log_open_failed(&err, delay);
                 (delay, ClientState::WaitAfterFailedConnect(delay))
             }
         };
