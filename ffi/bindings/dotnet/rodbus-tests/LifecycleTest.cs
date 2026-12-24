@@ -8,6 +8,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using rodbus;
@@ -48,8 +50,10 @@ namespace rodbus_tests
         private class Listener : IClientStateListener
         {
             private readonly TaskCompletionSource connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public Task Connected => connected.Task.WaitAsync(Limit);
+            public Task Disconnected => disconnected.Task.WaitAsync(Limit);
 
             public void OnChange(ClientState state)
             {
@@ -57,7 +61,28 @@ namespace rodbus_tests
                 {
                     connected.TrySetResult();
                 }
+                else if (connected.Task.IsCompleted)
+                {
+                    disconnected.TrySetResult();
+                }
             }
+        }
+
+        /// <summary>A device that holds its server, as an application's may</summary>
+        private class Device : ThrowingWriteHandler
+        {
+            public Server Server;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static WeakReference ShutDownServerOfDevice(Runtime runtime)
+        {
+            var device = new Device();
+            var map = new DeviceMap();
+            map.AddEndpoint(Unit, device, db => { });
+            device.Server = CreateServer(runtime, 50034, map);
+            device.Server.Shutdown();
+            return new WeakReference(device.Server);
         }
 
         private static DeviceMap CreateMap()
@@ -100,7 +125,7 @@ namespace rodbus_tests
             return Path.Combine(dir.FullName, "certs", "ca_chain", name);
         }
 
-        [TestMethod]
+        [TestMethod, Timeout(60_000)]
         public async Task AWriteHandlerThatThrowsFailsTheWrite()
         {
             var runtime = new Runtime(new RuntimeConfig());
@@ -114,12 +139,27 @@ namespace rodbus_tests
             // the server goes on
             Assert.IsTrue((await client.ReadCoils(Param, First).WaitAsync(Limit)).Single().Value);
 
-            client.Shutdown();
             server.Shutdown();
+            await listener.Disconnected;
+            client.Shutdown();
             runtime.Shutdown();
         }
 
-        [TestMethod]
+        [TestMethod, Timeout(60_000)]
+        public void AServerWhoseHandlerHoldsItIsCollectedAfterItsShutdown()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var server = ShutDownServerOfDevice(runtime);
+            while (server.IsAlive)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Thread.Sleep(10);
+            }
+            runtime.Shutdown();
+        }
+
+        [TestMethod, Timeout(60_000)]
         public async Task AnAuthorizationHandlerThatThrowsDeniesTheRequest()
         {
             var runtime = new Runtime(new RuntimeConfig());
@@ -141,7 +181,7 @@ namespace rodbus_tests
             runtime.Shutdown();
         }
 
-        [TestMethod]
+        [TestMethod, Timeout(60_000)]
         public void AClientAndAServerCanBeUsedAfterTheirShutdown()
         {
             var runtime = new Runtime(new RuntimeConfig());
@@ -158,23 +198,26 @@ namespace rodbus_tests
             server.Shutdown();
             server.Shutdown();
             server.SetDecodeLevel(DecodeLevel.Nothing());
-            var coil = false;
-            server.UpdateDatabase(Unit, db => coil = db.GetCoil(0));
-            Assert.IsTrue(coil);
+            AssertRefused(ParamError.Shutdown, () => server.UpdateDatabase(Unit, db => { }));
             runtime.Shutdown();
         }
 
-        [TestMethod]
+        [TestMethod, Timeout(60_000)]
         public void AStoppedRuntimeRefusesNewObjectsAndStopsExistingOnes()
         {
             var runtime = new Runtime(new RuntimeConfig());
             var client = CreateClient(runtime, 50033, new Listener());
+            var stopped = CreateServer(runtime, 50033, CreateMap());
             runtime.Shutdown();
             runtime.Shutdown();
 
             AssertRefused(ParamError.Shutdown, () => client.ReadCoils(Param, First));
             client.Enable();
             client.Shutdown();
+            var coil = false;
+            stopped.UpdateDatabase(Unit, db => coil = db.GetCoil(0));
+            Assert.IsTrue(coil);
+            stopped.Shutdown();
             AssertRefused(ParamError.RuntimeDestroyed, () => CreateClient(runtime, 50033, new Listener()));
 
             // the refused server left the map as it was

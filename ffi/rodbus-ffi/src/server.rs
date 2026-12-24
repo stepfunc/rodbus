@@ -11,6 +11,7 @@ use rodbus::{ExceptionCode, Indexed, UnitId};
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
+use std::sync::Mutex;
 
 use rodbus::server::*;
 use rodbus::server::{RequestHandler, ServerHandlerMap};
@@ -227,7 +228,33 @@ impl AuthorizationHandler for AuthorizationHandlerWrapper {
 
 pub struct Server {
     inner: ServerHandle,
-    map: ServerHandlerMap<RequestHandlerWrapper>,
+    /// Taken by a shutdown. In .NET and Java, a handler here is reachable for the garbage collector, and
+    /// it may refer to its server, which would then never be collected.
+    map: Mutex<Option<ServerHandlerMap<RequestHandlerWrapper>>>,
+}
+
+impl Server {
+    fn create(inner: ServerHandle, map: ServerHandlerMap<RequestHandlerWrapper>) -> *mut Self {
+        let map = Mutex::new(Some(map));
+        Box::into_raw(Box::new(Self { inner, map }))
+    }
+
+    fn shutdown(&self) {
+        self.inner.shutdown();
+        // dropped once the lock is released, since destroying a handler calls the application
+        let map = self.map.lock().unwrap().take();
+        drop(map);
+    }
+
+    /// The handler of the unit `id`, without keeping the map locked while it's used
+    fn handler(
+        &self,
+        id: UnitId,
+    ) -> Result<ServerHandlerType<RequestHandlerWrapper>, ffi::ParamError> {
+        let map = self.map.lock().unwrap();
+        let map = map.as_ref().ok_or(ffi::ParamError::Shutdown)?;
+        map.get(id).cloned().ok_or(ffi::ParamError::InvalidUnitId)
+    }
 }
 
 pub(crate) unsafe fn device_map_create() -> *mut DeviceMap {
@@ -298,7 +325,7 @@ fn spawn_tcp_server(
         .map_err(|_| ffi::ParamError::ServerBindError)?;
 
     let map = endpoints.take();
-    Ok(Box::into_raw(Box::new(Server { inner, map })))
+    Ok(Server::create(inner, map))
 }
 
 pub(crate) unsafe fn server_create_tcp(
@@ -351,7 +378,7 @@ pub(crate) unsafe fn server_create_rtu(
     runtime.spawn(task.run())?;
 
     let map = endpoints.take();
-    Ok(Box::into_raw(Box::new(Server { inner: handle, map })))
+    Ok(Server::create(handle, map))
 }
 
 pub(crate) unsafe fn server_create_tls(
@@ -480,7 +507,7 @@ pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {
 
 pub(crate) unsafe fn server_shutdown(server: *mut crate::Server) {
     if let Some(server) = server.as_ref() {
-        server.inner.shutdown();
+        server.shutdown();
     }
 }
 
@@ -490,10 +517,7 @@ pub(crate) unsafe fn server_update_database(
     transaction: ffi::DatabaseCallback,
 ) -> Result<(), ffi::ParamError> {
     let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let handler = server
-        .map
-        .get(UnitId::new(unit_id))
-        .ok_or(ffi::ParamError::InvalidUnitId)?;
+    let handler = server.handler(UnitId::new(unit_id))?;
 
     {
         let mut lock = handler.lock().unwrap();

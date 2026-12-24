@@ -35,9 +35,21 @@ static void add_to(void *ctx)
     ++*(int *)ctx;
 }
 
+// a client's task may release its listener late, so its count outlives every test
+static int listeners_released = 0;
+
 static void on_state(rodbus_client_state_t state, void *ctx) {}
-static void on_bits(rodbus_bit_value_iterator_t *it, void *ctx) {}
-static void on_failure(rodbus_request_error_t error, void *ctx) {}
+
+// a refused request reports nothing else
+static void on_bits(rodbus_bit_value_iterator_t *it, void *ctx)
+{
+    check(false, "a refused request completed");
+}
+
+static void on_failure(rodbus_request_error_t error, void *ctx)
+{
+    check(false, "a refused request failed its callback");
+}
 
 static void configure(rodbus_database_t *database, void *ctx)
 {
@@ -59,9 +71,10 @@ static rodbus_write_handler_t write_handler(void)
     return handler;
 }
 
-static rodbus_param_error_t create_client(rodbus_runtime_t *runtime, const char *host, rodbus_client_channel_t **channel)
+// `released` counts how often the listener is
+static rodbus_param_error_t create_client(rodbus_runtime_t *runtime, const char *host, rodbus_client_channel_t **channel, int *released)
 {
-    rodbus_client_state_listener_t listener = {on_state, NULL, NULL};
+    rodbus_client_state_listener_t listener = {on_state, add_to, released};
     return rodbus_client_channel_create_tcp(runtime, host, PORT, 1, rodbus_retry_strategy_init(), rodbus_decode_level_nothing(), listener, channel);
 }
 
@@ -76,10 +89,20 @@ static rodbus_param_error_t create_server(rodbus_runtime_t *runtime, rodbus_devi
 static void test_client(rodbus_runtime_t *runtime)
 {
     rodbus_client_channel_t *channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, NULL, &channel), "a null host");
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, "127.0.0.1", NULL), "a null output pointer");
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(NULL, "127.0.0.1", &channel), "a null runtime");
-    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel), "create a client");
+    int refused = 0;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, NULL, &channel, &refused), "a null host");
+    check(refused == 1, "a null host releases the listener once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, "127.0.0.1", NULL, &refused), "a null output pointer");
+    check(refused == 2, "a null output pointer releases the listener once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(NULL, "127.0.0.1", &channel, &refused), "a null runtime");
+    check(refused == 3, "a null runtime releases the listener once");
+    rodbus_client_state_listener_t listener = {on_state, add_to, &refused};
+    rodbus_tls_client_config_t tls = rodbus_tls_client_config_init("test.com", NULL, "", "", "");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER,
+                rodbus_client_channel_create_tls(runtime, "127.0.0.1", PORT, 1, rodbus_retry_strategy_init(), tls, rodbus_decode_level_nothing(), listener, &channel),
+                "a null string in a struct");
+    check(refused == 4, "a null string in a struct releases the listener once");
+    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client");
 
     rodbus_client_channel_shutdown(channel);
     rodbus_client_channel_shutdown(channel);
@@ -100,14 +123,16 @@ static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
 {
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_OK, create_server(runtime, map, &server), "create a server");
+    int updated = 0;
+    rodbus_database_callback_t update = {on_update, NULL, &updated};
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_update_database(server, 1, update), "update the database");
+    check(updated == 1, "the update sees the database");
+
     rodbus_server_shutdown(server);
     rodbus_server_shutdown(server);
     rodbus_server_shutdown(NULL);
-
-    int updated = 0;
-    rodbus_database_callback_t update = {on_update, NULL, &updated};
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_update_database(server, 1, update), "update the database after a shutdown");
-    check(updated == 1, "the update sees the database");
+    check_error(RODBUS_PARAM_ERROR_SHUTDOWN, rodbus_server_update_database(server, 1, update), "update the database after a shutdown");
+    check(updated == 1, "a refused update doesn't run");
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_set_decode_level(server, rodbus_decode_level_nothing()), "set a level after a shutdown");
     rodbus_server_destroy(server);
 }
@@ -115,7 +140,7 @@ static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
 static void test_runtime_shutdown(rodbus_runtime_t *runtime)
 {
     rodbus_client_channel_t *channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel), "create a client");
+    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client");
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_runtime_shutdown(runtime), "shut down the runtime");
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_runtime_shutdown(runtime), "shut down the runtime again");
 
@@ -130,7 +155,7 @@ static void test_runtime_shutdown(rodbus_runtime_t *runtime)
     rodbus_client_channel_destroy(channel);
 
     channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_client(runtime, "127.0.0.1", &channel), "create a client on a stopped runtime");
+    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client on a stopped runtime");
 }
 
 static rodbus_runtime_t *create_runtime(void)

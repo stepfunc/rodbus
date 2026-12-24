@@ -68,12 +68,13 @@ Most of the abstract concepts in the binding generator map directly to C++.
 
 ### Errors
 
-All C API errors are transformed into C++ exceptions containing the error enum. All exceptions derive from `std::logic_error`.
+All C API errors are transformed into C++ exceptions containing the error enum, which derive from `std::logic_error`. A call to a library whose version
+differs from the headers throws `std::runtime_error`.
 
 Other validations (e.g. checking that a moved class isn't used after the move) also throw `std::logic_error`.
 
 :::warning
-Uncaught exceptions thrown in callbacks will terminate the program. Always wrap your callback logic using `try/catch` syntax if there's a possibility the callback will throw.
+If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library: a write handler answers with `server_device_failure`, and an authorization handler with `deny`. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators

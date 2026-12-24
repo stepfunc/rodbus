@@ -13,6 +13,7 @@ import org.joou.UShort;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -26,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.joou.Unsigned.*;
 
 /** What happens after a shutdown, and when a callback throws */
-@Timeout(60)
+// in a thread of its own, since an interrupt doesn't end a native call
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class LifecycleTest {
     private static final String HOST = "127.0.0.1";
     private static final UByte UNIT = ubyte(1);
@@ -115,12 +117,32 @@ class LifecycleTest {
         return ClientChannel.createTcp(runtime, HOST, ushort(port), ushort(10), new RetryStrategy(), DecodeLevel.nothing(), listener);
     }
 
-    private static ClientStateListener countDownOnceConnected(CountDownLatch connected) {
-        return state -> {
+    private static class Listener implements ClientStateListener {
+        final CountDownLatch connected = new CountDownLatch(1);
+        final CountDownLatch disconnected = new CountDownLatch(1);
+
+        @Override
+        public void onChange(ClientState state) {
             if (state == ClientState.CONNECTED) {
                 connected.countDown();
+            } else if (connected.getCount() == 0) {
+                disconnected.countDown();
             }
-        };
+        }
+    }
+
+    /** A device that holds its server, as an application's may */
+    private static class Device extends ThrowingWriteHandler {
+        Server server;
+    }
+
+    private static WeakReference<Server> shutDownServerOfDevice(Runtime runtime) {
+        Device device = new Device();
+        DeviceMap map = new DeviceMap();
+        map.addEndpoint(UNIT, device, db -> { });
+        device.server = tcpServer(runtime, 50024, map);
+        device.server.shutdown();
+        return new WeakReference<>(device.server);
     }
 
     private static void assertFails(CompletionStage<?> request, RequestError error) {
@@ -147,17 +169,29 @@ class LifecycleTest {
     void aWriteHandlerThatThrowsFailsTheWrite() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
         Server server = tcpServer(runtime, 50020, deviceMap());
-        CountDownLatch connected = new CountDownLatch(1);
-        ClientChannel client = tcpClient(runtime, 50020, countDownOnceConnected(connected));
+        Listener listener = new Listener();
+        ClientChannel client = tcpClient(runtime, 50020, listener);
         client.enable();
-        connected.await();
+        listener.connected.await();
 
         assertFails(client.writeSingleCoil(PARAM, new BitValue(ushort(0), false)), RequestError.MODBUS_EXCEPTION_SERVER_DEVICE_FAILURE);
         // the server goes on
         assertThat(client.readCoils(PARAM, FIRST).toCompletableFuture().get().get(0).value).isTrue();
 
-        client.shutdown();
         server.shutdown();
+        listener.disconnected.await();
+        client.shutdown();
+        runtime.shutdown();
+    }
+
+    @Test
+    void aServerWhoseHandlerHoldsItIsCollectedAfterItsShutdown() throws Exception {
+        Runtime runtime = new Runtime(new RuntimeConfig());
+        WeakReference<Server> server = shutDownServerOfDevice(runtime);
+        while (server.get() != null) {
+            System.gc();
+            Thread.sleep(10);
+        }
         runtime.shutdown();
     }
 
@@ -167,12 +201,12 @@ class LifecycleTest {
         Server server = Server.createTlsWithAuthz(runtime, HOST, ushort(50021), AddressFilter.any(), ushort(1), deviceMap(),
                 new TlsServerConfig(cert("ca_cert.pem"), cert("server_cert.pem"), cert("server_key.pem"), ""),
                 new ThrowingAuthorizationHandler(), DecodeLevel.nothing());
-        CountDownLatch connected = new CountDownLatch(1);
+        Listener listener = new Listener();
         ClientChannel client = ClientChannel.createTls(runtime, HOST, ushort(50021), ushort(10), new RetryStrategy(),
                 new TlsClientConfig("test.com", cert("ca_cert.pem"), cert("client_cert.pem"), cert("client_key.pem"), ""),
-                DecodeLevel.nothing(), countDownOnceConnected(connected));
+                DecodeLevel.nothing(), listener);
         client.enable();
-        connected.await();
+        listener.connected.await();
 
         assertFails(client.readDiscreteInputs(PARAM, FIRST), RequestError.MODBUS_EXCEPTION_ILLEGAL_FUNCTION);
         assertThat(client.readCoils(PARAM, FIRST).toCompletableFuture().get().get(0).value).isTrue();
@@ -198,9 +232,7 @@ class LifecycleTest {
         server.shutdown();
         server.shutdown();
         server.setDecodeLevel(DecodeLevel.nothing());
-        boolean[] coil = {false};
-        server.updateDatabase(UNIT, db -> coil[0] = db.getCoil(ushort(0)));
-        assertThat(coil[0]).isTrue();
+        assertRefused(ParamError.SHUTDOWN, () -> server.updateDatabase(UNIT, db -> { }));
         runtime.shutdown();
     }
 
@@ -208,12 +240,17 @@ class LifecycleTest {
     void aStoppedRuntimeRefusesNewObjectsAndStopsExistingOnes() {
         Runtime runtime = new Runtime(new RuntimeConfig());
         ClientChannel client = tcpClient(runtime, 50023, state -> { });
+        Server stopped = tcpServer(runtime, 50023, deviceMap());
         runtime.shutdown();
         runtime.shutdown();
 
         assertRefused(ParamError.SHUTDOWN, () -> client.readCoils(PARAM, FIRST));
         client.enable();
         client.shutdown();
+        boolean[] coil = {false};
+        stopped.updateDatabase(UNIT, db -> coil[0] = db.getCoil(ushort(0)));
+        assertThat(coil[0]).isTrue();
+        stopped.shutdown();
         assertRefused(ParamError.RUNTIME_DESTROYED, () -> tcpClient(runtime, 50023, state -> { }));
 
         // the refused server left the map as it was

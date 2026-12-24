@@ -95,9 +95,9 @@ Classes are mapped to Java classes. They have a private pointer to the underlyin
 * Generated classes without a `shutdown()` method: their native resources are released once the garbage collector finds them unreachable. These are
 short-lived objects such as `DeviceMap` and `AddressFilter`.
 * Generated classes that also provide a public `shutdown()` method: `Runtime`, `ClientChannel` and `Server`. They map to asynchronous Rust tasks executing on the Tokio
-runtime, and `shutdown()` stops them when you choose. Afterwards, a request on a `ClientChannel` throws a `ParamException` with `ParamError.SHUTDOWN`, `Server.updateDatabase()` still works, and
+runtime, and `shutdown()` stops them when you choose. Afterwards, a request on a `ClientChannel` throws a `ParamException` with `ParamError.SHUTDOWN`, so does `Server.updateDatabase()`, and
 calling `shutdown()`, `enable()`, `disable()` or `setDecodeLevel()` has no effect. Garbage collection also stops the object, so keep a reference to it for as long as it should run,
-including while a request is pending.
+including while a request is pending. Call `shutdown()` on a server whose write handler refers to it: until then, neither is ever collected.
 
 ### Asynchronous methods
 

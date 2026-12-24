@@ -43,21 +43,23 @@ class ThrowingHandler : public rodbus::WriteHandler {
 
 class WriteCallback : public rodbus::WriteCallback {
 public:
-    explicit WriteCallback(std::promise<std::string> &result) : result(result) {}
+    explicit WriteCallback(std::promise<rodbus::RequestError> &result) : result(result) {}
 
 private:
-    std::promise<std::string> &result;
+    std::promise<rodbus::RequestError> &result;
 
-    void on_complete(rodbus::Nothing) override { result.set_value("ok"); }
-    void on_failure(rodbus::RequestError error) override { result.set_value(rodbus::to_string(error)); }
+    void on_complete(rodbus::Nothing) override { result.set_value(rodbus::RequestError::ok); }
+    void on_failure(rodbus::RequestError error) override { result.set_value(error); }
 };
 
 void run()
 {
     // the callbacks refer to these, so they outlive the runtime
-    std::promise<void> connected;
-    std::promise<std::string> written;
-    bool reported = false;
+    std::promise<bool> connected;
+    std::promise<bool> disconnected;
+    std::promise<rodbus::RequestError> coil_written;
+    std::promise<rodbus::RequestError> register_written;
+    int changes = 0;
 
     rodbus::RuntimeConfig config;
     config.num_core_threads = 2;
@@ -79,26 +81,36 @@ void run()
     check(refused, "a null listener is refused");
 
     auto listener = rodbus::functional::client_state_listener([&](rodbus::ClientState state) {
-        if (state == rodbus::ClientState::connected && !reported) {
-            reported = true;
-            connected.set_value();
+        if (changes == 0 && state == rodbus::ClientState::connected) {
+            changes = 1;
+            connected.set_value(true);
+        }
+        else if (changes == 1 && state != rodbus::ClientState::connected) {
+            changes = 2;
+            disconnected.set_value(true);
         }
     });
-    auto client = rodbus::ClientChannel::create_tcp(runtime, "127.0.0.1", port, 1, rodbus::RetryStrategy(), rodbus::DecodeLevel::nothing(), std::move(listener));
+    auto client = rodbus::ClientChannel::create_tcp(runtime, "127.0.0.1", port, 10, rodbus::RetryStrategy(), rodbus::DecodeLevel::nothing(), std::move(listener));
     client.enable();
     auto is_connected = connected.get_future();
     wait_for(is_connected, "connect");
 
     const rodbus::RequestParam param(1, std::chrono::seconds(5));
-    client.write_single_coil(param, rodbus::BitValue(0, true), std::make_unique<WriteCallback>(written));
-    auto outcome = written.get_future();
-    const auto result = wait_for(outcome, "answer the write");
-    check(result == rodbus::to_string(rodbus::RequestError::modbus_exception_server_device_failure), "a handler that throws fails the write, not: " + result);
+    // one throws an exception, the other a value of another type
+    client.write_single_coil(param, rodbus::BitValue(0, true), std::make_unique<WriteCallback>(coil_written));
+    auto coil = coil_written.get_future();
+    check(wait_for(coil, "answer the coil") == rodbus::RequestError::modbus_exception_server_device_failure, "a handler that throws fails the write");
+    client.write_single_register(param, rodbus::RegisterValue(0, 1), std::make_unique<WriteCallback>(register_written));
+    auto reg = register_written.get_future();
+    check(wait_for(reg, "answer the register") == rodbus::RequestError::modbus_exception_server_device_failure, "a handler that throws an int fails the write");
+
+    server.shutdown();
+    auto is_disconnected = disconnected.get_future();
+    wait_for(is_disconnected, "close the connection of a server that shut down");
 
     client.shutdown();
     client.shutdown();
-    server.shutdown();
-    std::promise<std::string> unused;
+    std::promise<rodbus::RequestError> unused;
     try {
         client.write_single_coil(param, rodbus::BitValue(0, true), std::make_unique<WriteCallback>(unused));
         check(false, "a request after a shutdown is refused");

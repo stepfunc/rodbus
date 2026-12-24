@@ -184,7 +184,7 @@ pub(crate) fn build_server(
         .param("unit_id", Primitive::U8, "Unit id of the database to update")?
         .param("transaction", db_update_callback, "Callback invoked when a lock has been acquired")?
         .fails_with(common.error_type.clone())?
-        .doc("Update the database associated with a particular unit id. If the unit id exists, lock the database and call user code to perform the transaction")?
+        .doc(doc("Update the database associated with a particular unit id. If the unit id exists, lock the database and call user code to perform the transaction").details("If the callback throws an exception, the binding prints it, the changes made before it stay, and this call still succeeds.").details("Don't shut down the runtime from the callback: that can wait forever for a task that waits for the database."))?
         .build()?;
 
     let set_decode_level_fn = lib
@@ -198,7 +198,7 @@ pub(crate) fn build_server(
         .define_method("shutdown", server.clone())?
         .doc(doc("Shut down the server")
             .details("The server stops accepting connections and closes the ones it has. The call doesn't wait for that: just after it returns, a callback may still run, and the port may still be in use. Calling it again does nothing.")
-            .details("Shutting down doesn't free the object. {class:server.update_database()} still works on it, and {class:server.set_decode_level()} has no effect."))?
+            .details("The server lets go of its write handlers and databases, so {class:server.update_database()} fails with {enum:param_error.shutdown}. {class:server.set_decode_level()} has no effect. Shutting down doesn't free the object."))?
         .build()?;
 
     let server = lib.define_class(&server)?
@@ -444,7 +444,7 @@ fn build_handler_map(
             Primitive::Bool,
             "True if the unit id doesn't already exist, false otherwise",
         )?
-        .doc("Add an endpoint to the map")?
+        .doc(doc("Add an endpoint to the map").details("If the configuration callback throws an exception, the binding prints it, and the endpoint is added with what the callback configured before it."))?
         .build()?;
 
     let class = lib
