@@ -21,7 +21,7 @@ use crate::retry::RetryStrategy;
 /// channel's states its listener hears
 pub(crate) trait Connection {
     /// What the listener is told
-    type State: Send + 'static;
+    type State;
 
     /// Open the connection or port. Dropped before it completes, it leaves nothing open
     fn open(&mut self) -> impl Future<Output = std::io::Result<PhysLayer>> + Send;
@@ -43,7 +43,7 @@ pub(crate) struct ChannelTask<C: Connection> {
     pub(crate) retry: Box<dyn RetryStrategy>,
     /// runs the channel's sessions and answers its handles in between
     pub(crate) client_loop: ClientLoop,
-    pub(crate) listener: Box<dyn BoxedListener<C::State>>,
+    pub(crate) listener: Option<Box<dyn BoxedListener<C::State>>>,
 }
 
 impl<C: Connection> ChannelTask<C> {
@@ -118,8 +118,8 @@ impl<C: Connection> ChannelTask<C> {
     }
 
     async fn tell(&mut self, state: ClientState) {
-        if let Some(state) = C::state(state) {
-            self.listener.update_boxed(state).await;
+        if let (Some(listener), Some(state)) = (&mut self.listener, C::state(state)) {
+            listener.update_boxed(state).await;
         }
     }
 }

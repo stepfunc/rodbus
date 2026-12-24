@@ -37,17 +37,10 @@ pub(crate) trait BoxedListener<T>: Send {
     fn update_boxed(&mut self, value: T) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
-impl<T: Send + 'static, L: Listener<T>> BoxedListener<T> for L {
+impl<T: 'static, L: Listener<T>> BoxedListener<T> for L {
     fn update_boxed(&mut self, value: T) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(self.update(value))
     }
-}
-
-/// Listener that does nothing
-pub(crate) struct NullListener;
-
-impl<T: Send> Listener<T> for NullListener {
-    async fn update(&mut self, _value: T) {}
 }
 
 /// State of TCP/TLS client connection

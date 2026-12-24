@@ -16,9 +16,7 @@ use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
 use crate::client::task::{ClientFraming, ClientLoop};
-use crate::client::{
-    BoxedListener, Channel, ClientState, ClientTask, Listener, NullListener, PortState,
-};
+use crate::client::{BoxedListener, Channel, ClientState, ClientTask, Listener, PortState};
 use crate::retry::{default_retry_strategy, RetryStrategy};
 
 /// A Modbus RTU client on a serial port
@@ -45,7 +43,7 @@ pub struct RtuClient {
     path: String,
     settings: SerialSettings,
     retry: Box<dyn RetryStrategy>,
-    listener: Box<dyn BoxedListener<PortState>>,
+    listener: Option<Box<dyn BoxedListener<PortState>>>,
     decode: DecodeLevel,
     max_queued_requests: NonZeroUsize,
 }
@@ -58,7 +56,7 @@ impl RtuClient {
             path: path.into(),
             settings,
             retry: default_retry_strategy(),
-            listener: Box::new(NullListener),
+            listener: None,
             decode: DecodeLevel::default(),
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
         }
@@ -78,7 +76,7 @@ impl RtuClient {
     /// Note: defaults to none
     #[must_use]
     pub fn listener<L: Listener<PortState> + 'static>(mut self, listener: L) -> Self {
-        self.listener = Box::new(listener);
+        self.listener = Some(Box::new(listener));
         self
     }
 
@@ -279,7 +277,7 @@ mod tests {
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             task.retry.reset();
             assert_eq!(retry_calls.try_recv(), Ok(RetryCall::Reset));
-            task.listener.update_boxed(PortState::Open).await;
+            task.listener.unwrap().update_boxed(PortState::Open).await;
             assert_eq!(states.try_recv(), Ok(PortState::Open));
         }
     }

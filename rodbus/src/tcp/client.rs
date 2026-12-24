@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::{BoxedListener, Channel, ClientState, HostAddr, NullListener};
+use crate::client::{BoxedListener, Channel, ClientState, HostAddr};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
@@ -23,7 +23,7 @@ use std::time::Duration;
 pub(crate) struct TcpClientConfig {
     pub(crate) connection: TcpTaskConnectionHandler,
     pub(crate) retry: Box<dyn RetryStrategy>,
-    pub(crate) listener: Box<dyn BoxedListener<ClientState>>,
+    pub(crate) listener: Option<Box<dyn BoxedListener<ClientState>>>,
     pub(crate) channel_logging: ChannelLoggingMode,
     pub(crate) max_queued_requests: NonZeroUsize,
     pub(crate) decode_level: DecodeLevel,
@@ -36,7 +36,7 @@ impl TcpClientConfig {
         Self {
             connection: TcpTaskConnectionHandler::Tcp,
             retry: default_retry_strategy(),
-            listener: Box::new(NullListener),
+            listener: None,
             channel_logging: ChannelLoggingMode::default(),
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
             decode_level: DecodeLevel::default(),
@@ -321,14 +321,14 @@ mod tests {
     /// Holds the task in the update to `Shutdown` until released
     struct HoldingListener {
         tx: tokio::sync::mpsc::UnboundedSender<ClientState>,
-        release: Option<tokio::sync::oneshot::Receiver<()>>,
+        release: tokio::sync::oneshot::Receiver<()>,
     }
 
     impl Listener<ClientState> for HoldingListener {
         async fn update(&mut self, value: ClientState) {
             self.tx.send(value).ok();
             if value == ClientState::Shutdown {
-                self.release.take().unwrap().await.ok();
+                (&mut self.release).await.ok();
             }
         }
     }
@@ -740,7 +740,10 @@ mod tests {
                 Period::saturating(FAILED)
             );
             assert_eq!(events.try_recv(), Ok(Event::AfterFailedConnect));
-            task.listener.update_boxed(ClientState::Connected).await;
+            task.listener
+                .unwrap()
+                .update_boxed(ClientState::Connected)
+                .await;
             assert_eq!(events.try_recv(), Ok(Event::State(ClientState::Connected)));
             setters.reverse();
         }
@@ -940,7 +943,7 @@ mod tests {
                 connector,
                 in_memory().listener(HoldingListener {
                     tx,
-                    release: Some(release_rx),
+                    release: release_rx,
                 }),
             );
             let task = tokio::spawn(task);
