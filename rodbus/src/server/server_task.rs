@@ -10,15 +10,15 @@ use tracing::{Instrument, Span};
 
 use crate::server::RequestHandler;
 #[cfg(doc)]
-use crate::server::ServerHandle;
+use crate::server::{ServerHandle, TcpServerHandle};
 use crate::tcp::server::ServerTask as TcpServerTask;
 
 /// A server's task, which serves nothing until it runs
 ///
 /// [`TcpServer::bind`](crate::server::TcpServer::bind) and `RtuServer::task`, which needs the
-/// `serial` feature, return it with its [`ServerHandle`]. Drive it to completion by awaiting
-/// [`ServerTask::run`], typically from within [`tokio::spawn`]. The task completes when the
-/// associated [`ServerHandle`] is dropped or [`ServerHandle::shutdown`] is called.
+/// `serial` feature, return it with its handle, a [`TcpServerHandle`] or a [`ServerHandle`]. Drive
+/// it to completion by awaiting [`ServerTask::run`], typically from within [`tokio::spawn`]. The
+/// task completes when that handle is dropped or its `shutdown` is called.
 ///
 /// The task runs in the server's tracing span: `Modbus-Server-TCP` or `Modbus-Server-TLS` with
 /// the address it listens on, or `Modbus-Server-RTU` with the serial port. `bind` or `task` creates
@@ -72,8 +72,7 @@ impl<T: RequestHandler> ServerTask<T> {
         }
     }
 
-    /// Run the server task until the associated [`ServerHandle`] is dropped or
-    /// [`ServerHandle::shutdown`] is called.
+    /// Run the server task until its handle is dropped or the handle's `shutdown` is called.
     ///
     /// It completes once every session has ended, so no handler is running or called after it. A
     /// handler that is running when the server is stopped delays it until that handler returns, and

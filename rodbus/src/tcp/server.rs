@@ -336,7 +336,7 @@ mod tests {
         assert_fits, decode_every_layer, handlers, localhost_listener, mbap, watchdog,
         DefaultHandler, Stop,
     };
-    use crate::server::{TcpServer, TcpServerHandle};
+    use crate::server::TcpServer;
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
     };
@@ -407,20 +407,15 @@ mod tests {
     #[cfg(not(any(unix, windows)))]
     const EMFILE: Fault = UNKNOWN;
 
-    /// Spawn a plain TCP server with the default options, bound to a free port
-    async fn spawn_server() -> (TcpServerHandle, tokio::task::JoinHandle<()>) {
-        let (handle, task) = TcpServer::new(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .bind(handlers())
-            .await
-            .unwrap();
-        (handle, tokio::spawn(task.run()))
-    }
-
     /// The production server over real sockets: it serves the port its handle gives
     #[tokio::test]
     async fn shutdown_terminates_an_established_session_over_tcp() {
         crate::common::test_support::watchdog(async {
-            let (handle, task) = spawn_server().await;
+            let (handle, task) = TcpServer::new(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .bind(handlers())
+                .await
+                .unwrap();
+            let task = tokio::spawn(task.run());
 
             let mut client = tokio::net::TcpStream::connect(handle.local_addr())
                 .await

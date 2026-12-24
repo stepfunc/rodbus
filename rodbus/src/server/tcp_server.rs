@@ -87,7 +87,7 @@ impl TcpServer {
         self
     }
 
-    /// Set the decode level, which [`ServerHandle::set_decode_level`] changes later
+    /// Set the decode level, which [`TcpServerHandle::set_decode_level`] changes later
     ///
     /// Note: defaults to [`DecodeLevel::default()`]
     #[must_use]
@@ -104,7 +104,7 @@ impl TcpServer {
     ///
     /// The server accepts connections once the returned [`ServerTask`] runs, and stops when the
     /// [`TcpServerHandle`] is dropped or [`TcpServerHandle::shutdown`] is called. Fails if the
-    /// address can't be bound, for example when another process already uses it.
+    /// address can't be bound, for example when another process already uses it, or can't be read.
     pub async fn bind<T: RequestHandler>(
         self,
         handlers: ServerHandlerMap<T>,

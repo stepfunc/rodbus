@@ -25,4 +25,4 @@ path = "tests/integration_test.rs"
 
 [dependencies]
 rodbus = { path = "../rodbus" }
-tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }

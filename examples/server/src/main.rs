@@ -46,25 +46,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let (handler, map) = create_handler();
 
-    let server: ServerHandle = match transport {
-        "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map)
-            .await?
-            .into(),
+    let server = match transport {
+        "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map).await?,
         "rtu" => create_rtu_server(endpoint.unwrap_or(SERIAL_PORT), map),
-        "tls-ca" => create_tls_server(
-            endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
-            map,
-            get_ca_chain_config()?,
-        )
-        .await?
-        .into(),
-        "tls-self-signed" => create_tls_server(
-            endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
-            map,
-            get_self_signed_config()?,
-        )
-        .await?
-        .into(),
+        "tls-ca" => {
+            create_tls_server(
+                endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
+                map,
+                get_ca_chain_config()?,
+            )
+            .await?
+        }
+        "tls-self-signed" => {
+            create_tls_server(
+                endpoint.unwrap_or(TLS_ENDPOINT).parse()?,
+                map,
+                get_self_signed_config()?,
+            )
+            .await?
+        }
         _ => usage(),
     };
 
@@ -99,7 +99,7 @@ fn create_handler() -> (
 async fn create_tcp_server(
     endpoint: SocketAddr,
     map: ServerHandlerMap<SimpleHandler>,
-) -> Result<TcpServerHandle, Box<dyn Error>> {
+) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: tcp_server_create
     let (server, task) = TcpServer::new(endpoint)
         .max_sessions(MAX_SESSIONS)
@@ -113,7 +113,7 @@ async fn create_tcp_server(
     tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_create
 
-    Ok(server)
+    Ok(server.into())
 }
 
 fn create_rtu_server(path: &str, map: ServerHandlerMap<SimpleHandler>) -> ServerHandle {
@@ -135,7 +135,7 @@ async fn create_tls_server(
     endpoint: SocketAddr,
     map: ServerHandlerMap<SimpleHandler>,
     tls_config: TlsServerConfig,
-) -> Result<TcpServerHandle, Box<dyn Error>> {
+) -> Result<ServerHandle, Box<dyn Error>> {
     // ANCHOR: tls_server_create
     let (server, task) = TcpServer::new(endpoint)
         .tls_with_authorization(tls_config, ExampleAuthorizationHandler.wrap())
@@ -150,7 +150,7 @@ async fn create_tls_server(
     tokio::spawn(task.run());
     // ANCHOR_END: tls_server_create
 
-    Ok(server)
+    Ok(server.into())
 }
 
 fn get_ca_chain_config() -> Result<TlsServerConfig, Box<dyn Error>> {
