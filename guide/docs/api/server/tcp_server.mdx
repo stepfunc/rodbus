@@ -36,6 +36,8 @@ You also choose the local address to listen on, such as:
 * `0.0.0.0` for all adapters
 * The IP address of a particular adapter
 
+In Rust, bind port 0 to let the system choose a free port, and read it from the `local_addr` of the handle that `bind` returns.
+
 The bindings also take the `AddressFilter`, the maximum number of sessions and the decode level; in Rust these are optional
 `TcpServer` settings. The API docs describe each one.
 The `AddressFilter` limits which client IP addresses may connect; `AddressFilter.any()` allows all of them, and the filter also

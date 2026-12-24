@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let (handler, map) = create_handler();
 
-    let mut server = match transport {
+    let server = match transport {
         "tcp" => create_tcp_server(endpoint.unwrap_or(TCP_ENDPOINT).parse()?, map).await?,
         "rtu" => create_rtu_server(endpoint.unwrap_or(SERIAL_PORT), map),
         "tls-ca" => {
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match line?.as_str() {
             "x" => return Ok(()),
             "help" => print_help(),
-            cmd => run_command(&mut server, &handler, cmd).await,
+            cmd => run_command(&server, &handler, cmd).await,
         }
     }
     Ok(())
@@ -113,7 +113,7 @@ async fn create_tcp_server(
     tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_create
 
-    Ok(server)
+    Ok(server.into())
 }
 
 fn create_rtu_server(path: &str, map: ServerHandlerMap<SimpleHandler>) -> ServerHandle {
@@ -150,7 +150,7 @@ async fn create_tls_server(
     tokio::spawn(task.run());
     // ANCHOR_END: tls_server_create
 
-    Ok(server)
+    Ok(server.into())
 }
 
 fn get_ca_chain_config() -> Result<TlsServerConfig, Box<dyn Error>> {
@@ -193,11 +193,7 @@ fn print_help() {
     println!("  uir - increment every input register");
 }
 
-async fn run_command(
-    server: &mut ServerHandle,
-    handler: &ServerHandlerType<SimpleHandler>,
-    cmd: &str,
-) {
+async fn run_command(server: &ServerHandle, handler: &ServerHandlerType<SimpleHandler>, cmd: &str) {
     match cmd {
         // sessions take the new decode level at their next step
         "ed" => {

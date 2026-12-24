@@ -34,13 +34,12 @@ pub(crate) enum TcpServerConnectionHandler {
 }
 
 impl TcpServerConnectionHandler {
-    /// The span a server's task runs in, which names the address it listens on when it's known
-    pub(crate) fn span(&self, listen: Option<SocketAddr>) -> tracing::Span {
-        let listen = listen.map(tracing::field::debug);
+    /// The span a server's task runs in, which names the address it listens on
+    pub(crate) fn span(&self, listen: SocketAddr) -> tracing::Span {
         match self {
-            Self::Tcp => tracing::info_span!("Modbus-Server-TCP", listen),
+            Self::Tcp => tracing::info_span!("Modbus-Server-TCP", ?listen),
             #[cfg(feature = "tls")]
-            Self::Tls(..) => tracing::info_span!("Modbus-Server-TLS", listen),
+            Self::Tls(..) => tracing::info_span!("Modbus-Server-TLS", ?listen),
         }
     }
 
@@ -408,28 +407,19 @@ mod tests {
     #[cfg(not(any(unix, windows)))]
     const EMFILE: Fault = UNKNOWN;
 
-    /// Spawn a plain TCP server with the default options, built by [`TcpServer`] on a real
-    /// listener
-    async fn spawn_server() -> (
-        crate::server::ServerHandle,
-        tokio::task::JoinHandle<()>,
-        SocketAddr,
-    ) {
-        let (listener, addr) = localhost_listener().await;
-        let (handle, task) = TcpServer::from_listener(listener)
-            .bind(handlers())
-            .await
-            .unwrap();
-        (handle, tokio::spawn(task.run()), addr)
-    }
-
-    /// The production server over real sockets: it serves the listener it was given
+    /// The production server over real sockets: it serves the port its handle gives
     #[tokio::test]
     async fn shutdown_terminates_an_established_session_over_tcp() {
         crate::common::test_support::watchdog(async {
-            let (handle, task, addr) = spawn_server().await;
+            let (handle, task) = TcpServer::new(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .bind(handlers())
+                .await
+                .unwrap();
+            let task = tokio::spawn(task.run());
 
-            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(handle.local_addr())
+                .await
+                .unwrap();
             // exchanging a frame proves the session task is running before we shut it down; otherwise
             // the connection could still be sitting in the accept queue and the EOF below would only
             // show that the listener closed. The default handler answers with an exception, which is

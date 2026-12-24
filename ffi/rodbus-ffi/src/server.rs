@@ -316,7 +316,7 @@ fn spawn_tcp_server(
             tracing::warn!("Max sessions to 0, defaulting to 1");
         }
         tokio::spawn(task.run());
-        Ok::<_, std::io::Error>(handle)
+        Ok::<_, std::io::Error>(ServerHandle::from(handle))
     };
 
     let inner = runtime

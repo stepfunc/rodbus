@@ -11,7 +11,7 @@
 //!
 //! It listens on a free port of localhost, which it prints, and logs to stderr.
 
-use tokio::net::TcpListener;
+use std::net::SocketAddr;
 
 use rodbus::server::*;
 use rodbus::*;
@@ -81,11 +81,9 @@ async fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
     let map = ServerHandlerMap::single(UnitId::new(UNIT_ID), Points.wrap());
     // the server runs for as long as its handle lives
-    let (_server, task) = TcpServer::from_listener(listener)
+    let (server, task) = TcpServer::new(SocketAddr::from(([127, 0, 0, 1], 0)))
         .decode_level(DecodeLevel::new(
             AppDecodeLevel::Header,
             FrameDecodeLevel::Nothing,
@@ -93,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .bind(map)
         .await?;
-    println!("{port}");
+    println!("{}", server.local_addr().port());
     task.run().await;
     Ok(())
 }
