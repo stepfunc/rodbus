@@ -10,6 +10,8 @@
 //! disable or a shutdown ends a session, a connection attempt or a retry delay without having to
 //! reach the front of the handles' queue.
 
+use std::future::Future;
+
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -63,6 +65,7 @@ pub(crate) struct RunControl {
 }
 
 /// The task's half of a channel's run state
+#[derive(Clone)]
 pub(crate) struct RunObserver {
     inner: watch::Receiver<RunState>,
     /// the value of [`RunState::stops`] when the task was last allowed to run
@@ -119,20 +122,20 @@ impl RunObserver {
         }
     }
 
-    /// Wait until something stops the task, and return what [`Self::stop`] then does
-    pub(crate) async fn stopped(&mut self) -> StopReason {
+    /// Wait until something stops the task, and return what [`Self::stop`] then does, without
+    /// borrowing the observer
+    pub(crate) fn stopped(&self) -> impl Future<Output = StopReason> + use<> {
+        let mut observer = self.clone();
+        async move { observer.next_stop().await }
+    }
+
+    async fn next_stop(&mut self) -> StopReason {
         loop {
-            let seen = self.seen;
-            // the wait's result is dropped at once: it borrows the state, and it can't tell a
-            // closed watch from its last value
-            drop(
-                self.inner
-                    .wait_for(|state| state.mode != Mode::Enabled || state.stops != seen)
-                    .await,
-            );
             if let Some(reason) = self.stop() {
                 return reason;
             }
+            // fails only once every control is dropped, which `stop` then returns as a shutdown
+            drop(self.inner.changed().await);
         }
     }
 
@@ -234,7 +237,7 @@ mod tests {
     // a check of the value alone
     #[test]
     fn dropping_every_control_while_disabled_is_a_shutdown() {
-        let (control, mut observer) = run_state();
+        let (control, observer) = run_state();
         drop(control);
         assert_eq!(observer.stop(), Some(StopReason::Shutdown));
         assert_eq!(now(observer.stopped()), StopReason::Shutdown);
@@ -270,7 +273,7 @@ mod tests {
     // and so a channel that can be enabled again
     #[test]
     fn a_shutdown_after_a_disable_not_yet_seen_reads_as_a_shutdown() {
-        let (control, mut observer) = running();
+        let (control, observer) = running();
         control.disable();
         control.shutdown();
         assert_eq!(observer.stop(), Some(StopReason::Shutdown));

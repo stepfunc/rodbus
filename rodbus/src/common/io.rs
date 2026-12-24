@@ -7,7 +7,12 @@
 //! The I/O both roles' loops run for their cores: the writes of what a core offers, and the reads
 //! into the space it lends
 
+use std::future::{poll_fn, Future};
 use std::io::ErrorKind;
+use std::pin::pin;
+use std::task::Poll;
+
+use tokio::task::coop::consume_budget;
 
 use rodbus_core::decode::PhysDecodeLevel;
 use rodbus_core::driver::{Core, Read, Transmit};
@@ -32,6 +37,11 @@ pub(crate) async fn write_from<C: Core>(
 /// Read into the space `read` lends, and tell the core what was read and when the read completed
 ///
 /// The end of the stream is an error. Dropped before it completes, it loses nothing.
+///
+/// A read spends the task's budget even if a TLS stream had the bytes ready, which its socket would
+/// have spent. A session only goes on for as long as it reads, so a busy one yields before its next
+/// wait. It doesn't yield here, where a stop could drop what was read, nor before the read, where a
+/// deadline could overtake bytes that are ready.
 pub(crate) async fn read_into<C: Core>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
@@ -43,5 +53,11 @@ pub(crate) async fn read_into<C: Core>(
         return Err(ErrorKind::UnexpectedEof.into());
     }
     read.received(count, clock.now());
+    let mut spend = pin!(consume_budget());
+    poll_fn(|cx| {
+        let _: Poll<()> = spend.as_mut().poll(cx);
+        Poll::Ready(())
+    })
+    .await;
     Ok(())
 }

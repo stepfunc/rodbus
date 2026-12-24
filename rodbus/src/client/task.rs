@@ -10,7 +10,6 @@ use std::pin::{pin, Pin};
 use std::time::Duration;
 
 use thiserror::Error;
-use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
 use rodbus_core::client::{Action, Client};
@@ -151,7 +150,13 @@ impl ClientLoop {
         let mut client = self.framing.client(clock.now());
         // moved here, after the client, so it's dropped first even if this future is
         let mut io = io;
-        let Err(end) = self.run_client(&mut client, &mut io, clock).await;
+        // one race for the whole session, rather than one for each wait and write. A step never yields
+        // between reading an answer and delivering it, so a stop can't lose one
+        let Err(end) = tokio::select! {
+            biased;
+            reason = self.rx.run.stopped() => Err(SessionEnd::Stopped(reason)),
+            result = self.run_client(&mut client, &mut io, clock) => result,
+        };
         drop(io);
         client.end((&end).into());
         match end {
@@ -170,16 +175,14 @@ impl ClientLoop {
     ) -> Result<!, SessionEnd> {
         loop {
             self.step(client, io, clock).await?;
-            // a step can complete without waiting on anything that spends the budget
-            consume_budget().await;
         }
     }
 
     /// Poll `client` and do the one thing it returns: write the request it offers, or wait until
     /// something ends the wait
     ///
-    /// Whatever stops the channel ends either at once. It comes first, so a channel already stopped
-    /// writes nothing more, and a write it cuts short is the last on this connection.
+    /// Whatever stops the channel ends either at once, and a write it cuts short is the last on this
+    /// connection.
     async fn step(
         &mut self,
         client: &mut Client<Promises>,
@@ -188,13 +191,15 @@ impl ClientLoop {
     ) -> Result<(), SessionEnd> {
         let decode = *self.rx.level.borrow_and_update();
         client.set_decode_level(decode);
-        let request = match client.poll(clock.now()) {
+        let action = client.poll(clock.now());
+        // [`Self::run`] sees a stop once the task is polled again. One made since, as by a callback the
+        // poll ran, is seen here, before the session writes anything more or takes a request
+        if let Some(reason) = self.rx.run.stop() {
+            return Err(SessionEnd::Stopped(reason));
+        }
+        let request = match action {
             Action::Transmit { tx, .. } => {
-                tokio::select! {
-                    biased;
-                    reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
-                    result = write_from(io, decode.physical, clock, tx) => result?,
-                }
+                write_from(io, decode.physical, clock, tx).await?;
                 None
             }
             Action::Wait {
@@ -205,11 +210,8 @@ impl ClientLoop {
                 wait: Wait::Until { deadline, .. },
                 ..
             } => {
-                tokio::select! {
-                    biased;
-                    reason = self.rx.run.stopped() => return Err(SessionEnd::Stopped(reason)),
-                    () = clock.sleep_until(deadline) => None,
-                }
+                clock.sleep_until(deadline).await;
+                None
             }
             Action::Close { fault, .. } => return Err(fault.into()),
         };
@@ -222,15 +224,15 @@ impl ClientLoop {
         Ok(())
     }
 
-    /// Wait for the first of a stop, bytes to read into `read`, a request if there is room for one, a
-    /// new decode level, and the deadline. Returns the request, to send once the read no longer
+    /// Wait for the first of bytes to read into `read`, a request if there is room for one, a new
+    /// decode level, and the deadline. Returns the request, to send once the read no longer
     /// borrows the core
     ///
-    /// Biased, in a fixed order: the stop first, so nothing holds it off; the read before the queue,
-    /// so requests can't starve the peer, and before the level and the deadline, so what arrived by
-    /// its deadline counts, even if a new level comes with it. One ready request is taken with each
-    /// read, so a peer that keeps the socket readable can't starve the handles either; the next step
-    /// takes the level anyway. A dropped read loses nothing: what was read stays in the core.
+    /// Biased, in a fixed order: the read before the queue, so requests can't starve the peer, and
+    /// before the level and the deadline, so what arrived by its deadline counts, even if a new level
+    /// comes with it. One ready request is taken with each read, so a peer that keeps the socket
+    /// readable can't starve the handles either; the next step takes the level anyway. A dropped read
+    /// loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
@@ -242,10 +244,10 @@ impl ClientLoop {
         let has_room = read.has_room();
         tokio::select! {
             biased;
-            reason = self.rx.run.stopped() => Err(SessionEnd::Stopped(reason)),
             result = read_into(io, decode.physical, clock, read) => {
                 result?;
                 if has_room {
+                    // this can yield, but with room for a request none waits for what was read
                     Ok(self.rx.recv_ready().await)
                 } else {
                     Ok(None)
@@ -275,8 +277,10 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::oneshot;
+    use tokio::task::coop::{consume_budget, has_budget_remaining};
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
+    use tokio_test::task::spawn;
 
     use rodbus_core::app::{
         AddressRange, ExceptionCode, Period, RequestError, RequestErrorKind, UnitId,
@@ -285,6 +289,8 @@ mod tests {
     use super::*;
     use crate::client::message::Promise;
     use crate::client::test_support::{self, io_error, read_coils, stop};
+    #[cfg(feature = "ffi")]
+    use crate::client::{test_support::Completions, FfiChannel};
     use crate::client::{Channel, RequestParam, WriteMultiple};
     use crate::common::test_support::{
         decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
@@ -894,6 +900,97 @@ mod tests {
         .await;
     }
 
+    // catches a session that sees a stop only once its task is polled again: the callback runs in the
+    // poll that would go on to take the request queued behind it, and fail or write it
+    #[cfg(feature = "ffi")]
+    #[tokio::test(start_paused = true)]
+    async fn a_request_queued_behind_a_callback_that_stops_the_session_is_sent_by_the_next() {
+        watchdog(async {
+            let (channel, mut session) = Setup::tcp().spawn();
+            let ffi = FfiChannel::new(channel.clone());
+            let param = RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT));
+            let range = AddressRange::try_new(7, 2).unwrap();
+            let second = Completions::new();
+            ffi.read_coils(param, range, move |_| {
+                channel.disable();
+                channel.enable();
+            })
+            .unwrap();
+            ffi.read_coils(param, range, second.bits()).unwrap();
+
+            session.expect(&mbap(0, 1, &READ_COILS)).await;
+            session.send(&mbap(0, 1, &COILS_ON_OFF)).await;
+            let mut rest = Vec::new();
+            session.peer.read_to_end(&mut rest).await.unwrap();
+            assert_eq!(rest, [], "the session wrote after its stop");
+            let (ended, mut client_loop) = session.task.await.unwrap();
+            assert_matches!(ended, SessionEnd::Stopped(StopReason::Disable));
+            assert_eq!(second.take(), []);
+
+            assert!(client_loop.rx.run.begin());
+            let mut session = Session::run(client_loop, PIPE);
+            session.expect(&mbap(0, 1, &READ_COILS)).await;
+        })
+        .await;
+    }
+
+    // catches a session that yields between reading a response and delivering it, where a stop would
+    // drop the response and fail its request
+    #[tokio::test(start_paused = true)]
+    async fn a_response_is_delivered_in_the_poll_that_reads_it_however_little_budget_is_left() {
+        let response = mbap(0, 1, &COILS_ON_OFF);
+        let mut delivered_any = false;
+        for budget in 1..=8 {
+            let (channel, mut client_loop) = Setup::tcp().build();
+            // full once the response is written, so more can be written only once it was read
+            let (local, mut peer) = tokio::io::duplex(response.len());
+            let mut session = spawn(client_loop.run(PhysLayer::new_duplex(local)));
+            let mut call = spawn(channel.read_coils(
+                RequestParam::new(UnitId::new(1), Period::saturating(TIMEOUT)),
+                AddressRange::try_new(7, 2).unwrap(),
+            ));
+            assert!(call.poll().is_pending());
+            let mut request = vec![0; mbap(0, 1, &READ_COILS).len()];
+            let mut read = spawn(peer.read_exact(&mut request));
+            while read.poll().is_pending() {
+                assert!(session.poll().is_pending());
+            }
+            drop(read);
+            peer.write_all(&response).await.unwrap();
+
+            leave_budget(budget).await;
+            assert!(session.poll().is_pending());
+            tokio::task::yield_now().await;
+
+            let was_read = match spawn(peer.write_all(&[0])).poll() {
+                Poll::Ready(result) => result.map(|()| true).unwrap(),
+                Poll::Pending => false,
+            };
+            let delivered = match call.poll() {
+                Poll::Ready(result) => Some(result.unwrap()),
+                Poll::Pending => None,
+            };
+            let coils = vec![Indexed::new(7, true), Indexed::new(8, false)];
+            assert_eq!(delivered, was_read.then_some(coils), "budget: {budget}");
+            delivered_any |= was_read;
+        }
+        assert!(delivered_any);
+    }
+
+    /// Spend this task's cooperative budget until `left` of it is left
+    async fn leave_budget(left: usize) {
+        tokio::task::yield_now().await;
+        let mut budget: usize = 0;
+        while has_budget_remaining() {
+            consume_budget().await;
+            budget = budget.saturating_add(1);
+        }
+        tokio::task::yield_now().await;
+        for _ in left..budget {
+            consume_budget().await;
+        }
+    }
+
     // catches a session that ends when its decode level changes or its channel is enabled again
     #[tokio::test(start_paused = true)]
     async fn a_decode_level_or_an_enable_leaves_the_session_running_until_it_is_disabled() {
@@ -917,7 +1014,7 @@ mod tests {
     where
         F: Future<Output = Result<(), SessionEnd>>,
     {
-        let mut step = tokio_test::task::spawn(step);
+        let mut step = spawn(step);
         assert!(step.poll().is_pending());
         channel.set_decode_level(level);
         assert!(step.is_woken());

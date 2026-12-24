@@ -9,11 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
-use tokio::task::coop::consume_budget;
 
 use rodbus_core::app::Shutdown;
-use rodbus_core::decode::PhysDecodeLevel;
-use rodbus_core::driver::{Fault, MonotonicTime, Read, Transmit, Wait};
+use rodbus_core::driver::{Fault, MonotonicTime, Read, Wait};
 use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
 
 use crate::common::clock::TokioClock;
@@ -105,7 +103,13 @@ where
     /// Serve requests over `io` until the session ends. Its core goes with it, so nothing read
     /// on `io` carries over to the next
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> SessionEnd {
-        let Err(end) = self.serve(io).await;
+        // one race for the whole session, rather than one for each wait and write. A stop can drop a
+        // request that was read, but not one that is being handled
+        let Err(end) = tokio::select! {
+            biased;
+            () = self.control.stopped() => Err(SessionEnd::Shutdown),
+            result = self.serve(io) => result,
+        };
         // a stop isn't an error
         if !matches!(end, SessionEnd::Shutdown) {
             tracing::warn!("session error: {}", end);
@@ -118,9 +122,6 @@ where
         let mut server = self.framing.server();
         loop {
             self.step(&mut server, io, clock).await?;
-            // a step can complete without waiting on anything that spends the budget, as when it
-            // handles a request that gets no reply
-            consume_budget().await;
         }
     }
 
@@ -128,18 +129,24 @@ where
     /// request it hands over, or wait until something ends the wait
     ///
     /// The step takes the decode level the handle set last; a wait also ends when the handle
-    /// sets another, so the next step takes that one. A stop is seen where the step writes or
-    /// waits.
+    /// sets another, so the next step takes that one.
     pub(super) async fn step(
         &mut self,
         server: &mut Server,
         io: &mut PhysLayer,
         clock: TokioClock,
     ) -> Result<(), SessionEnd> {
+        // [`Self::run`] sees a stop once the task is polled again. One made since, as by a handler, is
+        // seen here, before the session writes or handles anything more
+        if self.control.is_stopped() {
+            return Err(SessionEnd::Shutdown);
+        }
         let decode = self.control.decode();
         server.set_decode_level(decode);
         match server.poll(clock.now()) {
-            Action::Transmit { tx, .. } => self.transmit(io, clock, decode.physical, tx).await,
+            Action::Transmit { tx, .. } => write_from(io, decode.physical, clock, tx)
+                .await
+                .map_err(SessionEnd::Io),
             Action::Input { input, .. } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
             Action::Wait {
                 wait: Wait::Read { read, deadline, .. },
@@ -153,29 +160,9 @@ where
         }
     }
 
-    /// Write the bytes `tx` offers, unless the session is stopped first
+    /// Wait for the first of a new level from the handle, bytes to read into `read`, and the deadline
     ///
-    /// A write is only cut short by a stop: a level set meanwhile is taken at the next step.
-    async fn transmit(
-        &mut self,
-        io: &mut PhysLayer,
-        clock: TokioClock,
-        level: PhysDecodeLevel,
-        tx: Transmit<'_, Server>,
-    ) -> Result<(), SessionEnd> {
-        self.control
-            .until_stopped(write_from(io, level, clock, tx))
-            .await
-            .ok_or(SessionEnd::Shutdown)?
-            .map_err(SessionEnd::Io)
-    }
-
-    /// Wait for the first of a stop, a new level from the handle, bytes to read into `read`, and
-    /// the deadline
-    ///
-    /// Biased, in a fixed order: the stop and the level first, so a stop ends the session before
-    /// anything read after it reaches the core; then the read; then the deadline. A dropped read
-    /// loses nothing: what was read stays in the core.
+    /// Biased, in that order. A dropped read loses nothing: what was read stays in the core.
     async fn wait(
         &mut self,
         io: &mut PhysLayer,
@@ -186,7 +173,7 @@ where
     ) -> Result<(), SessionEnd> {
         tokio::select! {
             biased;
-            changed = self.control.changed() => changed.map_err(SessionEnd::from),
+            changed = self.control.level_changed() => changed.map_err(SessionEnd::from),
             result = read_into(io, decode.physical, clock, read) => {
                 result.map_err(SessionEnd::Io)
             }
@@ -194,8 +181,7 @@ where
         }
     }
 
-    /// Wait for the first of a stop, a new level from the handle, and the deadline, reading
-    /// nothing
+    /// Wait for the first of a new level from the handle and the deadline, reading nothing
     async fn wait_until(
         &mut self,
         clock: TokioClock,
@@ -203,7 +189,7 @@ where
     ) -> Result<(), SessionEnd> {
         tokio::select! {
             biased;
-            changed = self.control.changed() => changed.map_err(SessionEnd::from),
+            changed = self.control.level_changed() => changed.map_err(SessionEnd::from),
             () = clock.wait(Some(deadline)) => Ok(()),
         }
     }
