@@ -42,6 +42,7 @@
 * :star: `TcpClient` and `RtuClient` build Rust clients with optional settings and return a `Channel` and a `ClientTask` that runs in the client's tracing span. See [#442](https://github.com/stepfunc/rodbus/pull/442).
 * :star: `TcpClient::connect_timeout` limits how long a client tries to connect to each address of its host. Without it, the operating system sets the limit, as before. See [#418](https://github.com/stepfunc/rodbus/issues/418).
 * :star: Bindings: `WriteResult` has a value for a write that failed, `failure_init`, which the client receives as `SERVER_DEVICE_FAILURE`. See [#424](https://github.com/stepfunc/rodbus/issues/424).
+* :star: `RegisterIterator::into_vec` collects the registers of a read faster than `collect()`, and `Channel` uses it. See [#502](https://github.com/stepfunc/rodbus/pull/502).
 * :star: `BadIpv4Wildcard` implements `Display` and `std::error::Error`. See [#458](https://github.com/stepfunc/rodbus/pull/458).
 * :bug: A TLS server with an authorization handler no longer refuses a client certificate that TLS verification accepted because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
