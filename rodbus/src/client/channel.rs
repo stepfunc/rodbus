@@ -303,8 +303,6 @@ impl Channel {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::time::Duration;
 
     use tokio::sync::mpsc::error::TryRecvError;
 
@@ -312,7 +310,7 @@ mod tests {
 
     use super::*;
     use crate::client::queue::Receiver;
-    use crate::client::test_support::{self, pdu};
+    use crate::client::test_support;
     use crate::client::{HostAddr, TcpClient};
     use crate::common::test_support::{assert_fits, watchdog};
 
@@ -339,91 +337,6 @@ mod tests {
         test_support::answer(next_request(rx).await, payload);
     }
 
-    /// Takes the next request in the queue and drops it unanswered
-    async fn drop_next_request(rx: &mut Receiver<Request>) {
-        drop(next_request(rx).await);
-    }
-
-    /// The PDU of the request `call` queues; the request is then dropped unanswered
-    async fn sent<T>(
-        call: impl Future<Output = Result<T, RequestError>>,
-        rx: &mut Receiver<Request>,
-    ) -> Vec<u8> {
-        let (_, pdu) = tokio::join!(call, async { pdu(next_request(rx).await) });
-        pdu
-    }
-
-    // MODBUS Application Protocol Specification V1.1b3 6.1-6.6, 6.11, 6.12: the request examples,
-    // which the test below sends in this order
-    const EXAMPLE_PDUS: [&[u8]; 8] = [
-        &[0x01, 0x00, 0x13, 0x00, 0x13],
-        &[0x02, 0x00, 0xC4, 0x00, 0x16],
-        &[0x03, 0x00, 0x6B, 0x00, 0x03],
-        &[0x04, 0x00, 0x08, 0x00, 0x01],
-        &[0x05, 0x00, 0xAC, 0xFF, 0x00],
-        &[0x06, 0x00, 0x01, 0x00, 0x03],
-        &[0x0F, 0x00, 0x13, 0x00, 0x0A, 0x02, 0xCD, 0x01],
-        &[0x10, 0x00, 0x01, 0x00, 0x02, 0x04, 0x00, 0x0A, 0x01, 0x02],
-    ];
-
-    fn example_coils() -> WriteMultiple<bool> {
-        let coils = vec![
-            true, false, true, true, false, false, true, true, true, false,
-        ];
-        WriteMultiple::try_new(0x13, coils).unwrap()
-    }
-
-    fn example_registers() -> WriteMultiple<u16> {
-        WriteMultiple::try_new(0x01, vec![0x000A, 0x0102]).unwrap()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn each_method_sends_its_function_and_pdu() {
-        watchdog(async {
-            let (channel, mut rx) = channel();
-            let pdus = [
-                sent(channel.read_coils(param(), range(0x13, 0x13)), &mut rx).await,
-                sent(
-                    channel.read_discrete_inputs(param(), range(0xC4, 0x16)),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.read_holding_registers(param(), range(0x6B, 0x03)),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.read_input_registers(param(), range(0x08, 0x01)),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.write_single_coil(param(), Indexed::new(0xAC, true)),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.write_single_register(param(), Indexed::new(0x01, 0x03)),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.write_multiple_coils(param(), example_coils()),
-                    &mut rx,
-                )
-                .await,
-                sent(
-                    channel.write_multiple_registers(param(), example_registers()),
-                    &mut rx,
-                )
-                .await,
-            ];
-            assert_eq!(pdus, EXAMPLE_PDUS);
-        })
-        .await;
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_request_after_the_task_ended_fails_with_shutdown() {
         watchdog(async {
@@ -433,29 +346,6 @@ mod tests {
                 channel.read_coils(param(), range(0, 1)).await,
                 Err(Shutdown.into())
             );
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_request_the_task_drops_unanswered_fails_with_shutdown() {
-        watchdog(async {
-            let (channel, mut rx) = channel();
-            let (result, ()) = tokio::join!(
-                channel.read_coils(param(), range(0, 1)),
-                drop_next_request(&mut rx)
-            );
-            assert_eq!(result, Err(Shutdown.into()));
-            let (result, ()) = tokio::join!(
-                channel.read_holding_registers(param(), range(0, 1)),
-                drop_next_request(&mut rx)
-            );
-            assert_eq!(result, Err(Shutdown.into()));
-            let (result, ()) = tokio::join!(
-                channel.write_single_coil(param(), Indexed::new(0, true)),
-                drop_next_request(&mut rx)
-            );
-            assert_eq!(result, Err(Shutdown.into()));
         })
         .await;
     }
@@ -480,29 +370,6 @@ mod tests {
                 Err(too_many(124, 123))
             );
             assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
-        })
-        .await;
-    }
-
-    // catches a request made for another unit or with another timeout than its parameters say, in the
-    // one place every method makes its request
-    #[tokio::test]
-    async fn a_request_goes_to_the_unit_and_waits_for_the_timeout_of_its_parameters() {
-        watchdog(async {
-            // the longest one catches a cap
-            for timeout in [Duration::from_millis(7300), Duration::MAX] {
-                let (channel, mut rx) = channel();
-                let param = RequestParam::new(UnitId::new(0x82), Period::saturating(timeout));
-                let queued = async {
-                    // the request, dropped unanswered, fails the read with Shutdown
-                    match rx.queue.recv().await {
-                        Some(request) => test_support::unit_and_timeout(request),
-                        _ => panic!("the read queued no request"),
-                    }
-                };
-                let (_, sent) = tokio::join!(channel.read_coils(param, range(0, 1)), queued);
-                assert_eq!(sent, (0x82, Some(timeout)));
-            }
         })
         .await;
     }

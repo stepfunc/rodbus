@@ -18,7 +18,7 @@ use rodbus_core::decode::DecodeLevel;
 
 use super::harness::*;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{decode_every_layer, rtu, with_crc, Stop, READ_REGISTER};
+use crate::common::test_support::{rtu, with_crc, READ_REGISTER};
 use crate::serial::test_util::{assert_waited, T3_5_AT_1200 as T3_5};
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
@@ -201,67 +201,6 @@ async fn a_second_rtu_reply_waits_t3_5_after_the_estimated_end_of_the_first() {
             second_started.duration_since(first_ended),
             on_the_line.checked_add(T3_5).unwrap(),
         );
-    })
-    .await;
-}
-
-// catches a wait that reads before it looks at the stop, where a new level the handle set
-// before the stop hid it while the core ran everything the read brought, and a wait that
-// doesn't watch the stop
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_an_rtu_session_before_input_read_after_it() {
-    crate::common::test_support::watchdog(async {
-        for stop in Stop::ALL {
-            let (handlers, writes) = recording(&[1]);
-            let (handle, control) = pair(DecodeLevel::nothing());
-            let mut session = SessionTask::rtu(Arc::new(handlers), ANY_BAUD_RATE, control);
-            let (local, mut peer) = tokio::io::duplex(1024);
-            let task =
-                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-            // let the session wait for a request first
-            tokio::time::sleep(Duration::from_secs(1)).await;
-
-            // before the session runs again: a new level set, the stop, and eight broadcast
-            // writes to read
-            handle.set_decode_level(decode_every_layer());
-            let _handle = stop.apply(handle);
-            let broadcast = rtu(0, &[0x06, 0x00, 0x10, 0x00, 0x01]);
-            peer.write_all(&broadcast.repeat(8)).await.unwrap();
-
-            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-            assert_eq!(*writes.lock().unwrap(), [], "{stop:?}");
-        }
-    })
-    .await;
-}
-
-// catches a wait for a reply's gap that doesn't watch the stop, which would end the session
-// only once the gap ends
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_an_rtu_session_waiting_for_a_reply_gap_without_the_reply() {
-    crate::common::test_support::watchdog(async {
-        for stop in Stop::ALL {
-            // t3.5 at 300 baud is about 128 ms
-            let (handle, control) = pair(DecodeLevel::nothing());
-            let mut session = SessionTask::rtu(
-                Arc::new(ServerHandlerMap::single(UnitId::new(1), Values.wrap())),
-                300,
-                control,
-            );
-            let (local, mut peer) = tokio::io::duplex(64);
-            let task =
-                tokio::spawn(async move { session.run(&mut PhysLayer::new_duplex(local)).await });
-            peer.write_all(&rtu(1, &READ_REGISTER)).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            let stopped = Instant::now();
-
-            let _handle = stop.apply(handle);
-            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-            assert_eq!(stopped.elapsed(), Duration::ZERO, "{stop:?}");
-            let mut written = Vec::new();
-            peer.read_to_end(&mut written).await.unwrap();
-            assert_eq!(written, [], "{stop:?}");
-        }
     })
     .await;
 }

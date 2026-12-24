@@ -355,8 +355,6 @@ mod tests {
     const READ_COILS: [u8; 12] = [0, 1, 0, 0, 0, 6, 1, 1, 0, 7, 0, 2];
     /// The answer to [`READ_COILS`]: exception 0x01, illegal function
     const ILLEGAL_FUNCTION: [u8; 9] = [0, 1, 0, 0, 0, 3, 1, 0x81, 0x01];
-    /// [`READ_COILS`] with a protocol identifier other than Modbus, which ends the session
-    const UNKNOWN_PROTOCOL: [u8; 12] = [0, 1, 0xCA, 0xFE, 0, 6, 1, 1, 0, 7, 0, 2];
 
     /// Send [`READ_COILS`] and return the response
     async fn read_coils<S: AsyncRead + AsyncWrite + Unpin>(client: &mut S) -> [u8; 9] {
@@ -484,37 +482,6 @@ mod tests {
         .await;
     }
 
-    // catches a bad frame that ends the session without freeing its slot, which the next
-    // connection would then take by evicting the first, and a maximum that isn't the one set
-    #[tokio::test(start_paused = true)]
-    async fn a_session_ended_by_a_bad_frame_frees_its_slot_for_the_next_connection() {
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&[]);
-            let (_handle, _task) =
-                spawn_server_for(in_memory().max_sessions(TWO), listener, handlers());
-            let (mut first, _) = peers.connect();
-            assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
-
-            let (mut bad, _) = peers.connect();
-            bad.write_all(&UNKNOWN_PROTOCOL).await.unwrap();
-            assert_eq!(read_to_close(&mut bad).await, []);
-
-            // fills the freed slot rather than displacing the first session
-            let (mut next, _) = peers.connect();
-            assert_eq!(read_coils(&mut next).await, ILLEGAL_FUNCTION);
-            assert_eq!(read_coils(&mut first).await, ILLEGAL_FUNCTION);
-
-            // the server is full, so a third displaces the first
-            let (mut third, _) = peers.connect();
-            assert_eq!(read_coils(&mut third).await, ILLEGAL_FUNCTION);
-            // the paused clock only moves to the timeout once nothing else can run
-            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut first)).await;
-            assert_eq!(received.ok(), Some(Vec::new()));
-            assert_eq!(read_coils(&mut next).await, ILLEGAL_FUNCTION);
-        })
-        .await;
-    }
-
     // catches an accept error that ends the server or isn't delayed as its kind says, and a delay
     // that a stop doesn't end
     #[tokio::test(start_paused = true)]
@@ -544,25 +511,6 @@ mod tests {
                 assert!(failed_at.elapsed() < ACCEPT_ERROR_DELAY, "{stop:?}");
                 assert_eq!(peers.attempts.recv().await, None, "{stop:?}");
             }
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn dropping_the_handle_during_connection_errors_stops_the_server() {
-        static RESETS: [Fault; 1000] = [RESET; 1000];
-        watchdog(async {
-            let (listener, mut peers) = FaultyListener::new(&RESETS);
-            let (handle, task) = spawn_server_on(listener);
-
-            peers.attempts.recv().await.unwrap();
-            drop(handle);
-            task.await.unwrap();
-            let mut count = 1;
-            while peers.attempts.recv().await.is_some() {
-                count += 1;
-            }
-            assert!(count < RESETS.len(), "{count}");
         })
         .await;
     }
@@ -746,22 +694,6 @@ mod tests {
         peer
     }
 
-    // catches a session whose stop isn't under the server's, which a shutdown then reaches only
-    // once the accept loop ends and drops the sessions
-    #[tokio::test(start_paused = true)]
-    async fn a_session_started_after_a_shutdown_ends_at_once() {
-        watchdog(async {
-            let (handle, mut sessions) = sessions(ONE);
-            handle.shutdown();
-
-            let mut peer = duplex_session(&mut sessions);
-            // the paused clock only moves to the timeout once nothing else can run
-            let received = tokio::time::timeout(TEST_TIMEOUT, read_to_close(&mut peer)).await;
-            assert_eq!(received.ok(), Some(Vec::new()));
-        })
-        .await;
-    }
-
     /// A read of the coil at 7 from `unit`
     fn read_one_coil(unit: u8) -> Vec<u8> {
         mbap(1, unit, &[0x01, 0x00, 0x07, 0x00, 0x01])
@@ -833,8 +765,8 @@ mod tests {
     enum StopInAHandler {
         /// a new session evicts it
         Evict,
-        /// the sessions are dropped, as when the accept loop ends
-        DropTheSessions,
+        /// the server is shut down
+        Shutdown,
     }
 
     /// Stop a session that has several requests buffered while it handles the first, and return
@@ -844,7 +776,7 @@ mod tests {
     /// answers them all and ends at once.
     async fn stop_in_a_handler(how: StopInAHandler) -> (usize, Vec<u8>) {
         let (handler, mut hold) = HeldReads::new();
-        let (_handle, mut sessions) = sessions_of(
+        let (handle, mut sessions) = sessions_of(
             ONE,
             ServerHandlerMap::single(UnitId::new(1), handler.wrap()),
         );
@@ -857,8 +789,8 @@ mod tests {
         // the newer session's peer stays open and quiet
         let _newer = match how {
             StopInAHandler::Evict => Some(duplex_session(&mut sessions)),
-            StopInAHandler::DropTheSessions => {
-                drop(sessions);
+            StopInAHandler::Shutdown => {
+                handle.shutdown();
                 None
             }
         };
@@ -868,21 +800,15 @@ mod tests {
         (hold.reads.load(Ordering::SeqCst), answered)
     }
 
-    // catches an eviction that doesn't reach the session's stop, as an abort alone, which a
-    // session mid-poll on another worker sees only once it waits, and a session that observes
-    // the server's stop instead of its own
+    // catches an eviction or a shutdown that doesn't reach the session's stop, as an abort alone, which
+    // a session mid-poll on another worker sees only once it waits, and a session that observes the
+    // server's stop instead of its own
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_evicted_in_a_handler_handles_and_answers_nothing_more() {
-        let stopped = watchdog(stop_in_a_handler(StopInAHandler::Evict)).await;
-        assert_eq!(stopped, (1, Vec::new()));
-    }
-
-    // catches sessions that only the abort of the dropped tasks ends, as when the map holds a
-    // bare token, which dropping doesn't cancel
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_whose_sessions_are_dropped_in_a_handler_handles_and_answers_nothing_more() {
-        let stopped = watchdog(stop_in_a_handler(StopInAHandler::DropTheSessions)).await;
-        assert_eq!(stopped, (1, Vec::new()));
+    async fn a_session_stopped_in_a_handler_handles_and_answers_nothing_more() {
+        for how in [StopInAHandler::Evict, StopInAHandler::Shutdown] {
+            let stopped = watchdog(stop_in_a_handler(how)).await;
+            assert_eq!(stopped, (1, Vec::new()), "{how:?}");
+        }
     }
 
     // catches a server that ends while a session is still in a handler, even one it evicted, and

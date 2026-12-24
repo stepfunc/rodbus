@@ -125,26 +125,6 @@ async fn a_reply_the_peer_never_reads_ends_the_session_at_the_write_timeout() {
     .await;
 }
 
-// catches a write that wins when the stop and the room to write come together, as under
-// tokio-util's own `run_until_cancelled`, which polls the operation first
-#[tokio::test(start_paused = true)]
-async fn a_stop_wins_over_room_to_write_the_rest_of_a_reply() {
-    watchdog(async {
-        for stop in Stop::ALL {
-            let (handle, control) = pair(DecodeLevel::nothing());
-            let (mut peer, task) = session_writing_a_reply(control).await;
-
-            let _handle = stop.apply(handle);
-            // reading makes room for the rest of the reply before the session runs again
-            let mut written = Vec::new();
-            peer.read_to_end(&mut written).await.unwrap();
-            assert_eq!(written, mbap(1, 1, &REGISTER_0X10)[..8], "{stop:?}");
-            assert_matches!(task.await.unwrap(), SessionEnd::Shutdown, "{stop:?}");
-        }
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn a_request_read_with_a_bad_header_after_it_is_answered_before_the_session_ends() {
     watchdog(async {

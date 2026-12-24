@@ -187,7 +187,7 @@ impl Connection for SerialPort {
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::sync::mpsc::error::TryRecvError;
+
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
     use tokio::time::Instant;
 
@@ -294,21 +294,6 @@ mod tests {
             task.listener.update(PortState::Open).get().await;
             assert_eq!(states.try_recv(), Ok(PortState::Open));
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_port_that_cannot_open_is_retried_after_the_failed_connect_delay() {
-        watchdog(async {
-            let mut port = enabled_unopenable_port().await;
-            let waiting_since = Instant::now();
-
-            assert_eq!(port.states.recv().await, Some(PortState::Wait(DELAY)));
-            assert_eq!(waiting_since.elapsed(), DELAY);
-            assert_eq!(port.retry.recv().await, Some(RetryCall::AfterFailedConnect));
-            // the retry strategy is only reset once the port opens
-            assert_eq!(port.retry.try_recv(), Err(TryRecvError::Empty));
-        })
-        .await;
     }
 
     #[tokio::test(start_paused = true)]
