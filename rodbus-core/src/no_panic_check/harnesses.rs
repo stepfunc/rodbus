@@ -203,7 +203,7 @@ impl<T> Complete<Result<T, RequestError>> for InputSink {
 /// takes a read's result, and each value in it
 struct ValuesSink;
 
-impl<T, I: IntoIterator<Item = Indexed<T>>> Complete<Result<I, RequestError>> for ValuesSink {
+impl<I: IntoIterator> Complete<Result<I, RequestError>> for ValuesSink {
     fn complete(self, result: Result<I, RequestError>) {
         match result {
             Ok(values) => {

@@ -229,8 +229,8 @@ pub struct Indexed<T> {
 
 /// The values of consecutive coils or discrete inputs, borrowed from the message that holds them
 ///
-/// A client's read gives them to its sink, and a write of several coils to a server's handler. Each
-/// is decoded as it is iterated over.
+/// A server's handler gets them for a write of several coils. In rodbus-core, so does the sink of a
+/// client's read. Each value is decoded as it is iterated over.
 #[derive(Debug, Copy, Clone)]
 pub struct Bits<'a> {
     range: AddressRange,
@@ -240,8 +240,8 @@ pub struct Bits<'a> {
 
 /// The values of consecutive holding or input registers, borrowed from the message that holds them
 ///
-/// A client's read gives them to its sink, and a write of several registers to a server's handler.
-/// Each is decoded as it is iterated over.
+/// A server's handler gets them for a write of several registers. In rodbus-core, so does the sink of a
+/// client's read. Each value is decoded as it is iterated over.
 #[derive(Debug, Copy, Clone)]
 pub struct Registers<'a> {
     range: AddressRange,
@@ -333,6 +333,15 @@ impl<'a> IntoIterator for Bits<'a> {
     }
 }
 
+impl<'a> IntoIterator for &Bits<'a> {
+    type Item = Indexed<bool>;
+    type IntoIter = BitIterator<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl<'a> Registers<'a> {
     /// The registers of `range` from `bytes`, which are exactly the ones they need
     pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
@@ -364,6 +373,15 @@ impl<'a> Registers<'a> {
 }
 
 impl<'a> IntoIterator for Registers<'a> {
+    type Item = Indexed<u16>;
+    type IntoIter = RegisterIterator<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &Registers<'a> {
     type Item = Indexed<u16>;
     type IntoIter = RegisterIterator<'a>;
 
@@ -517,7 +535,7 @@ impl core::fmt::Display for AddressRange {
 }
 
 /// The addresses of a range not yet yielded
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct AddressIterator {
     next: u16,
     /// How many are left, never more than there are from `next` through 0xFFFF

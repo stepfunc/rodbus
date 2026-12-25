@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use std::vec;
 
 use rodbus_core::app::{
-    AddressRange, Bits, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange,
-    Registers, RequestError, UnitId,
+    AddressRange, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange, RequestError,
+    UnitId,
 };
 use rodbus_core::client::{
     Action, Client, Complete, Completions, LimitedWrite, Request, WriteMultiple,
@@ -243,12 +243,13 @@ impl<T> Complete<Result<T, RequestError>> for Written {
 /// Prints the values the read it names returned
 struct Values(&'static str);
 
-impl Values {
-    fn print<T, I>(self, result: Result<I, RequestError>)
-    where
-        T: Display,
-        I: IntoIterator<Item = Indexed<T>>,
-    {
+// `Bits` for a read of coils, and `Registers` for a read of registers
+impl<T, I> Complete<Result<I, RequestError>> for Values
+where
+    T: Display,
+    I: IntoIterator<Item = Indexed<T>>,
+{
+    fn complete(self, result: Result<I, RequestError>) {
         match result {
             Ok(values) => {
                 println!("{}:", self.0);
@@ -258,18 +259,6 @@ impl Values {
             }
             Err(err) => println!("{}: failed: {err}", self.0),
         }
-    }
-}
-
-impl Complete<Result<Bits<'_>, RequestError>> for Values {
-    fn complete(self, result: Result<Bits<'_>, RequestError>) {
-        self.print(result);
-    }
-}
-
-impl Complete<Result<Registers<'_>, RequestError>> for Values {
-    fn complete(self, result: Result<Registers<'_>, RequestError>) {
-        self.print(result);
     }
 }
 

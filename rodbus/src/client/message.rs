@@ -6,7 +6,7 @@
 
 use std::mem::DropGuard;
 
-use rodbus_core::app::{BitIterator, Bits, Indexed, RegisterIterator, Registers};
+use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
 use rodbus_core::app::{RequestError, Shutdown};
 use rodbus_core::client::{Complete, Completions};
 
@@ -96,21 +96,16 @@ where
 /// The type of the values a [`ReadPromise`] delivers
 pub(crate) trait ReadValues: Sized {
     /// The values, borrowed from the frame that holds them
-    type Values<'a>: IntoIterator<Item = Indexed<Self>, IntoIter = Self::Iter<'a>>;
-
-    /// What a callback gets them as
     type Iter<'a>: Iterator<Item = Indexed<Self>>;
 }
 
 /// A coil or a discrete input
 impl ReadValues for bool {
-    type Values<'a> = Bits<'a>;
     type Iter<'a> = BitIterator<'a>;
 }
 
 /// A holding or an input register
 impl ReadValues for u16 {
-    type Values<'a> = Registers<'a>;
     type Iter<'a> = RegisterIterator<'a>;
 }
 
@@ -152,8 +147,11 @@ impl<V: ReadValues> ReadPromise<V> {
     }
 }
 
-impl<'a, V: ReadValues> Complete<Result<V::Values<'a>, RequestError>> for ReadPromise<V> {
-    fn complete(self, result: Result<V::Values<'a>, RequestError>) {
+impl<'a, V: ReadValues, I> Complete<Result<I, RequestError>> for ReadPromise<V>
+where
+    I: IntoIterator<IntoIter = V::Iter<'a>>,
+{
+    fn complete(self, result: Result<I, RequestError>) {
         let result = result.map(IntoIterator::into_iter);
         match self {
             Self::Oneshot(tx) => drop(tx.send(result.map(Iterator::collect))),
