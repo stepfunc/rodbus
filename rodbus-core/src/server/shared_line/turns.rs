@@ -9,6 +9,7 @@
 use crc::{Crc, CRC_16_MODBUS};
 use proptest::prelude::*;
 
+use crate::app::types::Indexed;
 use crate::test_support::{copy_into, rtu};
 
 /// The unit the server serves
@@ -20,21 +21,22 @@ pub(super) const SPELLED: u16 = 0x77;
 /// One turn of the master
 #[derive(Clone, Debug)]
 pub(super) enum Turn {
-    Write(Write),
-    /// two writes, the second to unit 1, that the server reads together
-    Together(Write, u16),
+    /// a request that is for the server, or two that it reads together
+    Ours(Vec<Request>),
     /// a write to unit 1 that breaks off after this many bytes
     BrokenOff(usize),
     Other(Other),
 }
 
-/// The master writes a value to a register that the server has
+/// A request that is for the server
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Write {
-    /// of unit 1, which answers with the same bytes
-    Ours(u16),
-    /// of every unit, which nobody answers
-    Broadcast(u16),
+pub(super) enum Request {
+    /// a write to a register of unit 1, which answers with the same bytes
+    Write(Indexed<u16>),
+    /// a write to a register of every unit, which nobody answers
+    Broadcast(Indexed<u16>),
+    /// a read of unit 1, which it refuses
+    Refused,
 }
 
 /// The master sends a request to another unit
@@ -43,10 +45,10 @@ pub(super) struct Other {
     pub(super) request: Vec<u8>,
     /// whether it sent the request before, without an answer
     pub(super) again: bool,
-    /// what the master writes when it's tired of waiting, before the answer comes after all
-    pub(super) moves_on: Option<Write>,
-    /// whether the answer breaks off after its first byte, and comes again after a silence
-    pub(super) stutters: bool,
+    /// what the master sends when it's tired of waiting, before the answer comes after all
+    pub(super) moves_on: Option<Request>,
+    /// after how many bytes the answer breaks off, to come again after a silence, if it does
+    pub(super) breaks_off: Option<usize>,
     /// what the unit answers, unless it's gone
     pub(super) answer: Option<Vec<u8>>,
 }
@@ -71,10 +73,9 @@ pub(super) fn starts_with_another(frame: &[u8]) -> bool {
     })
 }
 
-/// The values of `count` registers, or a write to unit 1 among them where it fits
-fn registers(count: usize) -> impl Strategy<Value = Vec<u8>> {
+/// The `size` bytes of some values, or a write to unit 1 among them where it fits
+fn data(size: usize) -> impl Strategy<Value = Vec<u8>> {
     let spelled = write_register(OURS, SPELLED, 0xBEEF);
-    let size = count.saturating_mul(2);
     let last = size.saturating_sub(spelled.len());
     let at = (0..=last, any::<bool>());
     (prop::collection::vec(any::<u8>(), size), at).prop_map(move |(mut data, (at, spell))| {
@@ -88,22 +89,24 @@ fn registers(count: usize) -> impl Strategy<Value = Vec<u8>> {
     })
 }
 
-/// A read of registers of `unit`, or of as many bytes of bits, or a write of them, and what the unit
-/// answers. The largest is as large as a frame can be
+/// A read of values of `unit`, or a write of them, and what the unit answers. The largest are as large as
+/// a frame can be
 fn exchange(unit: u8) -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     let function = prop::sample::select(vec![0x01u8, 0x02, 0x03, 0x04, 0x0F, 0x10]);
-    let count = prop_oneof![4 => 1usize..=5, 4 => 1usize..=40, 1 => Just(125)];
-    (count, function, any::<u16>()).prop_flat_map(move |(count, function, address)| {
+    let size = prop_oneof![4 => 1usize..=10, 4 => 1usize..=80, 1 => Just(250)];
+    (size, function, any::<u16>()).prop_flat_map(move |(size, function, address)| {
         let writes = matches!(function, 0x0F | 0x10);
-        let count = if writes { count.min(123) } else { count };
-        registers(count).prop_map(move |data| {
+        let size = if writes { size.min(246) } else { size };
+        let bits = matches!(function, 0x01 | 0x02 | 0x0F);
+        // a register takes two bytes
+        let size = if bits { size } else { size.next_multiple_of(2) };
+        let quantity = if bits {
+            size.saturating_mul(8)
+        } else {
+            size / 2
+        };
+        data(size).prop_map(move |data| {
             let bytes = u8::try_from(data.len()).unwrap();
-            let bits = matches!(function, 0x01 | 0x02 | 0x0F);
-            let quantity = if bits {
-                count.saturating_mul(16)
-            } else {
-                count
-            };
             let [high, low] = address.to_be_bytes();
             let [quantity_high, quantity_low] = u16::try_from(quantity).unwrap().to_be_bytes();
             let start = [function, high, low, quantity_high, quantity_low];
@@ -127,10 +130,15 @@ fn single_write(unit: u8) -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     prop_oneof![register, coil].prop_map(|request| (request.clone(), request))
 }
 
-fn write() -> impl Strategy<Value = Write> {
+/// Some are the same as others
+fn request() -> impl Strategy<Value = Request> {
+    let index = prop::sample::select(vec![0x10, 0x20]);
+    let value = prop_oneof![any::<u16>(), Just(7)];
+    let write = (index, value).prop_map(|(index, value)| Indexed::new(index, value));
     prop_oneof![
-        any::<u16>().prop_map(Write::Ours),
-        any::<u16>().prop_map(Write::Broadcast),
+        2 => write.clone().prop_map(Request::Write),
+        2 => write.prop_map(Request::Broadcast),
+        1 => Just(Request::Refused),
     ]
 }
 
@@ -144,10 +152,10 @@ fn other() -> impl Strategy<Value = Other> {
         exchange,
         0..10u8,
         prop::bool::weighted(0.25),
-        prop::option::weighted(0.1, write()),
-        prop::bool::weighted(0.1),
+        prop::option::weighted(0.1, request()),
+        prop::option::weighted(0.1, prop_oneof![Just(1), 1..255usize]),
     )
-        .prop_map(|((request, answer), how, again, moves_on, stutters)| {
+        .prop_map(|((request, answer), how, again, moves_on, breaks_off)| {
             let answer = match how {
                 0 => None,
                 1 => Some(rtu(request[0], &[request[1] | 0x80, 0x02])),
@@ -157,7 +165,7 @@ fn other() -> impl Strategy<Value = Other> {
                 request,
                 again,
                 moves_on,
-                stutters,
+                breaks_off,
                 answer,
             }
         })
@@ -165,8 +173,7 @@ fn other() -> impl Strategy<Value = Other> {
 
 pub(super) fn turn() -> impl Strategy<Value = Turn> {
     prop_oneof![
-        4 => write().prop_map(Turn::Write),
-        1 => (write(), any::<u16>()).prop_map(|(first, second)| Turn::Together(first, second)),
+        5 => prop::collection::vec(request(), 1..=2).prop_map(Turn::Ours),
         1 => (1..8usize).prop_map(Turn::BrokenOff),
         8 => other().prop_map(Turn::Other),
     ]

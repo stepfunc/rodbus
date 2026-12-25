@@ -8,25 +8,24 @@ use core::time::Duration;
 
 use proptest::prelude::*;
 
-use super::line::{check, Reads, TIMEOUT};
+use super::line::{check, Reads, SILENCE, TIMEOUT};
 use super::turns::*;
 use crate::app::types::Indexed;
 use crate::server::{Harness, Registers, Server, UnitOne};
 use crate::test_support::{rtu, T3_5_AT_9600};
 
-fn reads() -> impl Strategy<Value = Reads> {
-    prop_oneof![
-        Just(Reads::Frames),
-        Just(Reads::Bytes),
-        (1..30usize).prop_map(Reads::Torn),
-    ]
-}
-
-/// A pause that ends every frame on the line, but not a partial request, up to one that does both
-fn gap() -> impl Strategy<Value = Duration> {
-    prop_oneof![
+/// How the bytes are read, and how far apart frames are: enough to end every frame on the line, but not
+/// one that the server read in part, or enough for that too if there is none
+fn reads() -> impl Strategy<Value = (Reads, Duration)> {
+    let just_under = SILENCE.saturating_sub(Duration::from_nanos(1));
+    let short = prop_oneof![
         3 => (0..40u64).prop_map(|ms| T3_5_AT_9600.saturating_add(Duration::from_millis(ms))),
-        1 => Just(TIMEOUT),
+        1 => Just(just_under),
+    ];
+    let whole = prop_oneof![Just(Reads::Frames), Just(Reads::Bytes)];
+    prop_oneof![
+        2 => (whole, prop_oneof![3 => short.clone(), 1 => Just(TIMEOUT)]),
+        1 => ((1..30usize).prop_map(Reads::Torn), short),
     ]
 }
 
@@ -40,12 +39,8 @@ proptest! {
     #[test]
     fn a_server_runs_the_masters_requests_to_it_and_nothing_else(
         turns in prop::collection::vec(turn(), 1..=12),
-        reads in reads(),
-        gap in gap(),
+        (reads, gap) in reads(),
     ) {
-        // the end of a torn frame can't arrive after the silence that drops its start
-        let torn = matches!(reads, Reads::Torn(_));
-        let gap = if torn && gap == TIMEOUT { T3_5_AT_9600 } else { gap };
         check(&turns, reads, gap);
     }
 }
@@ -78,7 +73,7 @@ fn a_request_that_starts_like_an_answer_to_another_function_is_read_whole() {
     assert!(starts_with_another(&read));
     let spelled = write_register(OURS, SPELLED, 0xBEEF);
     let answer = rtu(4, &[&[0x03, 0x08][..], &spelled].concat());
-    let turns = [other(write.clone(), write), other(read, answer), OURS_7];
+    let turns = [other(write.clone(), write), other(read, answer), ours()];
     check(&turns, Reads::Frames, T3_5_AT_9600);
 }
 
@@ -88,14 +83,16 @@ fn read(count: u8) -> Vec<u8> {
 }
 
 /// The master writes 7 to unit 1
-const OURS_7: Turn = Turn::Write(Write::Ours(7));
+fn ours() -> Turn {
+    Turn::Ours(vec![Request::Write(Indexed::new(0x10, 7))])
+}
 
 fn other(request: Vec<u8>, answer: Vec<u8>) -> Turn {
     Turn::Other(Other {
         request,
         again: false,
         moves_on: None,
-        stutters: false,
+        breaks_off: None,
         answer: Some(answer),
     })
 }
@@ -106,35 +103,10 @@ fn other(request: Vec<u8>, answer: Vec<u8>) -> Turn {
 fn a_request_behind_an_answer_that_looks_unfinished_is_answered() {
     let answer = rtu(2, &[0x03, 0x02, 0x44, 0x05]);
     check(
-        &[other(read(1), answer), OURS_7],
+        &[other(read(1), answer), ours()],
         Reads::Frames,
         T3_5_AT_9600,
     );
-}
-
-// catches a server that doesn't expect an exception: the first byte of this one's CRC reads as the
-// function of a longer request
-#[test]
-fn a_request_behind_an_exception_that_looks_unfinished_is_answered() {
-    let request = rtu(8, &[0x03, 0x00, 0x00, 0x00, 0x01]);
-    let exception = rtu(8, &[0x83, 0x02]);
-    assert_eq!(exception[3], 0x10);
-    check(
-        &[other(request, exception), OURS_7],
-        Reads::Frames,
-        T3_5_AT_9600,
-    );
-}
-
-// catches a server that looks for a request in the answer to another
-#[test]
-fn a_write_spelled_by_another_devices_registers_isnt_run() {
-    let spelled = write_register(OURS, SPELLED, 0xBEEF);
-    let answer = rtu(2, &[&[0x03, 0x08][..], &spelled].concat());
-    for reads in [Reads::Frames, Reads::Bytes, Reads::Torn(6)] {
-        let turns = [other(read(4), answer.clone()), OURS_7];
-        check(&turns, reads, T3_5_AT_9600);
-    }
 }
 
 // catches a server that takes the first byte of a broadcast read with an answer as the answer's end:
@@ -160,10 +132,10 @@ fn a_request_sent_again_isnt_taken_for_its_answer() {
             request: rtu(2, &[0x03, address, 0x00, 0x00, 0x04]),
             again: true,
             moves_on: None,
-            stutters: false,
+            breaks_off: None,
             answer: Some(answer.clone()),
         });
-        check(&[again, OURS_7], Reads::Frames, T3_5_AT_9600);
+        check(&[again, ours()], Reads::Frames, T3_5_AT_9600);
     }
 
     let mut registers = Registers::default();
