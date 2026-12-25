@@ -89,7 +89,11 @@ cargo run -p rodbus-core --features std --example blocking_client
 
 # Cargo features and targets
 
-The crate is `no_std` and needs a global allocator. Its Cargo features, none of them on by default:
+The crate is `no_std` and needs a global allocator. A client uses it only while you set it up: to build
+a `ReadSet`, and to make the `ReadSetValues` that a poll keeps its values in. After that it allocates
+nothing, also when a request fails or times out. What your own sinks and logger do is up to them.
+
+Its Cargo features, none of them on by default:
 
 - **std**: I/O errors from `std::io`, and `RequestHandler::wrap`.
 - **tracing**: log through the [tracing](https://crates.io/crates/tracing) crate.

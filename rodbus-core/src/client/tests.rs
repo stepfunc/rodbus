@@ -226,11 +226,20 @@ fn a_request_is_handed_back_while_another_is_staged_or_sent() {
     assert_eq!(poll(&mut client, at(0)), IDLE);
     send(&mut client, read(&reads, 1));
 
-    let refused = client.send(read(&reads, 2)).err().unwrap();
+    let results = Results::new();
+    let registers = WriteRegisters::try_new(7, [0x0123, 0x4567]).unwrap();
+    let setpoint = Request::write_multiple_registers(
+        UnitId::new(2),
+        Period::from_secs(1),
+        registers,
+        results.sink(),
+    );
+    let refused = client.send(setpoint).err().unwrap();
     write(&mut client, at(0), at(0));
     let refused = client.send(refused).err().unwrap();
     assert_eq!(refused.id, UnitId::new(2));
     assert_eq!(reads.take(), []);
+    assert_eq!(results.take(), []);
 
     feed(
         &mut client,
@@ -242,7 +251,7 @@ fn a_request_is_handed_back_while_another_is_staged_or_sent() {
     assert_eq!(reads.take(), [holds(0x1111)]);
     // the refused request took no transaction id
     send(&mut client, refused);
-    let request = Polled::Transmit(mbap(1, 2, &READ_REGISTER));
+    let request = Polled::Transmit(mbap(1, 2, &[16, 0, 7, 0, 2, 4, 1, 0x23, 0x45, 0x67]));
     assert_eq!(poll(&mut client, at(0)), request);
 }
 
@@ -426,7 +435,7 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 mod rtu {
     use super::*;
     use crate::app::types::{AddressRange, Indexed};
-    use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
+    use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
     use crate::frame::timing::MIN_RTU_SILENCE;
     use crate::test_support::{plus, rtu, CHAR_TIME_AT_9600 as CHAR_TIME, T3_5_AT_9600 as T3_5};
 
@@ -669,15 +678,13 @@ mod rtu {
             &[0x06, 0x00, 0x10, 0x12, 0x34],
             register,
         );
-        let coils = WriteMultiple::try_new(0x10, vec![true, false]).unwrap();
-        let coils = LimitedWrite::coils(coils).unwrap();
+        let coils = WriteCoils::try_new(0x10, vec![true, false]).unwrap();
         assert_broadcast_completes(
             |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, coils, sink),
             &[0x0F, 0x00, 0x10, 0x00, 0x02, 0x01, 0x01],
             AddressRange::try_new(0x10, 2).unwrap(),
         );
-        let registers = WriteMultiple::try_new(0x10, vec![0x1234]).unwrap();
-        let registers = LimitedWrite::registers(registers).unwrap();
+        let registers = WriteRegisters::try_new(0x10, vec![0x1234]).unwrap();
         assert_broadcast_completes(
             |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, registers, sink),
             &[0x10, 0x00, 0x10, 0x00, 0x01, 0x02, 0x12, 0x34],
@@ -717,13 +724,11 @@ mod rtu {
             Request::write_single_register(unit, timeout, register, sink)
         });
         assert_times_out(|unit, timeout, sink| {
-            let coils = WriteMultiple::try_new(0x10, vec![true, false]).unwrap();
-            let coils = LimitedWrite::coils(coils).unwrap();
+            let coils = WriteCoils::try_new(0x10, vec![true, false]).unwrap();
             Request::write_multiple_coils(unit, timeout, coils, sink)
         });
         assert_times_out(|unit, timeout, sink| {
-            let registers = WriteMultiple::try_new(0x10, vec![0x1234]).unwrap();
-            let registers = LimitedWrite::registers(registers).unwrap();
+            let registers = WriteRegisters::try_new(0x10, vec![0x1234]).unwrap();
             Request::write_multiple_registers(unit, timeout, registers, sink)
         });
     }

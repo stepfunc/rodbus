@@ -7,7 +7,6 @@
 use tokio::sync::mpsc::error::TrySendError;
 
 use rodbus_core::app::{ReadBitsRange, ReadRegistersRange};
-use rodbus_core::client::LimitedWrite;
 
 use crate::client::message::{BitsPromise, Promise, RegistersPromise, Request};
 use crate::client::queue::Sender;
@@ -22,7 +21,7 @@ use crate::{
 /// No semver guarantees are applied to this type.
 #[derive(Debug, Clone)]
 pub struct FfiChannel {
-    tx: Sender<Request>,
+    tx: Sender<Box<Request>>,
 }
 
 /// Errors returned on methods of the [`FfiChannel`]
@@ -178,9 +177,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        let value = LimitedWrite::registers(value)?;
+        let write = value.encode()?;
         self.queue(param, |unit, timeout| {
-            Request::write_multiple_registers(unit, timeout, value, Promise::new(callback))
+            Request::write_multiple_registers(unit, timeout, write, Promise::new(callback))
         })
     }
 
@@ -194,9 +193,9 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        let value = LimitedWrite::coils(value)?;
+        let write = value.encode()?;
         self.queue(param, |unit, timeout| {
-            Request::write_multiple_coils(unit, timeout, value, Promise::new(callback))
+            Request::write_multiple_coils(unit, timeout, write, Promise::new(callback))
         })
     }
 
@@ -208,7 +207,7 @@ impl FfiChannel {
         F: FnOnce(UnitId, Period) -> Request,
     {
         self.tx
-            .try_send_with(|| make(param.id, param.response_timeout))
+            .try_send_with(|| Box::new(make(param.id, param.response_timeout)))
             .map_err(|err| match err {
                 TrySendError::Full(()) => FfiChannelError::ChannelFull,
                 TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
@@ -246,13 +245,13 @@ mod tests {
     }
 
     /// An [`FfiChannel`] with no task: the test is the receiving end of its queue
-    fn channel(capacity: usize) -> (FfiChannel, Receiver<Request>) {
+    fn channel(capacity: usize) -> (FfiChannel, Receiver<Box<Request>>) {
         let (channel, rx) = test_support::channel(capacity);
         (FfiChannel::new(channel), rx)
     }
 
-    fn next_request(rx: &mut Receiver<Request>) -> Request {
-        rx.queue.try_recv().unwrap()
+    fn next_request(rx: &mut Receiver<Box<Request>>) -> Request {
+        *rx.queue.try_recv().unwrap()
     }
 
     fn fill(channel: &mut FfiChannel) -> Completions<Vec<Indexed<bool>>> {

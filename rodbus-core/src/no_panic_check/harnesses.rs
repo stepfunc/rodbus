@@ -20,6 +20,7 @@
 //!   A request can be a run of a read set, whose sink takes each value of
 //!   each response, then keeps them in a `ReadSetValues`
 //! - every lookup in the values of a read set
+//! - adding values to a write of several, and building it
 //! - framing a request or a reply into a buffer that is too small
 //!
 //! These are outside the check:
@@ -30,7 +31,6 @@
 //!   the types `rodbus` uses
 //! - logging, since formatting through `tracing` can't be checked: the check links the crate
 //!   without a logging feature, so every log statement compiles to nothing
-//! - making a request, which can allocate for the values it writes
 //! - everything in `rodbus`: its I/O loops, connections, TLS and serial ports
 //!
 //! It links the test build, which differs from the library's in this crate's test-only code.
@@ -61,7 +61,9 @@ use crate::app::traits::Serialize;
 use crate::app::types::{
     AddressRange, Bits, Indexed, ReadBitsRange, ReadRegistersRange, Registers, UnitId,
 };
-use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
+use crate::client::requests::write_multiple::{
+    WriteCoils, WriteCoilsBuilder, WriteRegisters, WriteRegistersBuilder,
+};
 use crate::client::{
     self, Client, Complete, Completions, ReadSet, ReadSetResponse, ReadSetSink, ReadSetValues,
 };
@@ -281,15 +283,14 @@ fn client_request(
             client::Request::write_single_register(unit, timeout, register, InputSink)
         }
         FunctionCode::WriteMultipleCoils => {
-            let coils = values.iter().map(|x| x & 1 == 1).collect();
-            let write = LimitedWrite::coils(WriteMultiple::try_new(start, coils).ok()?).ok()?;
+            let coils = values.iter().map(|x| x & 1 == 1);
+            let write = WriteCoils::try_new(start, coils).ok()?;
             client::Request::write_multiple_coils(unit, timeout, write, InputSink)
         }
         FunctionCode::WriteMultipleRegisters => {
             let (pairs, _) = values.as_chunks::<2>();
-            let registers = pairs.iter().map(|x| u16::from_be_bytes(*x)).collect();
-            let write =
-                LimitedWrite::registers(WriteMultiple::try_new(start, registers).ok()?).ok()?;
+            let registers = pairs.iter().map(|x| u16::from_be_bytes(*x));
+            let write = WriteRegisters::try_new(start, registers).ok()?;
             client::Request::write_multiple_registers(unit, timeout, write, InputSink)
         }
     };
@@ -560,6 +561,21 @@ fn read_set_lookups(values: &ReadSetValues, address: u16) {
     black_box(values.input_registers::<125>(address));
 }
 
+/// one more value for a write of several coils and one of several registers, which are then built
+#[no_panic::no_panic]
+fn write_values(
+    mut coils: WriteCoilsBuilder,
+    mut registers: WriteRegistersBuilder,
+    coil: bool,
+    register: u16,
+) {
+    black_box(coils.push(coil).is_ok());
+    black_box(registers.push(register).is_ok());
+    // a push can't fail an empty write, so without this the optimizer knows that they aren't empty
+    black_box(black_box(coils).build().is_ok());
+    black_box(black_box(registers).build().is_ok());
+}
+
 #[test]
 fn client_session_with_unknown_input() {
     // each call is checked for any arguments of these types, since `black_box` hides these ones
@@ -598,4 +614,11 @@ fn client_session_with_unknown_input() {
         let values = black_box(ReadSetValues::new(&set));
         read_set_lookups(black_box(&values), black_box(0));
     }
+    // and so is adding to a write with any values in it already
+    write_values(
+        black_box(WriteCoils::builder(0)),
+        black_box(WriteRegisters::builder(0)),
+        black_box(true),
+        black_box(0),
+    );
 }

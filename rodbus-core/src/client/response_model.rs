@@ -13,7 +13,7 @@ use super::*;
 use crate::app::error::{AduParseError, RequestError, RequestErrorDetail};
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
-use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
+use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
 use crate::decode::AppDecodeLevel;
 
 /// The request a response answers
@@ -67,7 +67,10 @@ where
 {
     let results = Results::new();
     let request = make(UnitId::new(1), Period::saturating(TIMEOUT), results.sink());
-    let result = request.handle_response(payload, AppDecodeLevel::Nothing);
+    let result = request
+        .into_active()
+        .handle_response(payload, AppDecodeLevel::Nothing)
+        .map(|v| v.map(|_| ()));
     let mut delivered = results.take().into_iter().map(|x| x.map(wrap));
     match (result, delivered.next(), delivered.next()) {
         (Ok(None), Some(Ok(value)), None) => value,
@@ -131,8 +134,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             payload,
         ),
         Sent::WriteMultipleCoils { start, values } => {
-            let write = WriteMultiple::try_new(*start, values.to_vec()).unwrap();
-            let write = LimitedWrite::coils(write).unwrap();
+            let write = WriteCoils::try_new(*start, values.iter().copied()).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, write, sink),
                 Outcome::Range,
@@ -140,8 +142,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             )
         }
         Sent::WriteMultipleRegisters { start, values } => {
-            let write = WriteMultiple::try_new(*start, values.to_vec()).unwrap();
-            let write = LimitedWrite::registers(write).unwrap();
+            let write = WriteRegisters::try_new(*start, values.iter().copied()).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, write, sink),
                 Outcome::Range,

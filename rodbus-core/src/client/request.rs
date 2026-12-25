@@ -14,16 +14,15 @@ use crate::app::function::FunctionCode;
 use crate::app::period::Period;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
-use crate::client::read_set::{Block, ReadSet};
+use crate::client::read_set::ReadSet;
 use crate::client::requests::read::ReadRequest;
 use crate::client::requests::read_set::ReadSetRequest;
 use crate::client::requests::write::WriteRequest;
-use crate::client::requests::write_multiple::LimitedWrite;
+use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
 use crate::client::Completions;
-use crate::decode::{AppDecodeLevel, DecodeLevel};
+use crate::decode::AppDecodeLevel;
 use crate::driver::EndReason;
-use crate::fmt::Span;
-use crate::frame::{FrameHeader, FrameWriter, FunctionField};
+use crate::frame::FunctionField;
 
 /// One request, and where its result goes
 ///
@@ -31,6 +30,8 @@ use crate::frame::{FrameHeader, FrameWriter, FunctionField};
 /// completes it. Whoever makes one validates first, so an input that's refused reaches no sink.
 ///
 /// The response timeout starts once the request was sent.
+///
+/// A request takes about 300 bytes, since it has room for the largest write.
 pub struct Request<S: Completions> {
     pub(super) id: UnitId,
     timeout: Period,
@@ -48,16 +49,26 @@ impl<S: Completions> core::fmt::Debug for Request<S> {
 }
 
 /// What a request asks for, by its function, and the sink that completes it
-pub(crate) enum RequestDetails<S: Completions> {
+///
+/// `C` and `R` are what a write of several coils and of several registers holds: their values, or
+/// only the range once the client took them.
+pub(crate) enum RequestDetails<S: Completions, C = WriteCoils, R = WriteRegisters> {
     ReadCoils(ReadRequest<ReadBitsRange, S::Bits>),
     ReadDiscreteInputs(ReadRequest<ReadBitsRange, S::Bits>),
     ReadHoldingRegisters(ReadRequest<ReadRegistersRange, S::Registers>),
     ReadInputRegisters(ReadRequest<ReadRegistersRange, S::Registers>),
     WriteSingleCoil(WriteRequest<Indexed<bool>, S::Sink<Indexed<bool>>>),
     WriteSingleRegister(WriteRequest<Indexed<u16>, S::Sink<Indexed<u16>>>),
-    WriteMultipleCoils(WriteRequest<LimitedWrite<bool>, S::Sink<AddressRange>>),
-    WriteMultipleRegisters(WriteRequest<LimitedWrite<u16>, S::Sink<AddressRange>>),
+    WriteMultipleCoils(WriteRequest<C, S::Sink<AddressRange>>),
+    WriteMultipleRegisters(WriteRequest<R, S::Sink<AddressRange>>),
     ReadSet(ReadSetRequest<S::ReadSet>),
+}
+
+/// A request that the client took, which holds what is needed for its responses
+pub(super) struct Active<S: Completions> {
+    pub(super) id: UnitId,
+    timeout: Period,
+    pub(super) details: RequestDetails<S, AddressRange, AddressRange>,
 }
 
 impl<S: Completions> Request<S> {
@@ -134,7 +145,7 @@ impl<S: Completions> Request<S> {
     pub fn write_multiple_coils(
         unit: UnitId,
         timeout: Period,
-        write: LimitedWrite<bool>,
+        write: WriteCoils,
         sink: S::Sink<AddressRange>,
     ) -> Self {
         let details = RequestDetails::WriteMultipleCoils(WriteRequest::new(write, sink));
@@ -145,7 +156,7 @@ impl<S: Completions> Request<S> {
     pub fn write_multiple_registers(
         unit: UnitId,
         timeout: Period,
-        write: LimitedWrite<u16>,
+        write: WriteRegisters,
         sink: S::Sink<AddressRange>,
     ) -> Self {
         let details = RequestDetails::WriteMultipleRegisters(WriteRequest::new(write, sink));
@@ -161,6 +172,37 @@ impl<S: Completions> Request<S> {
         Self::new(unit, timeout, details)
     }
 
+    /// Fail the request for `reason`, without logging it
+    pub fn fail(self, reason: EndReason) {
+        self.into_active().fail(reason);
+    }
+
+    /// What is left to hold once the request is formatted
+    pub(super) fn into_active(self) -> Active<S> {
+        let details = match self.details {
+            RequestDetails::ReadCoils(x) => RequestDetails::ReadCoils(x),
+            RequestDetails::ReadDiscreteInputs(x) => RequestDetails::ReadDiscreteInputs(x),
+            RequestDetails::ReadHoldingRegisters(x) => RequestDetails::ReadHoldingRegisters(x),
+            RequestDetails::ReadInputRegisters(x) => RequestDetails::ReadInputRegisters(x),
+            RequestDetails::WriteSingleCoil(x) => RequestDetails::WriteSingleCoil(x),
+            RequestDetails::WriteSingleRegister(x) => RequestDetails::WriteSingleRegister(x),
+            RequestDetails::WriteMultipleCoils(x) => {
+                RequestDetails::WriteMultipleCoils(x.into_echo())
+            }
+            RequestDetails::WriteMultipleRegisters(x) => {
+                RequestDetails::WriteMultipleRegisters(x.into_echo())
+            }
+            RequestDetails::ReadSet(x) => RequestDetails::ReadSet(x),
+        };
+        Active {
+            id: self.id,
+            timeout: self.timeout,
+            details,
+        }
+    }
+}
+
+impl<S: Completions> Active<S> {
     /// The response timeout, which starts once the request was sent
     pub(super) fn timeout(&self) -> Duration {
         self.timeout.into()
@@ -183,7 +225,11 @@ impl<S: Completions> Request<S> {
         match Self::body(payload, function) {
             Ok(body) => {
                 let next = details.handle_response(body, function, decode)?;
-                Ok(next.map(|details| Self::new(id, timeout, details)))
+                Ok(next.map(|details| Self {
+                    id,
+                    timeout,
+                    details,
+                }))
             }
             Err(err) => {
                 if let (true, RequestErrorKind::Exception(ex)) = (decode.enabled(), err.kind()) {
@@ -193,42 +239,6 @@ impl<S: Completions> Request<S> {
                 Err(err)
             }
         }
-    }
-
-    /// Format the frame to send after `in_flight` that wait for an answer, in the `span` made for it,
-    /// and return its length, or nothing if there is none: only a run of a set has more than one
-    pub(super) fn format<F>(
-        &self,
-        in_flight: u16,
-        header: FrameHeader,
-        span: F,
-        writer: &mut FrameWriter,
-        decode: DecodeLevel,
-    ) -> Result<Option<usize>, FormatError>
-    where
-        F: FnOnce() -> Span,
-    {
-        let details = &self.details;
-        if in_flight == 0 {
-            let function = FunctionField::Valid(details.function());
-            let formatted = span().in_scope(|| writer.format(header, function, details, decode));
-            return formatted.map(Some);
-        }
-        let RequestDetails::ReadSet(run) = details else {
-            return Ok(None);
-        };
-        let Some(Block { table, range }) = run.block_after(in_flight) else {
-            return Ok(None);
-        };
-        let function = FunctionField::Valid(table.function());
-        let formatted = span().in_scope(|| writer.format(header, function, &range, decode));
-        formatted.map(Some)
-    }
-
-    /// Whether this is a run of a set whose values nothing waits for any more. Every other request
-    /// is sent whether or not something waits for its result
-    pub(super) fn is_abandoned(&self) -> bool {
-        matches!(&self.details, RequestDetails::ReadSet(x) if x.is_abandoned())
     }
 
     /// Complete the request, whose deadline passed without an answer, as a timeout, which is also
@@ -252,7 +262,7 @@ impl<S: Completions> Request<S> {
     }
 
     /// Fail the request for `reason`, without logging it
-    pub fn fail(self, reason: EndReason) {
+    pub(super) fn fail(self, reason: EndReason) {
         self.details.fail(RequestErrorDetail::from(reason).into());
     }
 
@@ -306,7 +316,7 @@ impl<S: Completions> Request<S> {
     }
 }
 
-impl<S: Completions> RequestDetails<S> {
+impl<S: Completions, C, R> RequestDetails<S, C, R> {
     pub(crate) fn function(&self) -> FunctionCode {
         match self {
             RequestDetails::ReadCoils(_) => FunctionCode::ReadCoils,
@@ -320,7 +330,9 @@ impl<S: Completions> RequestDetails<S> {
             RequestDetails::ReadSet(x) => x.function(),
         }
     }
+}
 
+impl<S: Completions> RequestDetails<S, AddressRange, AddressRange> {
     fn fail(self, err: RequestError) {
         match self {
             RequestDetails::ReadCoils(x) | RequestDetails::ReadDiscreteInputs(x) => x.fail(err),

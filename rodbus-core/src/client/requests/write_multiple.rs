@@ -4,138 +4,250 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::vec::Vec;
+use core::fmt;
 
+use crate::app::constants::limits::{MAX_WRITE_COILS_COUNT, MAX_WRITE_REGISTERS_COUNT};
 use crate::app::error::InvalidRange;
+use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::{
-    display_block, write_coils_byte_count, write_registers_byte_count, AddressIterator,
-    AddressRange, Indexed, LimitedRange,
+    display_block, write_coils_byte_count, write_registers_byte_count, AddressRange, Bits,
+    LimitedRange, Registers,
 };
 use crate::decode::AppDecodeLevel;
 
-/// Collection of values and starting address
+use scursor::WriteCursor;
+
+/// The most bytes of values that a write carries: 123 registers, or 1968 coils
+const MAX_VALUE_BYTES: usize = 246;
+
+/// A write of consecutive coils, whose values are already encoded as they are sent
 ///
-/// Used when making write multiple coil/register requests
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteMultiple<T> {
-    /// starting address, with a count of the values' length
-    range: AddressRange,
-    /// vector of values
-    values: Vec<T>,
-}
+/// It holds the most that one request can carry, 1968 coils, whatever it was made from, so making one
+/// never allocates.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteCoils(Encoded);
 
-#[derive(Clone)]
-pub(crate) struct WriteMultipleIterator<'a, T> {
-    addresses: AddressIterator,
-    values: core::slice::Iter<'a, T>,
-}
+impl WriteCoils {
+    /// Start a write at `start`, whose values are then added one by one
+    pub fn builder(start: u16) -> WriteCoilsBuilder {
+        WriteCoilsBuilder(Builder::new(start))
+    }
 
-impl<T> WriteMultiple<T> {
-    /// The `values` to write to consecutive addresses from `start`
+    /// A write of `values` to consecutive coils from `start`
     ///
-    /// Fails if there are no values, more than 65535, or values for addresses past 0xFFFF.
-    pub fn try_new(start: u16, values: Vec<T>) -> Result<Self, InvalidRange> {
-        let count = u16::try_from(values.len())
-            .map_err(|_| InvalidRange::CountTooLargeForType(values.len(), u16::MAX))?;
-        let range = AddressRange::try_new(start, count)?;
-        Ok(Self { range, values })
+    /// Fails if there are no values, more than 1968, or values for addresses past 0xFFFF. It
+    /// stops at the first value that can't be written.
+    pub fn try_new<I>(start: u16, values: I) -> Result<Self, InvalidRange>
+    where
+        I: IntoIterator<Item = bool>,
+    {
+        let mut builder = Self::builder(start);
+        for value in values {
+            builder.push(value)?;
+        }
+        builder.build()
+    }
+
+    pub(crate) fn range(&self) -> AddressRange {
+        self.0.range.get()
+    }
+
+    /// Write the range and, if `level` shows them, the values to a log line
+    pub(crate) fn log(&self, level: AppDecodeLevel, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let values = Bits::new(self.range(), self.0.values());
+        write!(f, "{}", display_block(level, self.range(), values))
     }
 }
 
-impl<T> Iterator for WriteMultipleIterator<'_, T>
-where
-    T: Copy,
-{
-    type Item = Indexed<T>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let value = *self.values.next()?;
-        Some(Indexed::new(self.addresses.next()?, value))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.values.size_hint()
+impl Serialize for WriteCoils {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
+        self.0.serialize(cursor)
     }
 }
 
-impl<T: Copy> ExactSizeIterator for WriteMultipleIterator<'_, T> {}
+/// Collects the values of a [`WriteCoils`]
+#[derive(Clone, Debug)]
+pub struct WriteCoilsBuilder(Builder);
 
-/// The values of a [`WriteMultiple`] with its range checked against the limit of its function,
-/// the only form a request is made from
-pub struct LimitedWrite<T> {
-    /// the range of the [`WriteMultiple`], whose count is the number of values
+impl WriteCoilsBuilder {
+    /// Add the value for the next address
+    ///
+    /// Fails if the write already has 1968 values or reaches address 0xFFFF. It then stays as it
+    /// was, and can still be built.
+    #[inline]
+    pub fn push(&mut self, value: bool) -> Result<(), InvalidRange> {
+        let next = self.0.next_count()?;
+        let Builder { count, bytes, .. } = &mut self.0;
+        let byte = bytes.get_mut(usize::from(*count / 8));
+        let bit = u8::from(value) << (*count % 8);
+        let byte = byte.ok_or(too_many(MAX_WRITE_COILS_COUNT))?;
+        *byte |= bit;
+        *count = next;
+        Ok(())
+    }
+
+    /// The write of the values added, which fails if there are none
+    #[inline]
+    pub fn build(self) -> Result<WriteCoils, InvalidRange> {
+        self.0.build(write_coils_byte_count).map(WriteCoils)
+    }
+}
+
+/// A write of consecutive registers, whose values are already encoded as they are sent
+///
+/// It holds the most that one request can carry, 123 registers, whatever it was made from, so making one
+/// never allocates.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteRegisters(Encoded);
+
+impl WriteRegisters {
+    /// Start a write at `start`, whose values are then added one by one
+    pub fn builder(start: u16) -> WriteRegistersBuilder {
+        WriteRegistersBuilder(Builder::new(start))
+    }
+
+    /// A write of `values` to consecutive registers from `start`
+    ///
+    /// Fails if there are no values, more than 123, or values for addresses past 0xFFFF. It
+    /// stops at the first value that can't be written.
+    pub fn try_new<I>(start: u16, values: I) -> Result<Self, InvalidRange>
+    where
+        I: IntoIterator<Item = u16>,
+    {
+        let mut builder = Self::builder(start);
+        for value in values {
+            builder.push(value)?;
+        }
+        builder.build()
+    }
+
+    pub(crate) fn range(&self) -> AddressRange {
+        self.0.range.get()
+    }
+
+    /// Write the range and, if `level` shows them, the values to a log line
+    pub(crate) fn log(&self, level: AppDecodeLevel, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let values = Registers::new(self.range(), self.0.values());
+        write!(f, "{}", display_block(level, self.range(), values))
+    }
+}
+
+impl Serialize for WriteRegisters {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
+        self.0.serialize(cursor)
+    }
+}
+
+/// Collects the values of a [`WriteRegisters`]
+#[derive(Clone, Debug)]
+pub struct WriteRegistersBuilder(Builder);
+
+impl WriteRegistersBuilder {
+    /// Add the value for the next address
+    ///
+    /// Fails if the write already has 123 values or reaches address 0xFFFF. It then stays as it
+    /// was, and can still be built.
+    #[inline]
+    pub fn push(&mut self, value: u16) -> Result<(), InvalidRange> {
+        let next = self.0.next_count()?;
+        let Builder { count, bytes, .. } = &mut self.0;
+        let (registers, _) = bytes.as_chunks_mut();
+        let register = registers.get_mut(usize::from(*count));
+        *register.ok_or(too_many(MAX_WRITE_REGISTERS_COUNT))? = value.to_be_bytes();
+        *count = next;
+        Ok(())
+    }
+
+    /// The write of the values added, which fails if there are none
+    #[inline]
+    pub fn build(self) -> Result<WriteRegisters, InvalidRange> {
+        self.0.build(write_registers_byte_count).map(WriteRegisters)
+    }
+}
+
+/// The values of a write as they are sent, and the range they are for
+#[derive(Clone, Copy)]
+struct Encoded {
     range: LimitedRange,
-    values: Vec<T>,
+    /// the values, then zeros
+    bytes: [u8; MAX_VALUE_BYTES],
 }
 
 /// The range alone: the values may be sensitive
-impl<T> core::fmt::Debug for LimitedWrite<T> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("LimitedWrite")
-            .field("range", &self.range())
-            .finish_non_exhaustive()
+impl fmt::Debug for Encoded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.range.get())
     }
 }
 
-impl<T> LimitedWrite<T> {
-    /// The range written
-    pub(crate) fn range(&self) -> AddressRange {
-        self.range.get()
+impl Encoded {
+    /// Exactly the bytes that the values of the range take
+    fn values(&self) -> &[u8] {
+        let count = usize::from(self.range.byte_count());
+        self.bytes.get(..count).unwrap_or_default()
     }
+}
 
-    /// The count of the bytes the values take
-    pub(crate) fn byte_count(&self) -> u8 {
-        self.range.byte_count()
+impl Serialize for Encoded {
+    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
+        self.range.get().serialize(cursor)?;
+        cursor.write_u8(self.range.byte_count())?;
+        cursor.write_bytes(self.values())?;
+        Ok(())
     }
+}
 
-    /// The values written, one for each address of the range
-    pub(crate) fn values(&self) -> &[T] {
-        &self.values
+/// A write whose values are still being added
+#[derive(Clone)]
+struct Builder {
+    start: u16,
+    count: u16,
+    /// the values added, then zeros
+    bytes: [u8; MAX_VALUE_BYTES],
+}
+
+/// The addresses alone: the values may be sensitive
+impl fmt::Debug for Builder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "start: {}, count: {}", self.start, self.count)
     }
+}
 
-    /// The values written, each with its address
-    pub(crate) fn iter(&self) -> WriteMultipleIterator<'_, T> {
-        WriteMultipleIterator {
-            addresses: self.range.get().iter(),
-            values: self.values.iter(),
+impl Builder {
+    fn new(start: u16) -> Self {
+        Self {
+            start,
+            count: 0,
+            bytes: [0; MAX_VALUE_BYTES],
         }
     }
-}
 
-impl<T: Copy> LimitedWrite<T>
-where
-    Indexed<T>: core::fmt::Display,
-{
-    /// Write the range and, if `level` shows them, the values to a log line
-    pub(crate) fn log(
-        &self,
-        level: AppDecodeLevel,
-        f: &mut core::fmt::Formatter<'_>,
-    ) -> core::fmt::Result {
-        write!(f, "{}", display_block(level, self.range(), self.iter()))
+    /// The count with one more value, if there is an address for it
+    #[inline]
+    fn next_count(&self) -> Result<u16, InvalidRange> {
+        let next = self.count.saturating_add(1);
+        match self.start.checked_add(self.count) {
+            Some(_) => Ok(next),
+            None => Err(InvalidRange::AddressOverflow(self.start, next)),
+        }
     }
-}
 
-impl LimitedWrite<bool> {
-    /// A write of multiple coils, of at most 1968
-    // MODBUS Application Protocol Specification V1.1b3 6.11
-    pub fn coils(write: WriteMultiple<bool>) -> Result<Self, InvalidRange> {
-        Ok(Self {
-            range: LimitedRange::new(write.range, write_coils_byte_count)?,
-            values: write.values,
+    #[inline]
+    fn build<F>(self, byte_count: F) -> Result<Encoded, InvalidRange>
+    where
+        F: FnOnce(u16) -> Result<u8, InvalidRange>,
+    {
+        let range = AddressRange::try_new(self.start, self.count)?;
+        Ok(Encoded {
+            range: LimitedRange::new(range, byte_count)?,
+            bytes: self.bytes,
         })
     }
 }
 
-impl LimitedWrite<u16> {
-    /// A write of multiple registers, of at most 123
-    // MODBUS Application Protocol Specification V1.1b3 6.12
-    pub fn registers(write: WriteMultiple<u16>) -> Result<Self, InvalidRange> {
-        Ok(Self {
-            range: LimitedRange::new(write.range, write_registers_byte_count)?,
-            values: write.values,
-        })
-    }
+/// The error for the first value past `limit`: how many more would follow isn't known
+fn too_many(limit: u16) -> InvalidRange {
+    InvalidRange::CountTooLargeForType(usize::from(limit).saturating_add(1), limit)
 }
 
 #[cfg(test)]
@@ -160,17 +272,11 @@ mod tests {
     /// The most values each write carries: 1968 coils in 246 bytes, and 123 registers in 246 bytes,
     /// both in a PDU of 252 bytes
     fn largest_writes() -> [RequestDetails<Recorded>; 2] {
-        let coils = WriteMultiple::try_new(0, vec![true; 1968]).unwrap();
-        let registers = WriteMultiple::try_new(0, vec![0u16; 123]).unwrap();
+        let coils = WriteCoils::try_new(0, [true; 1968]).unwrap();
+        let registers = WriteRegisters::try_new(0, [0; 123]).unwrap();
         [
-            RequestDetails::WriteMultipleCoils(WriteRequest::new(
-                LimitedWrite::coils(coils).unwrap(),
-                Results::new(),
-            )),
-            RequestDetails::WriteMultipleRegisters(WriteRequest::new(
-                LimitedWrite::registers(registers).unwrap(),
-                Results::new(),
-            )),
+            RequestDetails::WriteMultipleCoils(WriteRequest::new(coils, Results::new())),
+            RequestDetails::WriteMultipleRegisters(WriteRequest::new(registers, Results::new())),
         ]
     }
 
@@ -197,43 +303,83 @@ mod tests {
     }
 
     #[test]
-    fn more_than_65535_values_are_rejected_with_their_count() {
+    fn a_write_needs_at_least_one_value() {
         assert_eq!(
-            WriteMultiple::try_new(0, vec![0u16; 65535]).map(|write| write.range.count()),
-            Ok(65535)
+            WriteRegisters::builder(0).build().unwrap_err(),
+            InvalidRange::CountOfZero
         );
-        for count in [65536, 70000] {
-            assert_eq!(
-                WriteMultiple::try_new(0, vec![0u16; count]),
-                Err(InvalidRange::CountTooLargeForType(count, 65535))
-            );
-        }
+        assert_eq!(
+            WriteCoils::try_new(7, []).unwrap_err(),
+            InvalidRange::CountOfZero
+        );
+    }
+
+    // catches a write made of the values that fit, and one that goes on past the first that doesn't
+    #[test]
+    fn values_that_do_not_all_fit_make_no_write() {
+        let mut registers = 0..200;
+        assert_eq!(
+            WriteRegisters::try_new(0, registers.by_ref()).unwrap_err(),
+            InvalidRange::CountTooLargeForType(124, 123)
+        );
+        assert_eq!(registers.next(), Some(124));
+        let mut coils = core::iter::repeat_n(true, 4);
+        assert_eq!(
+            WriteCoils::try_new(0xFFFF, coils.by_ref()).unwrap_err(),
+            InvalidRange::AddressOverflow(0xFFFF, 2)
+        );
+        assert_eq!(coils.count(), 2);
     }
 
     #[test]
-    fn no_values_and_values_past_the_last_address_are_rejected() {
+    fn a_register_past_the_last_address_is_refused_when_it_is_added() {
+        let mut registers = WriteRegisters::builder(0xFFFF);
+        registers.push(0x1234).unwrap();
         assert_eq!(
-            WriteMultiple::<u16>::try_new(7, vec![]),
-            Err(InvalidRange::CountOfZero)
-        );
-        assert_eq!(
-            WriteMultiple::try_new(0xFFFF, vec![0u16; 2]),
+            registers.push(0x5678),
             Err(InvalidRange::AddressOverflow(0xFFFF, 2))
         );
+        assert_eq!(registers.build().unwrap().0.values(), &[0x12, 0x34]);
     }
 
     #[test]
-    fn values_at_the_top_of_the_address_space() {
-        let request = WriteMultiple::try_new(0xFFFE, vec![0x1234u16, 0x5678]).unwrap();
-        let request = LimitedWrite::registers(request).unwrap();
-        let mut values = request.iter();
-        assert_eq!(values.size_hint(), (2, Some(2)));
-        assert_eq!(values.next(), Some(Indexed::new(0xFFFE, 0x1234)));
-        assert_eq!(values.size_hint(), (1, Some(1)));
-        assert_eq!(values.next(), Some(Indexed::new(0xFFFF, 0x5678)));
-        assert_eq!(values.size_hint(), (0, Some(0)));
-        assert_eq!(values.next(), None);
-        assert_eq!(values.next(), None);
-        assert_eq!(values.size_hint(), (0, Some(0)));
+    fn the_last_coil_fits_and_a_refused_one_leaves_the_padding_clear() {
+        let mut coils = WriteCoils::builder(0xFFF7);
+        for value in [true, false, true, false, true, false, true, false, true] {
+            coils.push(value).unwrap();
+        }
+        assert_eq!(
+            coils.push(true),
+            Err(InvalidRange::AddressOverflow(0xFFF7, 10))
+        );
+        let write = coils.build().unwrap();
+        assert_eq!(write.range(), AddressRange::try_new(0xFFF7, 9).unwrap());
+        assert_eq!(write.0.values(), &[0x55, 1]);
+    }
+
+    #[test]
+    fn a_full_write_is_still_complete_after_a_push_is_refused() {
+        let mut registers = WriteRegisters::builder(1);
+        for _ in 0..123 {
+            registers.push(0x1234).unwrap();
+        }
+        assert_eq!(
+            registers.push(1),
+            Err(InvalidRange::CountTooLargeForType(124, 123))
+        );
+        let write = registers.build().unwrap();
+        assert_eq!(write.range(), AddressRange::try_new(1, 123).unwrap());
+        assert_eq!(write.0.values(), [0x12, 0x34].repeat(123));
+        let mut coils = WriteCoils::builder(1);
+        for _ in 0..1968 {
+            coils.push(true).unwrap();
+        }
+        assert_eq!(
+            coils.push(false),
+            Err(InvalidRange::CountTooLargeForType(1969, 1968))
+        );
+        let write = coils.build().unwrap();
+        assert_eq!(write.range(), AddressRange::try_new(1, 1968).unwrap());
+        assert_eq!(write.0.values(), &[0xFF; 246]);
     }
 }

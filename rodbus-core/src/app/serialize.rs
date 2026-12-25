@@ -9,7 +9,6 @@ use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{
     coil_to_u16, display_block, AddressRange, Indexed, ReadBitsRange, ReadRange, ReadRegistersRange,
 };
-use crate::client::requests::write_multiple::LimitedWrite;
 use crate::server::response::ReadReply;
 
 use scursor::{ReadCursor, WriteCursor};
@@ -152,30 +151,6 @@ impl<R: ReadRange, T> Loggable for ReadReply<R, T> {
     }
 }
 
-impl Serialize for LimitedWrite<bool> {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-        self.range().serialize(cursor)?;
-        write_packed_bits(
-            cursor,
-            self.byte_count(),
-            self.values().iter().map(|bit| Ok(*bit)),
-        )
-    }
-}
-
-impl Serialize for LimitedWrite<u16> {
-    fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
-        self.range().serialize(cursor)?;
-        cursor.write_u8(self.byte_count())?;
-
-        for value in self.values() {
-            cursor.write_u16_be(*value)?
-        }
-
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,8 +158,7 @@ mod tests {
     use crate::app::function::FunctionCode;
     use crate::app::types::strategies::{packed_bits, packed_registers};
     use crate::client::requests::write::WriteRequest;
-    use crate::client::requests::write_multiple::LimitedWrite;
-    use crate::client::WriteMultiple;
+    use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
     use crate::client::{Recorded, RequestDetails, Results};
     use crate::server::request::{self, Rejection, Request};
     use crate::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
@@ -214,7 +188,7 @@ mod tests {
         fn single(write: Indexed<Self>) -> RequestDetails<Recorded>;
 
         /// The client's request to write `write`, which is within [`Written::LIMIT`]
-        fn multiple(write: WriteMultiple<Self>) -> RequestDetails<Recorded>;
+        fn multiple(start: u16, values: Vec<Self>) -> RequestDetails<Recorded>;
 
         /// The value field of a single write
         fn value_field(value: Self) -> [u8; 2];
@@ -236,8 +210,8 @@ mod tests {
             RequestDetails::WriteSingleCoil(WriteRequest::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<bool>) -> RequestDetails<Recorded> {
-            let write = LimitedWrite::coils(write).unwrap();
+        fn multiple(start: u16, values: Vec<bool>) -> RequestDetails<Recorded> {
+            let write = WriteCoils::try_new(start, values).unwrap();
             RequestDetails::WriteMultipleCoils(WriteRequest::new(write, Results::new()))
         }
 
@@ -278,8 +252,8 @@ mod tests {
             RequestDetails::WriteSingleRegister(WriteRequest::new(write, Results::new()))
         }
 
-        fn multiple(write: WriteMultiple<u16>) -> RequestDetails<Recorded> {
-            let write = LimitedWrite::registers(write).unwrap();
+        fn multiple(start: u16, values: Vec<u16>) -> RequestDetails<Recorded> {
+            let write = WriteRegisters::try_new(start, values).unwrap();
             RequestDetails::WriteMultipleRegisters(WriteRequest::new(write, Results::new()))
         }
 
@@ -362,7 +336,7 @@ mod tests {
             .zip(&values)
             .map(|(offset, value)| Indexed::new(start.checked_add(offset).unwrap(), *value))
             .collect();
-        let request = T::multiple(WriteMultiple::try_new(start, values).unwrap());
+        let request = T::multiple(start, values);
         assert_eq!(bytes_of(&request), expected);
         assert_eq!(bytes_of(&range), expected[..4]);
         assert_eq!(
@@ -387,8 +361,7 @@ mod tests {
     fn check_write_of_several<T: Written>(start: u16, values: Vec<T>, byte_count: u8) {
         let quantity = u16::try_from(values.len()).unwrap();
         let layout = multiple_layout(start, quantity, &values);
-        let function =
-            T::multiple(WriteMultiple::try_new(start, values.clone()).unwrap()).function();
+        let function = T::multiple(start, values.clone()).function();
         check_multiple_write(start, values.clone(), &layout);
 
         // MODBUS Application Protocol Specification V1.1b3 6.11, 6.12: the byte count must be

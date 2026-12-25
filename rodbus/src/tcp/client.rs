@@ -975,7 +975,7 @@ mod tests {
                 coil,
                 promise,
             );
-            channel.tx.send(request).await.unwrap();
+            channel.tx.send(Box::new(request)).await.unwrap();
 
             let shutdown_at = tokio::time::Instant::now();
             channel.shutdown();

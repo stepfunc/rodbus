@@ -17,6 +17,7 @@ pub(crate) mod task;
 mod tcp_client;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod write_multiple;
 
 #[cfg(feature = "ffi")]
 /// Only enabled for FFI builds
@@ -26,12 +27,12 @@ pub use channel::*;
 pub use host_addr::*;
 pub use listener::*;
 pub use tcp_client::*;
+pub use write_multiple::*;
 
 pub use crate::retry::*;
 #[doc(inline)]
 pub use rodbus_core::client::{
     InvalidReadSet, ReadPlanOptions, ReadSet, ReadSetBuilder, ReadSetPlanner, ReadSetValues,
-    WriteMultiple,
 };
 
 #[cfg(feature = "ffi")]
