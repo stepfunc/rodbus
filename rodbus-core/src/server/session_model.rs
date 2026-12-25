@@ -52,8 +52,8 @@ use crate::app::bits::div_ceil;
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::types::strategies::{packed_bits, packed_registers};
-use crate::app::types::{AddressRange, Indexed, UnitId};
-use crate::server::{Authorization, RequestHandler, WriteCoils, WriteRegisters};
+use crate::app::types::{AddressRange, Bits, Indexed, Registers, UnitId};
+use crate::server::{Authorization, RequestHandler};
 use crate::test_support::{frame, Link};
 
 /// How the session authorizes requests
@@ -234,15 +234,15 @@ impl RequestHandler for Handler {
         Ok(())
     }
 
-    fn write_multiple_coils(&mut self, values: WriteCoils) -> Result<(), ExceptionCode> {
-        for value in values.iterator {
+    fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
+        for value in values {
             self.write_single_coil(value)?;
         }
         Ok(())
     }
 
-    fn write_multiple_registers(&mut self, values: WriteRegisters) -> Result<(), ExceptionCode> {
-        for value in values.iterator {
+    fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
+        for value in values {
             self.write_single_register(value)?;
         }
         Ok(())

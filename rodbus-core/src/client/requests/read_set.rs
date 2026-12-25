@@ -7,7 +7,7 @@
 use crate::app::error::{AduParseError, RequestError};
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::{AddressRange, BitIterator, RegisterIterator};
+use crate::app::types::{AddressRange, Bits, Registers};
 use crate::client::read_set::{Block, ReadSet, ReadSetValues};
 use crate::client::requests::read::log_response;
 use crate::client::Complete;
@@ -97,13 +97,13 @@ where
     ) -> Result<(), AduParseError> {
         let request = self.request;
         if request.table.is_bits() {
-            let values = BitIterator::parse_counted(request.range, cursor)?;
+            let values = Bits::parse_counted(request.range, cursor)?;
             log_response(decode, function, request.range, values);
-            self.values.keep(request, values);
+            self.values.keep(request, values.iter());
         } else {
-            let values = RegisterIterator::parse_counted(request.range, cursor)?;
+            let values = Registers::parse_counted(request.range, cursor)?;
             log_response(decode, function, request.range, values);
-            self.values.keep(request, values);
+            self.values.keep(request, values.iter());
         }
         Ok(())
     }

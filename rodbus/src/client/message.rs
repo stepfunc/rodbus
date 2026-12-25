@@ -147,8 +147,12 @@ impl<V: ReadValues> ReadPromise<V> {
     }
 }
 
-impl<'a, V: ReadValues> Complete<Result<V::Iter<'a>, RequestError>> for ReadPromise<V> {
-    fn complete(self, result: Result<V::Iter<'a>, RequestError>) {
+impl<'a, V: ReadValues, I> Complete<Result<I, RequestError>> for ReadPromise<V>
+where
+    I: IntoIterator<IntoIter = V::Iter<'a>>,
+{
+    fn complete(self, result: Result<I, RequestError>) {
+        let result = result.map(IntoIterator::into_iter);
         match self {
             Self::Oneshot(tx) => drop(tx.send(result.map(Iterator::collect))),
             Self::Boxed(callback) => callback(result),

@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::app::exception::ExceptionCode;
 use crate::app::types::*;
-use crate::server::{WriteCoils, WriteRegisters};
 
 /// Trait implemented by the user to process requests received from the client
 ///
@@ -68,12 +67,12 @@ pub trait RequestHandler {
     }
 
     /// Write multiple coils
-    fn write_multiple_coils(&mut self, _values: WriteCoils) -> Result<(), ExceptionCode> {
+    fn write_multiple_coils(&mut self, _values: Bits) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalFunction)
     }
 
     /// Write multiple registers
-    fn write_multiple_registers(&mut self, _values: WriteRegisters) -> Result<(), ExceptionCode> {
+    fn write_multiple_registers(&mut self, _values: Registers) -> Result<(), ExceptionCode> {
         Err(ExceptionCode::IllegalFunction)
     }
 }
@@ -119,12 +118,12 @@ mod tests {
             Err(ExceptionCode::IllegalFunction)
         );
         let range = AddressRange::try_new(0, 1).unwrap();
-        let coils = WriteCoils::new(range, BitIterator::new(range, &[0x01]));
+        let coils = Bits::new(range, &[0x01]);
         assert_eq!(
             handler.write_multiple_coils(coils),
             Err(ExceptionCode::IllegalFunction)
         );
-        let registers = WriteRegisters::new(range, RegisterIterator::new(range, &[0x12, 0x34]));
+        let registers = Registers::new(range, &[0x12, 0x34]);
         assert_eq!(
             handler.write_multiple_registers(registers),
             Err(ExceptionCode::IllegalFunction)

@@ -16,7 +16,7 @@ use proptest::prelude::*;
 use super::set::ReadTable::{self, *};
 use super::*;
 use crate::app::types::strategies::{packed_bits, packed_registers};
-use crate::app::types::{BitIterator, RegisterIterator};
+use crate::app::types::{Bits, Registers};
 
 const TABLES: [ReadTable; 4] = [Coils, DiscreteInputs, HoldingRegisters, InputRegisters];
 
@@ -70,10 +70,10 @@ fn run(set: &ReadSet) -> ReadSetValues {
         let held: Vec<u16> = range.iter().map(|x| held(table, x)).collect();
         if table.is_bits() {
             let bytes = packed_bits(&held.iter().map(|x| *x == 1).collect::<Vec<_>>());
-            values.keep(request, BitIterator::new(range, &bytes));
+            values.keep(request, Bits::new(range, &bytes).iter());
         } else {
             let bytes = packed_registers(&held);
-            values.keep(request, RegisterIterator::new(range, &bytes));
+            values.keep(request, Registers::new(range, &bytes).iter());
         }
     }
     values

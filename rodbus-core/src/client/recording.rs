@@ -10,7 +10,7 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 
 use crate::app::error::RequestError;
-use crate::app::types::{BitIterator, Indexed, RegisterIterator};
+use crate::app::types::{Bits, Indexed, Registers};
 use crate::client::{Complete, Completions};
 
 /// The completions of a client whose requests record their results
@@ -63,14 +63,14 @@ impl<T> Complete<Result<T, RequestError>> for Results<T> {
     }
 }
 
-impl<'a> Complete<Result<BitIterator<'a>, RequestError>> for Results<Vec<Indexed<bool>>> {
-    fn complete(self, result: Result<BitIterator<'a>, RequestError>) {
-        self.record(result.map(Iterator::collect));
+impl<'a> Complete<Result<Bits<'a>, RequestError>> for Results<Vec<Indexed<bool>>> {
+    fn complete(self, result: Result<Bits<'a>, RequestError>) {
+        self.record(result.map(|values| values.iter().collect()));
     }
 }
 
-impl<'a> Complete<Result<RegisterIterator<'a>, RequestError>> for Results<Vec<Indexed<u16>>> {
-    fn complete(self, result: Result<RegisterIterator<'a>, RequestError>) {
-        self.record(result.map(Iterator::collect));
+impl<'a> Complete<Result<Registers<'a>, RequestError>> for Results<Vec<Indexed<u16>>> {
+    fn complete(self, result: Result<Registers<'a>, RequestError>) {
+        self.record(result.map(|values| values.iter().collect()));
     }
 }

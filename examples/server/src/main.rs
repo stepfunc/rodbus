@@ -284,26 +284,26 @@ impl RequestHandler for SimpleHandler {
         Ok(())
     }
 
-    fn write_multiple_coils(&mut self, values: WriteCoils) -> Result<(), ExceptionCode> {
+    fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
         // check the whole range exists before changing any coil
         let coils = self
             .coils
-            .get_mut(values.range.to_std_range())
+            .get_mut(values.range().to_std_range())
             .ok_or(ExceptionCode::IllegalDataAddress)?;
-        for (coil, value) in coils.iter_mut().zip(values.iterator) {
+        for (coil, value) in coils.iter_mut().zip(values.iter()) {
             *coil = value.value;
             tracing::info!("write coil {}: {}", value.index, value.value);
         }
         Ok(())
     }
 
-    fn write_multiple_registers(&mut self, values: WriteRegisters) -> Result<(), ExceptionCode> {
+    fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
         // check the whole range exists before changing any register
         let registers = self
             .holding_registers
-            .get_mut(values.range.to_std_range())
+            .get_mut(values.range().to_std_range())
             .ok_or(ExceptionCode::IllegalDataAddress)?;
-        for (register, value) in registers.iter_mut().zip(values.iterator) {
+        for (register, value) in registers.iter_mut().zip(values.iter()) {
             *register = value.value;
             tracing::info!("write holding register {}: {}", value.index, value.value);
         }

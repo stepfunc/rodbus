@@ -26,11 +26,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use arbitrary::Arbitrary;
-use rodbus_core::app::{AddressRange, ExceptionCode, Indexed, UnitId};
+use rodbus_core::app::{AddressRange, Bits, ExceptionCode, Indexed, Registers, UnitId};
 use rodbus_core::driver::Wait;
 use rodbus_core::server::{
-    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
-    WriteRegisters,
+    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units,
 };
 
 use crate::log::{self, Level};
@@ -240,17 +239,17 @@ impl RequestHandler for Memory {
         Ok(())
     }
 
-    fn write_multiple_coils(&mut self, write: WriteCoils) -> Result<(), ExceptionCode> {
-        assert_eq!(write.iterator.count(), usize::from(write.range.count()));
-        for coil in write.iterator {
+    fn write_multiple_coils(&mut self, write: Bits) -> Result<(), ExceptionCode> {
+        assert_eq!(write.iter().count(), usize::from(write.range().count()));
+        for coil in write {
             self.write_single_coil(coil)?;
         }
         Ok(())
     }
 
-    fn write_multiple_registers(&mut self, write: WriteRegisters) -> Result<(), ExceptionCode> {
-        assert_eq!(write.iterator.count(), usize::from(write.range.count()));
-        for register in write.iterator {
+    fn write_multiple_registers(&mut self, write: Registers) -> Result<(), ExceptionCode> {
+        assert_eq!(write.iter().count(), usize::from(write.range().count()));
+        for register in write {
             self.write_single_register(register)?;
         }
         Ok(())

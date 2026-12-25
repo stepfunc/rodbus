@@ -15,7 +15,6 @@ mod handler;
 mod harness;
 pub(crate) mod request;
 pub(crate) mod response;
-mod types;
 mod units;
 
 #[cfg(test)]
@@ -32,5 +31,4 @@ pub use action::*;
 pub use handler::*;
 #[cfg(test)]
 pub(crate) use harness::*;
-pub use types::*;
 pub use units::*;

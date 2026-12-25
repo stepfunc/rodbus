@@ -64,12 +64,12 @@ impl RequestHandler for Points {
         at(value.index, ())
     }
 
-    fn write_multiple_coils(&mut self, values: WriteCoils) -> Result<(), ExceptionCode> {
-        check(values.range)
+    fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
+        check(values.range())
     }
 
-    fn write_multiple_registers(&mut self, values: WriteRegisters) -> Result<(), ExceptionCode> {
-        check(values.range)
+    fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
+        check(values.range())
     }
 }
 

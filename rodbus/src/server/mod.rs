@@ -18,7 +18,7 @@ pub use server_task::*;
 pub use tcp_server::*;
 
 #[doc(inline)]
-pub use rodbus_core::server::{Authorization, RequestHandler, WriteCoils, WriteRegisters};
+pub use rodbus_core::server::{Authorization, RequestHandler};
 
 #[cfg(feature = "serial")]
 pub use crate::serial::server::RtuServer;

@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use arbitrary::Arbitrary;
 use rodbus_core::app::{
-    AddressRange, BitIterator, ExceptionCode, Indexed, Period, ReadBitsRange, ReadRegistersRange,
-    RegisterIterator, RequestError, RequestErrorKind, UnitId,
+    AddressRange, Bits, ExceptionCode, Indexed, Period, ReadBitsRange, ReadRegistersRange,
+    Registers, RequestError, RequestErrorKind, UnitId,
 };
 use rodbus_core::client::{
     Action, Client, Complete, Completions, LimitedWrite, Request, WriteMultiple,
@@ -232,17 +232,17 @@ fn written(value: &dyn Any) -> Outcome {
 /// The sink of a read
 struct ReadSink(Sink);
 
-impl<'a> Complete<Result<BitIterator<'a>, RequestError>> for ReadSink {
-    fn complete(self, result: Result<BitIterator<'a>, RequestError>) {
-        let bits = |bits: BitIterator| Outcome::Bits(bits.map(|x| (x.index, x.value)).collect());
+impl<'a> Complete<Result<Bits<'a>, RequestError>> for ReadSink {
+    fn complete(self, result: Result<Bits<'a>, RequestError>) {
+        let bits = |bits: Bits| Outcome::Bits(bits.iter().map(|x| (x.index, x.value)).collect());
         self.0.report(result.map_or_else(failed, bits));
     }
 }
 
-impl<'a> Complete<Result<RegisterIterator<'a>, RequestError>> for ReadSink {
-    fn complete(self, result: Result<RegisterIterator<'a>, RequestError>) {
+impl<'a> Complete<Result<Registers<'a>, RequestError>> for ReadSink {
+    fn complete(self, result: Result<Registers<'a>, RequestError>) {
         let registers =
-            |x: RegisterIterator| Outcome::Registers(x.map(|x| (x.index, x.value)).collect());
+            |x: Registers| Outcome::Registers(x.iter().map(|x| (x.index, x.value)).collect());
         self.0.report(result.map_or_else(failed, registers));
     }
 }

@@ -113,10 +113,10 @@ impl From<Request<'_>> for Parsed {
                 Parsed::WriteSingleRegister(value)
             }
             Request::Write(WriteRequest::MultipleCoils(write)) => {
-                Parsed::WriteMultipleCoils(write.range, write.iterator.collect())
+                Parsed::WriteMultipleCoils(write.range(), write.iter().collect())
             }
             Request::Write(WriteRequest::MultipleRegisters(write)) => {
-                Parsed::WriteMultipleRegisters(write.range, write.iterator.collect())
+                Parsed::WriteMultipleRegisters(write.range(), write.iter().collect())
             }
         }
     }
