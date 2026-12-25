@@ -373,16 +373,21 @@ mod tests {
     async fn writes_past_their_limit_are_refused_and_not_queued() {
         watchdog(async {
             let (channel, mut rx) = channel();
-            let coils = WriteMultiple::try_new(0, vec![true; 1969]).unwrap();
-            assert_eq!(
-                channel.write_multiple_coils(param(), coils).await,
-                Err(too_many(1969, 1968))
-            );
-            let registers = WriteMultiple::try_new(0, vec![0u16; 124]).unwrap();
-            assert_eq!(
-                channel.write_multiple_registers(param(), registers).await,
-                Err(too_many(124, 123))
-            );
+            // one past the limit, and further, since the core's own error stops counting there
+            for count in [1969, 3000] {
+                let coils = WriteMultiple::try_new(0, vec![true; count.into()]).unwrap();
+                assert_eq!(
+                    channel.write_multiple_coils(param(), coils).await,
+                    Err(too_many(count, 1968))
+                );
+            }
+            for count in [124, 200] {
+                let registers = WriteMultiple::try_new(0, vec![0u16; count.into()]).unwrap();
+                assert_eq!(
+                    channel.write_multiple_registers(param(), registers).await,
+                    Err(too_many(count, 123))
+                );
+            }
             assert_eq!(rx.queue.try_recv().err(), Some(TryRecvError::Empty));
         })
         .await;

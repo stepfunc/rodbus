@@ -134,7 +134,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             payload,
         ),
         Sent::WriteMultipleCoils { start, values } => {
-            let write = WriteCoils::try_new(*start, values.to_vec()).unwrap();
+            let write = WriteCoils::try_new(*start, values.iter().copied()).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_coils(unit, timeout, write, sink),
                 Outcome::Range,
@@ -142,7 +142,7 @@ fn respond(sent: &Sent, payload: &[u8]) -> Outcome {
             )
         }
         Sent::WriteMultipleRegisters { start, values } => {
-            let write = WriteRegisters::try_new(*start, values.to_vec()).unwrap();
+            let write = WriteRegisters::try_new(*start, values.iter().copied()).unwrap();
             exchange(
                 |unit, timeout, sink| Request::write_multiple_registers(unit, timeout, write, sink),
                 Outcome::Range,

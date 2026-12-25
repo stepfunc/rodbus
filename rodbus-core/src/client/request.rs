@@ -35,7 +35,7 @@ use crate::frame::FunctionField;
 pub struct Request<S: Completions> {
     pub(super) id: UnitId,
     timeout: Period,
-    pub(crate) details: Outgoing<S>,
+    pub(crate) details: RequestDetails<S>,
 }
 
 impl<S: Completions> core::fmt::Debug for Request<S> {
@@ -64,8 +64,6 @@ pub(crate) enum RequestDetails<S: Completions, C = WriteCoils, R = WriteRegister
     ReadSet(ReadSetRequest<S::ReadSet>),
 }
 
-pub(crate) type Outgoing<S> = RequestDetails<S, WriteCoils, WriteRegisters>;
-
 /// A request that the client took, which holds what is needed for its responses
 pub(super) struct Active<S: Completions> {
     pub(super) id: UnitId,
@@ -74,7 +72,7 @@ pub(super) struct Active<S: Completions> {
 }
 
 impl<S: Completions> Request<S> {
-    fn new(id: UnitId, timeout: Period, details: Outgoing<S>) -> Self {
+    fn new(id: UnitId, timeout: Period, details: RequestDetails<S>) -> Self {
         Self {
             id,
             timeout,
@@ -381,7 +379,7 @@ impl<S: Completions> RequestDetails<S, AddressRange, AddressRange> {
     }
 }
 
-impl<S: Completions> Serialize for Outgoing<S> {
+impl<S: Completions> Serialize for RequestDetails<S> {
     fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         match self {
             RequestDetails::ReadCoils(x) => x.serialize(cursor),
@@ -397,7 +395,7 @@ impl<S: Completions> Serialize for Outgoing<S> {
     }
 }
 
-impl<S: Completions> Loggable for Outgoing<S> {
+impl<S: Completions> Loggable for RequestDetails<S> {
     fn log(
         &self,
         _payload: &[u8],

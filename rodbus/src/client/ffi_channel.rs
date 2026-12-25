@@ -5,9 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::mpsc::Permit;
 
-use rodbus_core::app::constants::limits::{MAX_WRITE_COILS_COUNT, MAX_WRITE_REGISTERS_COUNT};
 use rodbus_core::app::{ReadBitsRange, ReadRegistersRange};
 
 use crate::client::message::{BitsPromise, Promise, RegistersPromise, Request};
@@ -179,14 +177,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        value.check_limit(MAX_WRITE_REGISTERS_COUNT)?;
-        // a full queue refuses it before its values are encoded
-        let slot = self.reserve()?;
         let write = value.encode()?;
-        fill(slot, param, |unit, timeout| {
+        self.queue(param, |unit, timeout| {
             Request::write_multiple_registers(unit, timeout, write, Promise::new(callback))
-        });
-        Ok(())
+        })
     }
 
     /// Write multiple contiguous coils to the server
@@ -199,14 +193,10 @@ impl FfiChannel {
     where
         C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
     {
-        value.check_limit(MAX_WRITE_COILS_COUNT)?;
-        // a full queue refuses it before its values are encoded
-        let slot = self.reserve()?;
         let write = value.encode()?;
-        fill(slot, param, |unit, timeout| {
+        self.queue(param, |unit, timeout| {
             Request::write_multiple_coils(unit, timeout, write, Promise::new(callback))
-        });
-        Ok(())
+        })
     }
 
     /// Queue the request `make` makes for the unit and timeout of `param`. A callback only becomes a
@@ -216,26 +206,13 @@ impl FfiChannel {
     where
         F: FnOnce(UnitId, Period) -> Request,
     {
-        let slot = self.reserve()?;
-        fill(slot, param, make);
-        Ok(())
+        self.tx
+            .try_send_with(|| Box::new(make(param.id, param.response_timeout)))
+            .map_err(|err| match err {
+                TrySendError::Full(()) => FfiChannelError::ChannelFull,
+                TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
+            })
     }
-
-    /// Room for one request, if there is any now
-    fn reserve(&self) -> Result<Permit<'_, Box<Request>>, FfiChannelError> {
-        self.tx.try_reserve().map_err(|err| match err {
-            TrySendError::Full(()) => FfiChannelError::ChannelFull,
-            TrySendError::Closed(()) => FfiChannelError::ChannelClosed,
-        })
-    }
-}
-
-/// Queue the request `make` makes for the unit and timeout of `param` in `slot`
-fn fill<F>(slot: Permit<'_, Box<Request>>, param: RequestParam, make: F)
-where
-    F: FnOnce(UnitId, Period) -> Request,
-{
-    slot.send(Box::new(make(param.id, param.response_timeout)));
 }
 
 impl From<InvalidRange> for FfiChannelError {

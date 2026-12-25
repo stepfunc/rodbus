@@ -314,6 +314,34 @@ mod tests {
         );
     }
 
+    // catches a write made of the values that fit, and one that goes on past the first that doesn't
+    #[test]
+    fn values_that_do_not_all_fit_make_no_write() {
+        let mut registers = 0..200;
+        assert_eq!(
+            WriteRegisters::try_new(0, registers.by_ref()).unwrap_err(),
+            InvalidRange::CountTooLargeForType(124, 123)
+        );
+        assert_eq!(registers.next(), Some(124));
+        let mut coils = core::iter::repeat_n(true, 4);
+        assert_eq!(
+            WriteCoils::try_new(0xFFFF, coils.by_ref()).unwrap_err(),
+            InvalidRange::AddressOverflow(0xFFFF, 2)
+        );
+        assert_eq!(coils.count(), 2);
+    }
+
+    #[test]
+    fn a_register_past_the_last_address_is_refused_when_it_is_added() {
+        let mut registers = WriteRegisters::builder(0xFFFF);
+        registers.push(0x1234).unwrap();
+        assert_eq!(
+            registers.push(0x5678),
+            Err(InvalidRange::AddressOverflow(0xFFFF, 2))
+        );
+        assert_eq!(registers.build().unwrap().0.values(), &[0x12, 0x34]);
+    }
+
     #[test]
     fn the_last_coil_fits_and_a_refused_one_leaves_the_padding_clear() {
         let mut coils = WriteCoils::builder(0xFFF7);

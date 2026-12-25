@@ -571,7 +571,9 @@ fn write_values(
 ) {
     black_box(coils.push(coil).is_ok());
     black_box(registers.push(register).is_ok());
-    black_box((coils.build().is_ok(), registers.build().is_ok()));
+    // a push can't fail an empty write, so without this the optimizer knows that they aren't empty
+    black_box(black_box(coils).build().is_ok());
+    black_box(black_box(registers).build().is_ok());
 }
 
 #[test]
