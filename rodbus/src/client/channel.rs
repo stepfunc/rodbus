@@ -277,9 +277,12 @@ impl Channel {
     /// Send the requests of `reads` to the server in order, and return the values of the whole set
     /// together
     ///
-    /// `param` applies to each request, so its timeout is for one response, not for the whole set.
+    /// `param` applies to each request, and its timeout is for the next response, not for the whole
+    /// set. [`TcpClient::max_in_flight`](crate::client::TcpClient::max_in_flight) lets several
+    /// requests of the set wait for a response at once.
     /// The first request that fails, fails the call with its error, and no values are returned.
-    /// Dropping the future stops the set after the request in progress.
+    /// Dropping the future stops the set, though a request that is about to be written can still go
+    /// out.
     ///
     /// Currently, other requests on the channel wait until the set is done.
     pub async fn read_set(

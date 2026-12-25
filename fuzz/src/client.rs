@@ -458,7 +458,7 @@ impl Harness {
             .serial
             .then_some(if case.fast_line { 115_200 } else { 1200 });
         let mut client = match baud_rate {
-            None => Client::tcp(NonZeroUsize::new(max_timeouts as usize)),
+            None => Client::tcp(NonZeroUsize::new(max_timeouts as usize), NonZeroUsize::MIN),
             Some(rate) => Client::rtu(rate, MonotonicTime::default()),
         };
         client.set_decode_level(log::install(&case.log));

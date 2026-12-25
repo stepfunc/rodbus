@@ -18,7 +18,7 @@ use scursor::{ReadCursor, WriteCursor};
 /// A run of a [`ReadSet`]: the request it is at, the values kept from the responses before it, and
 /// the sink that the values of the whole set complete
 pub(crate) struct ReadSetRequest<P> {
-    /// the request to send, or sent and waiting for its response
+    /// the request whose response comes next
     request: Block,
     /// how many requests of the set were answered before it
     answered: usize,
@@ -41,6 +41,12 @@ where
 
     pub(crate) fn range(&self) -> AddressRange {
         self.request.range
+    }
+
+    /// What the request after `in_flight` that wait for a response reads, if there is one
+    pub(crate) fn block_after(&self, in_flight: u16) -> Option<Block> {
+        let others = self.answered.checked_add(in_flight.into())?;
+        self.values.set().request(others)
     }
 
     pub(crate) fn function(&self) -> FunctionCode {
@@ -73,12 +79,12 @@ where
             self.sink.complete(Err(err.into()));
             return Err(err.into());
         }
-        let Some(next) = self.values.set().after(self.answered) else {
+        self.answered = self.answered.saturating_add(1);
+        let Some(next) = self.values.set().request(self.answered) else {
             self.sink.complete(Ok(self.values));
             return Ok(None);
         };
         self.request = next;
-        self.answered = self.answered.saturating_add(1);
         Ok(Some(self))
     }
 

@@ -108,7 +108,7 @@ fn feed(
 #[test]
 fn a_queued_request_is_written_as_soon_as_the_one_before_it_is_answered() {
     let reads = Reads::new();
-    let mut harness = Harness::new(Client::tcp(None));
+    let mut harness = Harness::new(tcp_client());
     harness.send(read(&reads, 1));
     harness.send(read(&reads, 2));
     assert_eq!(harness.take_written(), mbap(0, 1, &READ_REGISTER));
@@ -122,7 +122,7 @@ fn a_queued_request_is_written_as_soon_as_the_one_before_it_is_answered() {
 #[test]
 fn a_queued_request_is_written_as_soon_as_the_one_before_it_times_out() {
     let reads = Reads::new();
-    let mut harness = Harness::new(Client::tcp(None));
+    let mut harness = Harness::new(tcp_client());
     harness.send(read(&reads, 1));
     harness.send(read(&reads, 2));
     harness.take_written();
@@ -141,7 +141,7 @@ fn a_queued_request_is_written_as_soon_as_the_one_before_it_times_out() {
 #[test]
 fn an_answer_read_wins_over_a_deadline_due_at_the_same_poll() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
 
@@ -156,7 +156,7 @@ fn an_answer_read_wins_over_a_deadline_due_at_the_same_poll() {
 #[test]
 fn an_answer_read_behind_other_frames_completes_at_the_deadline() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
 
@@ -172,7 +172,7 @@ fn an_answer_read_behind_other_frames_completes_at_the_deadline() {
 // catches a deadline counted from when the request was made or offered rather than written
 #[test]
 fn the_response_timeout_starts_when_the_request_was_written() {
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&Reads::new(), 1));
     write(&mut client, at(0), at(5000));
     assert_eq!(poll(&mut client, at(5000)), waits_until(at(6000)));
@@ -182,7 +182,7 @@ fn the_response_timeout_starts_when_the_request_was_written() {
 #[test]
 fn a_response_timeout_is_kept_to_the_nanosecond() {
     let timeout = Period::saturating(Duration::from_nanos(1_000_001));
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read_within(&Reads::new(), 1, timeout));
     write(&mut client, at(5), at(5));
     let deadline = MonotonicTime::from_elapsed(Duration::from_nanos(6_000_001));
@@ -192,7 +192,7 @@ fn a_response_timeout_is_kept_to_the_nanosecond() {
 // catches a deadline too far ahead to represent that falls back to one already due
 #[test]
 fn a_request_whose_deadline_cant_be_represented_waits_without_one() {
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     let timeout = Period::saturating(Duration::MAX);
     send(&mut client, read_within(&Reads::new(), 1, timeout));
     write(&mut client, at(0), at(1));
@@ -208,7 +208,7 @@ fn a_request_whose_deadline_cant_be_represented_waits_without_one() {
 #[test]
 fn a_request_whose_write_was_dropped_is_offered_again() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&reads, 1));
 
     let request = Polled::Transmit(mbap(0, 1, &READ_REGISTER));
@@ -222,7 +222,7 @@ fn a_request_whose_write_was_dropped_is_offered_again() {
 #[test]
 fn a_request_is_handed_back_while_another_is_staged_or_sent() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     assert_eq!(poll(&mut client, at(0)), IDLE);
     send(&mut client, read(&reads, 1));
 
@@ -251,7 +251,7 @@ fn a_request_is_handed_back_while_another_is_staged_or_sent() {
 #[test]
 fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
     assert_eq!(poll(&mut client, at(1000)), IDLE);
@@ -276,7 +276,7 @@ fn a_late_answer_that_arrives_around_a_tcp_request_is_read_whole_and_skipped() {
 #[test]
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
-    let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2)));
+    let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2), NonZeroUsize::MIN));
 
     // an exception is an answer, and so is a response the request refuses: here one that counts
     // three bytes of values and holds two
@@ -322,7 +322,7 @@ fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
 #[test]
 fn an_answer_ahead_of_a_bad_header_completes_before_the_session_closes() {
     let reads = Reads::new();
-    let mut client = Client::tcp(None);
+    let mut client = tcp_client();
     send(&mut client, read(&reads, 1));
     write(&mut client, at(0), at(0));
 
@@ -340,7 +340,7 @@ fn an_answer_ahead_of_a_bad_header_completes_before_the_session_closes() {
 // catches a header that's refused only while a request waits for its answer
 #[test]
 fn a_bad_header_read_while_idle_closes_the_session() {
-    let mut harness = Harness::new(Client::tcp(None));
+    let mut harness = Harness::new(tcp_client());
     harness.receive(&[0x00, 0x00, 0xCA, 0xFE, 0x00, 0x01, 0x01]);
     assert_eq!(
         harness.closed(),
@@ -358,7 +358,7 @@ fn a_bad_header_read_with_a_request_closes_the_session_before_the_request_is_off
     // alone, and behind a frame that answers nothing
     for ahead in [vec![], mbap(7, 1, &register_value(0x1111))] {
         let reads = Reads::new();
-        let mut client = Client::tcp(None);
+        let mut client = tcp_client();
         feed(
             &mut client,
             &[&ahead[..], &bad_header].concat(),
@@ -408,12 +408,12 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
     ] {
         let error = detail.into();
 
-        let mut staged = Client::tcp(None);
+        let mut staged = tcp_client();
         send(&mut staged, read(&reads, 1));
         staged.end(reason);
         assert_eq!(reads.take(), [Err(error)]);
 
-        let mut sent = Client::tcp(None);
+        let mut sent = tcp_client();
         send(&mut sent, read(&reads, 1));
         write(&mut sent, at(0), at(0));
         sent.end(reason);
@@ -692,7 +692,7 @@ mod rtu {
         T: ::core::fmt::Debug + PartialEq + 'static,
         F: Fn(UnitId, Period, Results<T>) -> Request<Recorded>,
     {
-        for (client, unit) in [(rtu_client(), 1), (Client::tcp(None), 0)] {
+        for (client, unit) in [(rtu_client(), 1), (tcp_client(), 0)] {
             let writes = Results::new();
             let mut harness = Harness::new(client);
             harness.send(make(

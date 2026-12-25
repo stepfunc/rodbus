@@ -258,7 +258,11 @@ struct Run {
 impl Run {
     fn new(link: Link, max_timeouts: Option<NonZeroUsize>) -> Self {
         let (client, sending, gap) = match link {
-            Link::Tcp => (Client::tcp(max_timeouts), Duration::ZERO, Duration::ZERO),
+            Link::Tcp => (
+                Client::tcp(max_timeouts, NonZeroUsize::MIN),
+                Duration::ZERO,
+                Duration::ZERO,
+            ),
             Link::Rtu => (
                 Client::rtu(9600, at(0)),
                 // every request has 8 bytes

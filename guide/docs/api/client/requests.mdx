@@ -143,8 +143,13 @@ Look up a value by its type and address. An address that wasn't added has no val
 several registers, `values.holding_registers::<2>(address)` returns them as an array, if they were added together. The library doesn't
 interpret them: word order and conversion belong to your application.
 
-The response timeout applies to each request of the set. Currently, other requests on the channel wait until the set is done. To stop a
-set early, drop the call's future: the request in progress is the last one sent.
+By default, a set sends each request after the response to the one before. With `TcpClient::max_in_flight`, a TCP or TLS client sends
+several before the first response arrives, which makes a set faster on a connection with a delay. Set it no higher than your device
+accepts, and only if the device responds in the order of the requests.
+
+The response timeout is the time for the next response of the set. Currently, other requests on the channel wait until the set is done.
+To stop a set early, drop the call's future. A request that is about to be written can still go out, and the next request waits for
+the responses that are on their way, or until one doesn't come in time.
 
 ## Write requests
 
