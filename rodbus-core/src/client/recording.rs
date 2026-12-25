@@ -11,7 +11,7 @@ use core::cell::Cell;
 
 use crate::app::error::RequestError;
 use crate::app::types::{Bits, Indexed, Registers};
-use crate::client::{Complete, Completions};
+use crate::client::{Complete, Completions, ReadSetResponse, ReadSetSink, ReadSetValue};
 
 /// The completions of a client whose requests record their results
 pub(crate) enum Recorded {}
@@ -20,6 +20,7 @@ impl Completions for Recorded {
     type Sink<T: 'static> = Results<T>;
     type Bits = Results<Vec<Indexed<bool>>>;
     type Registers = Results<Vec<Indexed<u16>>>;
+    type ReadSet = Results<RunEvent>;
 }
 
 /// The results of the requests that completed its sinks, in order. A request dropped without being
@@ -72,5 +73,30 @@ impl<'a> Complete<Result<Bits<'a>, RequestError>> for Results<Vec<Indexed<bool>>
 impl<'a> Complete<Result<Registers<'a>, RequestError>> for Results<Vec<Indexed<u16>>> {
     fn complete(self, result: Result<Registers<'a>, RequestError>) {
         self.record(result.map(|values| values.iter().collect()));
+    }
+}
+
+/// What a run of a read set gives its sink, when it's no error
+#[derive(Debug, PartialEq)]
+pub(crate) enum RunEvent {
+    /// The values of a response
+    Response(Vec<ReadSetValue>),
+    /// The whole run succeeded
+    Done,
+}
+
+impl ReadSetSink for Results<RunEvent> {
+    fn response(&mut self, response: ReadSetResponse<'_>) {
+        self.record(Ok(RunEvent::Response(response.iter().collect())));
+    }
+}
+
+impl Complete<Result<(), RequestError>> for Results<RunEvent> {
+    fn complete(self, result: Result<(), RequestError>) {
+        self.record(result.map(|()| RunEvent::Done));
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.1.get()
     }
 }

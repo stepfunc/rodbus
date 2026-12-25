@@ -30,7 +30,8 @@ use rodbus_core::app::{
     Registers, RequestError, RequestErrorKind, UnitId,
 };
 use rodbus_core::client::{
-    Action, Client, Complete, Completions, LimitedWrite, Request, WriteMultiple,
+    Action, Client, Complete, Completions, LimitedWrite, ReadSetResponse, ReadSetSink, Request,
+    WriteMultiple,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
@@ -188,6 +189,7 @@ impl Completions for Sinks {
     type Sink<T: 'static> = Sink;
     type Bits = ReadSink;
     type Registers = ReadSink;
+    type ReadSet = Sink;
 }
 
 struct Sink(Option<Outcomes>);
@@ -227,6 +229,11 @@ fn written(value: &dyn Any) -> Outcome {
     } else {
         panic!("a write of an unknown type")
     }
+}
+
+/// No case runs a read set
+impl ReadSetSink for Sink {
+    fn response(&mut self, _: ReadSetResponse<'_>) {}
 }
 
 /// The sink of a read

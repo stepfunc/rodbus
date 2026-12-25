@@ -60,7 +60,7 @@ where
 }
 
 /// Log the response to a read of `range` at the level `decode`
-pub(super) fn log_response<I>(
+pub(crate) fn log_response<I>(
     decode: AppDecodeLevel,
     function: FunctionCode,
     range: AddressRange,

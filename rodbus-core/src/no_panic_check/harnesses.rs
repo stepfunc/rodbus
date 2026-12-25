@@ -17,7 +17,8 @@
 //! - a client session over the same: making one, giving it any request, any step of its I/O loop,
 //!   and ending it for any reason. A step writes a request, or reads, matches a response to its
 //!   request, parses it and completes the request with its values, an exception or a timeout.
-//!   A request can be a run of a read set, which keeps the values of each response
+//!   A request can be a run of a read set, whose sink takes each value of
+//!   each response, then keeps them in a `ReadSetValues`
 //! - every lookup in the values of a read set
 //! - framing a request or a reply into a buffer that is too small
 //!
@@ -61,7 +62,9 @@ use crate::app::types::{
     AddressRange, Bits, Indexed, ReadBitsRange, ReadRegistersRange, Registers, UnitId,
 };
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
-use crate::client::{self, Client, Complete, Completions, ReadSet, ReadSetValues};
+use crate::client::{
+    self, Client, Complete, Completions, ReadSet, ReadSetResponse, ReadSetSink, ReadSetValues,
+};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
@@ -185,14 +188,35 @@ impl Completions for InputSinks {
     type Sink<T: 'static> = InputSink;
     type Bits = ValuesSink;
     type Registers = ValuesSink;
+    type ReadSet = RunSink;
 }
 
-/// takes the result of a write or a read set, which may be abandoned
+/// takes the result of a write
 struct InputSink;
 
 impl<T> Complete<Result<T, RequestError>> for InputSink {
     fn complete(self, result: Result<T, RequestError>) {
         black_box(&result);
+    }
+}
+
+/// takes each value of the responses of a run of a read set, and keeps them all. It may be
+/// abandoned
+struct RunSink(ReadSetValues);
+
+impl ReadSetSink for RunSink {
+    fn response(&mut self, response: ReadSetResponse<'_>) {
+        for value in response.iter() {
+            black_box(value);
+        }
+        self.0.update(response);
+    }
+}
+
+impl Complete<Result<(), RequestError>> for RunSink {
+    fn complete(self, result: Result<(), RequestError>) {
+        black_box(&result);
+        black_box(&self.0);
     }
 
     fn is_abandoned(&self) -> bool {

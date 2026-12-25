@@ -30,9 +30,8 @@ type Shared<T> = alloc::rc::Rc<T>;
 /// to [`ReadSet::builder`] is one request. With [`ReadSet::planner`], the library chooses the
 /// requests for the values added.
 ///
-/// The values of everything that was added come back together, as a
-/// [`ReadSetValues`](crate::client::ReadSetValues), or none do. They aren't a snapshot of the
-/// device at one instant: it can change between two requests of the set.
+/// Look its values up by address in a [`ReadSetValues`](crate::client::ReadSetValues). They aren't a
+/// snapshot of the device at one instant: it can change between two requests of the set.
 ///
 /// Its `Debug` form lists the requests in the order they are sent.
 #[derive(Clone)]
@@ -171,14 +170,19 @@ impl ReadSet {
         last.map_or(0, |entry| entry.at.saturating_add(entry.count.into()))
     }
 
-    /// What was added of the addresses `request` reads. They are neighbors, since every entry
-    /// lies in one request
-    pub(crate) fn entries(&self, request: Block) -> impl Iterator<Item = &Entry> {
+    /// What was added of the addresses `request` reads, each with how many addresses it skips to get
+    /// there. They are neighbors, since every entry lies in one request
+    pub(crate) fn entries(&self, request: Block) -> impl Iterator<Item = (usize, &Entry)> {
         let entries = &self.inner.entries;
-        let (first, end) = (request.key(), request.end());
-        let first = entries.partition_point(|entry| entry.key < first);
+        let (mut next, end) = (request.key(), request.end());
+        let first = entries.partition_point(|entry| entry.key < next);
         let rest = entries.get(first..).unwrap_or_default();
-        rest.iter().take_while(move |entry| entry.key < end)
+        let entries = rest.iter().take_while(move |entry| entry.key < end);
+        entries.map(move |entry| {
+            let gap = usize::try_from(entry.key.saturating_sub(next)).unwrap_or(usize::MAX);
+            next = entry.key.saturating_add(entry.count.into());
+            (gap, entry)
+        })
     }
 
     /// Where the first of `count` values from `address` of `table` is among all the values added,

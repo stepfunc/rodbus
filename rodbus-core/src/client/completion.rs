@@ -9,6 +9,7 @@
 
 use crate::app::error::RequestError;
 use crate::app::types::{Bits, Registers};
+use crate::client::ReadSetResponse;
 
 /// Where the result of one request goes
 ///
@@ -26,6 +27,20 @@ pub trait Complete<T> {
     }
 }
 
+/// Where a run of a [`ReadSet`](crate::client::ReadSet) goes: the values as they arrive, then
+/// whether the whole run succeeded
+///
+/// The sink gets each response in the order of the set's requests. It is then completed, with the
+/// error of the request that failed if one did. A run may be dropped without that once its sink is
+/// abandoned.
+///
+/// A [`ReadSetValues`](crate::client::ReadSetValues) can keep the values. A sink that uses them at
+/// once, as one that prints them does, needs no storage.
+pub trait ReadSetSink: Complete<Result<(), RequestError>> {
+    /// Take the values of the next response, which are borrowed until this returns
+    fn response(&mut self, response: ReadSetResponse<'_>);
+}
+
 /// A family of sinks, so that a single type parameter of the client covers the results of every
 /// kind of request
 ///
@@ -38,4 +53,6 @@ pub trait Completions {
     type Bits: for<'a> Complete<Result<Bits<'a>, RequestError>>;
     /// The sink of a read of holding or input registers
     type Registers: for<'a> Complete<Result<Registers<'a>, RequestError>>;
+    /// The sink of a run of a read set
+    type ReadSet: ReadSetSink;
 }

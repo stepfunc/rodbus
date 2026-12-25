@@ -8,7 +8,9 @@ use std::mem::DropGuard;
 
 use rodbus_core::app::{BitIterator, Indexed, RegisterIterator};
 use rodbus_core::app::{RequestError, Shutdown};
-use rodbus_core::client::{Complete, Completions};
+use rodbus_core::client::{
+    Complete, Completions, ReadSet, ReadSetResponse, ReadSetSink, ReadSetValues,
+};
 
 /// The requests of both front ends ([`Channel`](crate::client::Channel) and
 /// `FfiChannel`), whose results go to their promises
@@ -21,6 +23,7 @@ impl Completions for Promises {
     type Sink<T: 'static> = Promise<T>;
     type Bits = BitsPromise;
     type Registers = RegistersPromise;
+    type ReadSet = ReadSetPromise;
 }
 
 pub(crate) trait Callback<T>:
@@ -163,6 +166,42 @@ where
 impl<V: ReadValues> From<ReadSender<V>> for ReadPromise<V> {
     fn from(tx: ReadSender<V>) -> Self {
         Self::Oneshot(tx)
+    }
+}
+
+/// The promise of a run of a read set, which delivers the values of all its responses together
+///
+/// Dropped before it completes, it fails its request as a [`Promise`] does.
+pub(crate) struct ReadSetPromise {
+    values: ReadSetValues,
+    tx: tokio::sync::oneshot::Sender<Result<ReadSetValues, RequestError>>,
+}
+
+impl ReadSetPromise {
+    pub(crate) fn new(
+        reads: &ReadSet,
+        tx: tokio::sync::oneshot::Sender<Result<ReadSetValues, RequestError>>,
+    ) -> Self {
+        Self {
+            values: ReadSetValues::new(reads),
+            tx,
+        }
+    }
+}
+
+impl ReadSetSink for ReadSetPromise {
+    fn response(&mut self, response: ReadSetResponse<'_>) {
+        self.values.update(response);
+    }
+}
+
+impl Complete<Result<(), RequestError>> for ReadSetPromise {
+    fn complete(self, result: Result<(), RequestError>) {
+        drop(self.tx.send(result.map(|()| self.values)));
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.tx.is_closed()
     }
 }
 

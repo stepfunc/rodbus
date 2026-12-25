@@ -14,7 +14,7 @@ use rodbus_core::app::{
 };
 use rodbus_core::client::{LimitedWrite, ReadSet, ReadSetValues, WriteMultiple};
 
-use crate::client::message::Request;
+use crate::client::message::{ReadSetPromise, Request};
 use crate::client::queue::Sender;
 use crate::{DecodeLevel, Period};
 
@@ -290,7 +290,10 @@ impl Channel {
         param: RequestParam,
         reads: &ReadSet,
     ) -> Result<ReadSetValues, RequestError> {
-        self.request(param, reads, Request::read_set).await
+        self.request(param, reads, |unit, timeout, reads, tx| {
+            Request::read_set(unit, timeout, reads, ReadSetPromise::new(reads, tx))
+        })
+        .await
     }
 
     /// Change the decode level

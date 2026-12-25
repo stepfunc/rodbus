@@ -26,11 +26,11 @@ use std::time::{Duration, Instant};
 use std::vec;
 
 use rodbus_core::app::{
-    AddressRange, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange, RequestError,
-    UnitId,
+    AddressRange, Indexed, Period, ReadBitsRange, ReadRegistersRange, RequestError, UnitId,
 };
 use rodbus_core::client::{
-    Action, Client, Complete, Completions, LimitedWrite, Request, WriteMultiple,
+    Action, Client, Complete, Completions, InvalidReadSet, LimitedWrite, ReadSet, ReadSetResponse,
+    ReadSetSink, ReadSetValue, Request, WriteMultiple,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
@@ -68,20 +68,25 @@ fn main() -> io::Result<()> {
 }
 
 /// The requests to make, each with the sink that prints its result
-fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRange> {
+fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidReadSet> {
     let unit = UnitId::new(1);
     let unknown_unit = UnitId::new(2);
     let registers = LimitedWrite::registers(WriteMultiple::try_new(0, vec![10, 20, 30])?)?;
     let first_registers = ReadRegistersRange::new(AddressRange::try_new(0, 4)?)?;
     let unknown_register = ReadRegistersRange::new(AddressRange::try_new(100, 1)?)?;
     let first_coils = ReadBitsRange::new(AddressRange::try_new(0, 4)?)?;
+    // two requests, made and answered as one
+    let several = ReadSet::builder()
+        .coils(0, 4)?
+        .holding_registers(0, 3)?
+        .build()?;
 
     let requests = vec![
         Request::write_multiple_registers(
             unit,
             RESPONSE_TIMEOUT,
             registers,
-            Written("write registers 0 to 2"),
+            Status("write registers 0 to 2"),
         ),
         Request::read_holding_registers(
             unit,
@@ -93,7 +98,7 @@ fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRange> {
             unit,
             RESPONSE_TIMEOUT,
             Indexed::new(1, true),
-            Written("write coil 1"),
+            Status("write coil 1"),
         ),
         Request::read_coils(
             unit,
@@ -101,6 +106,7 @@ fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidRange> {
             first_coils,
             Values("read coils 0 to 3"),
         ),
+        Request::read_set(unit, RESPONSE_TIMEOUT, &several, Status("read a set")),
         Request::read_holding_registers(
             unit,
             RESPONSE_TIMEOUT,
@@ -223,19 +229,39 @@ fn io_fault(err: io::Error) -> EndReason {
 enum Printed {}
 
 impl Completions for Printed {
-    type Sink<T: 'static> = Written;
+    type Sink<T: 'static> = Status;
     type Bits = Values;
     type Registers = Values;
+    type ReadSet = Status;
 }
 
-/// Prints whether the write it names succeeded
-struct Written(&'static str);
+/// Prints whether the write or the read set it names succeeded
+struct Status(&'static str);
 
-impl<T> Complete<Result<T, RequestError>> for Written {
+impl<T> Complete<Result<T, RequestError>> for Status {
     fn complete(self, result: Result<T, RequestError>) {
         match result {
             Ok(_) => println!("{}: done", self.0),
             Err(err) => println!("{}: failed: {err}", self.0),
+        }
+    }
+}
+
+/// Prints each value of a read set as its response arrives, so nothing has to store them. A program
+/// that needs them together keeps them in a `ReadSetValues` until the set is done
+impl ReadSetSink for Status {
+    fn response(&mut self, response: ReadSetResponse<'_>) {
+        for value in response.iter() {
+            match value {
+                ReadSetValue::Coil(x) => println!("  coil {} = {}", x.index, x.value),
+                ReadSetValue::DiscreteInput(x) => println!("  input {} = {}", x.index, x.value),
+                ReadSetValue::HoldingRegister(x) => {
+                    println!("  register {} = {}", x.index, x.value)
+                }
+                ReadSetValue::InputRegister(x) => {
+                    println!("  input register {} = {}", x.index, x.value);
+                }
+            }
         }
     }
 }

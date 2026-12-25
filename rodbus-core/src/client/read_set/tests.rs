@@ -14,15 +14,15 @@ use super::*;
 use crate::app::error::{AduParseError, InvalidRange, RequestError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
-use crate::app::types::{AddressRange, UnitId};
+use crate::app::types::{AddressRange, Indexed, UnitId};
 use crate::client::harness::{read, tcp_client, Harness, Reads, TIMED_OUT, TIMEOUT};
-use crate::client::{Client, Recorded, Request, Results};
+use crate::client::{Client, Recorded, Request, Results, RunEvent};
 use crate::driver::EndReason;
 use crate::test_support::{mbap, register_value, READ_REGISTER};
 
-type Runs = Results<ReadSetValues>;
+type Runs = Results<RunEvent>;
 
-/// A run of `set` on unit 1, whose result goes to `runs`
+/// A run of `set` on unit 1, whose responses and result go to `runs`
 fn run(runs: &Runs, set: &ReadSet) -> Request<Recorded> {
     Request::read_set(
         UnitId::new(1),
@@ -45,15 +45,28 @@ fn at_the_second_of_three_requests(runs: &Runs) -> Harness {
     harness.send(run(runs, &set));
     assert_eq!(harness.take_written(), mbap(0, 1, &READ_REGISTER));
     harness.receive(&mbap(0, 1, &register_value(0x1111)));
+    assert_eq!(runs.take(), [register(0x10, 0x1111)]);
     assert_eq!(harness.take_written(), mbap(1, 1, &[1, 0, 0, 0, 3]));
     harness
 }
 
-fn failed(runs: &Runs) -> Vec<RequestError> {
-    runs.take()
-        .into_iter()
-        .map(|run| run.unwrap_err())
-        .collect()
+/// What a run gives its sink for a response with the coils `values`, each with its address
+fn coils(values: &[(u16, bool)]) -> Result<RunEvent, RequestError> {
+    let values = values.iter().map(|x| ReadSetValue::Coil((*x).into()));
+    Ok(RunEvent::Response(values.collect()))
+}
+
+/// What a run gives its sink for a response with one holding register
+fn register(address: u16, value: u16) -> Result<RunEvent, RequestError> {
+    let value = ReadSetValue::HoldingRegister(Indexed::new(address, value));
+    Ok(RunEvent::Response(vec![value]))
+}
+
+/// The results among what the runs gave their sinks since the last call
+fn completions(runs: &Runs) -> Vec<Result<RunEvent, RequestError>> {
+    let mut events = runs.take();
+    events.retain(|event| !matches!(event, Ok(RunEvent::Response(_))));
+    events
 }
 
 #[test]
@@ -161,45 +174,27 @@ fn a_run_sends_each_request_after_the_answer_to_the_one_before_and_completes_wit
 
     assert_eq!(harness.take_written(), mbap(0, 1, &[1, 0, 9, 0, 2]));
     harness.receive(&mbap(0, 1, &[1, 1, 0b10]));
-    assert!(runs.take().is_empty());
+    assert_eq!(runs.take(), [coils(&[(9, false), (10, true)])]);
     // a request made during a run waits for all of it
     let reads = Reads::new();
     harness.send(read(&reads, 2));
     assert_eq!(harness.take_written(), mbap(1, 1, &[2, 0, 5, 0, 1]));
     harness.receive(&mbap(1, 1, &[2, 1, 1]));
+    let input = ReadSetValue::DiscreteInput(Indexed::new(5, true));
+    assert_eq!(runs.take(), [Ok(RunEvent::Response(vec![input]))]);
     assert_eq!(harness.take_written(), mbap(2, 1, &[4, 0, 7, 0, 4]));
     harness.receive(&mbap(2, 1, &[4, 8, 0, 7, 0, 8, 0, 9, 0, 10]));
     assert_eq!(harness.take_written(), mbap(3, 2, &READ_REGISTER));
 
-    let values = runs.take().pop().unwrap().unwrap();
-    assert_eq!([values.coil(9), values.coil(10)], [Some(false), Some(true)]);
-    assert_eq!(values.discrete_input(5), Some(true));
-    assert_eq!(values.input_register(7), Some(7));
-    assert_eq!(values.input_register(8), None);
-    assert_eq!(values.input_registers::<2>(9), Some([9, 10]));
-}
-
-#[test]
-fn each_run_of_a_set_has_values_of_its_own() {
-    let set = ReadSet::builder()
-        .holding_registers(0x10, 1)
-        .and_then(ReadSetBuilder::build)
-        .unwrap();
-    let runs = Runs::new();
-    let mut harness = Harness::new(tcp_client());
-    for (tx_id, value) in [(0, 0x1111), (1, 0x2222)] {
-        harness.send(run(&runs, &set));
-        harness.receive(&mbap(tx_id, 1, &register_value(value)));
-    }
-    let values: Vec<_> = runs.take().into_iter().map(Result::unwrap).collect();
-    let values: Vec<_> = values.iter().map(|x| x.holding_register(0x10)).collect();
-    assert_eq!(values, [Some(0x1111), Some(0x2222)]);
+    let registers = [7, 9, 10].map(|x| ReadSetValue::InputRegister(Indexed::new(x, x)));
+    let registers = RunEvent::Response(registers.to_vec());
+    assert_eq!(runs.take(), [Ok(registers), Ok(RunEvent::Done)]);
 }
 
 #[test]
 fn an_exception_or_a_bad_response_fails_the_run_and_its_other_requests_are_not_sent() {
     let exception = RequestErrorDetail::Exception(ExceptionCode::IllegalDataAddress).into();
-    // three coils take one byte, and two follow
+    // three coils take one byte, and two follow: it isn't lent to the sink
     let bad_count = AduParseError::TrailingBytes(1);
     for (answer, error) in [
         (&[0x81, 0x02][..], exception),
@@ -212,9 +207,18 @@ fn an_exception_or_a_bad_response_fails_the_run_and_its_other_requests_are_not_s
         let mut harness = at_the_second_of_three_requests(&runs);
         harness.send(read(&reads, 2));
         harness.receive(&mbap(1, 1, answer));
-        assert_eq!(failed(&runs), [error]);
+        assert_eq!(runs.take(), [Err(error)]);
         assert_eq!(harness.take_written(), mbap(2, 2, &READ_REGISTER));
     }
+
+    // two registers where one was asked for
+    let runs = Runs::new();
+    let set = ReadSet::builder().holding_registers(0x10, 1);
+    let mut harness = Harness::new(tcp_client());
+    harness.send(run(&runs, &set.and_then(ReadSetBuilder::build).unwrap()));
+    harness.receive(&mbap(0, 1, &[0x03, 0x04, 0x00, 0x01, 0x00, 0x02]));
+    let error = RequestErrorDetail::BadResponse(AduParseError::TrailingBytes(2));
+    assert_eq!(runs.take(), [Err(error.into())]);
 }
 
 #[test]
@@ -222,13 +226,13 @@ fn a_request_that_times_out_fails_the_run_and_its_late_answer_is_skipped() {
     let runs = Runs::new();
     let mut harness = at_the_second_of_three_requests(&runs);
     harness.advance(TIMEOUT - Duration::from_nanos(1));
-    assert_eq!(failed(&runs), []);
+    assert_eq!(runs.take(), []);
     harness.advance(Duration::from_nanos(1));
-    assert_eq!(failed(&runs), [TIMED_OUT]);
+    assert_eq!(runs.take(), [Err(TIMED_OUT)]);
 
     harness.receive(&mbap(1, 1, &[0x01, 0x01, 0b101]));
     assert_eq!(harness.take_written(), []);
-    assert_eq!(failed(&runs), []);
+    assert_eq!(runs.take(), []);
 }
 
 #[test]
@@ -236,7 +240,8 @@ fn the_end_of_the_session_fails_a_run_once() {
     let runs = Runs::new();
     let harness = at_the_second_of_three_requests(&runs);
     harness.end(EndReason::Disabled);
-    assert_eq!(failed(&runs), [RequestErrorDetail::NoConnection.into()]);
+    let error = RequestErrorDetail::NoConnection.into();
+    assert_eq!(runs.take(), [Err(error)]);
 }
 
 #[test]
@@ -250,7 +255,7 @@ fn a_run_that_nothing_waits_for_sends_no_more_requests() {
     runs.abandon();
     harness.receive(&mbap(1, 1, &[0x01, 0x01, 0b101]));
     assert_eq!(harness.take_written(), mbap(2, 2, &READ_REGISTER));
-    assert!(runs.take().is_empty());
+    assert_eq!(completions(&runs), []);
 }
 
 /// A client that lets a run have `window` requests in flight, and gives up after `max_timeouts`
@@ -292,6 +297,14 @@ fn response(index: u16, tx_id: u16) -> Vec<u8> {
     }
 }
 
+/// What the run gives its sink for that response
+fn event(index: u16) -> Result<RunEvent, RequestError> {
+    match index {
+        0 => coils(&[(0, true), (1, false), (2, true)]),
+        _ => register(index.saturating_mul(10), index),
+    }
+}
+
 // catches a response taken out of turn, a window that isn't kept full or is exceeded, a request sent twice or left out, a
 // response checked against or kept for the request sent last, and a run that completes early
 #[test]
@@ -310,20 +323,16 @@ fn a_run_keeps_its_window_full_until_every_request_is_sent() {
                 expected.concat(),
                 "{window}: {answered}"
             );
-            assert!(runs.take().is_empty());
             if answered < 4 {
                 // sent or not, it isn't the next
                 harness.receive(&response(4, 4));
             }
+            assert_eq!(runs.take(), []);
             harness.receive(&response(answered, answered));
+            let done = (answered == 4).then_some(Ok(RunEvent::Done));
+            let expected: Vec<_> = [event(answered)].into_iter().chain(done).collect();
+            assert_eq!(runs.take(), expected);
         }
-        let values = runs.take().pop().unwrap().unwrap();
-        assert_eq!(
-            [0, 1, 2].map(|x| values.coil(x)),
-            [true, false, true].map(Some)
-        );
-        let registers = [10, 20, 30, 40].map(|x| values.holding_register(x));
-        assert_eq!(registers, [1, 2, 3, 4].map(Some));
     }
 }
 
@@ -342,9 +351,9 @@ fn the_timeout_of_a_run_is_for_its_next_response() {
         harness.receive(&response(index, index));
     }
     harness.advance(ALMOST);
-    assert_eq!(failed(&runs), []);
+    assert_eq!(runs.take(), [0, 1, 2].map(event));
     harness.advance(TIMEOUT - ALMOST);
-    assert_eq!(failed(&runs), [TIMED_OUT]);
+    assert_eq!(runs.take(), [Err(TIMED_OUT)]);
     assert_eq!(harness.take_written(), mbap(5, 2, &READ_REGISTER));
 }
 
@@ -366,8 +375,10 @@ fn a_request_after_a_run_that_ended_early_waits_for_the_responses_on_their_way()
             harness.receive(&response(0, 0));
         } else {
             harness.receive(&mbap(0, 1, &[0x81, 0x02]));
-            assert_eq!(runs.take().len(), 1);
+            assert_eq!(completions(&runs).len(), 1);
         }
+        // the response that ended the wait may still have been lent
+        runs.take();
         harness.advance(ALMOST);
         harness.receive(&response(1, 1));
         harness.advance(ALMOST);
@@ -378,7 +389,7 @@ fn a_request_after_a_run_that_ended_early_waits_for_the_responses_on_their_way()
             harness.advance(TIMEOUT - ALMOST);
         }
         assert_eq!(harness.take_written(), mbap(3, 2, &READ_REGISTER));
-        assert!(runs.take().is_empty());
+        assert_eq!(runs.take(), []);
     }
 }
 
