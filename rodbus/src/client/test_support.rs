@@ -81,7 +81,7 @@ pub(crate) fn queue<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
 }
 
 /// A [`Channel`] with no task and a queue of `capacity`: the test is the receiving end
-pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Request>) {
+pub(crate) fn channel(capacity: usize) -> (Channel, Receiver<Box<Request>>) {
     let (tx, rx) = queue(capacity);
     (Channel { tx }, rx)
 }

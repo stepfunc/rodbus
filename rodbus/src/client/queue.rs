@@ -96,7 +96,7 @@ impl<T> Sender<T> {
         self.inner.send(value).await.map_err(|_| Shutdown)
     }
 
-    /// Queue the value `build` makes if there is room now, calling `build` only then
+    /// Room for one value, if there is any now
     ///
     /// Refused with `Full` while the queue is full, and with `Closed` once shutdown was requested
     /// or the task ended.
@@ -105,16 +105,12 @@ impl<T> Sender<T> {
     /// every handle to the channel is dropped (tokio-rs/tokio#7714), so a binding's callback in it
     /// runs only then. [`Self::reply`] covers the callers that wait.
     #[cfg(feature = "ffi")]
-    pub(crate) fn try_send_with<F: FnOnce() -> T>(
-        &self,
-        build: F,
-    ) -> Result<(), mpsc::error::TrySendError<()>> {
+    pub(crate) fn try_reserve(&self) -> Result<mpsc::Permit<'_, T>, mpsc::error::TrySendError<()>> {
         // as in `send`: the task may not have closed its queue yet
         if self.control.is_shutdown() {
             return Err(mpsc::error::TrySendError::Closed(()));
         }
-        self.inner.try_reserve()?.send(build());
-        Ok(())
+        self.inner.try_reserve()
     }
 
     /// Wait for the reply to a request already sent, or fail with `Shutdown` if none can come

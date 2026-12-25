@@ -12,10 +12,11 @@ use tracing::{Instrument, Span};
 use rodbus_core::app::{
     AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, RequestError, UnitId,
 };
-use rodbus_core::client::{LimitedWrite, ReadSet, ReadSetValues, WriteMultiple};
+use rodbus_core::client::{ReadSet, ReadSetValues};
 
 use crate::client::message::{ReadSetPromise, Request};
 use crate::client::queue::Sender;
+use crate::client::WriteMultiple;
 use crate::{DecodeLevel, Period};
 
 /// How many requests a client built without `max_queued_requests` queues
@@ -25,7 +26,7 @@ pub(crate) const DEFAULT_MAX_QUEUED_REQUESTS: NonZeroUsize = NonZeroUsize::new(1
 /// dropped or [`Channel::shutdown`] is called.
 #[derive(Debug, Clone)]
 pub struct Channel {
-    pub(crate) tx: Sender<Request>,
+    pub(crate) tx: Sender<Box<Request>>,
 }
 
 /// A client's task, which neither connects nor answers requests until it runs
@@ -252,12 +253,8 @@ impl Channel {
         param: RequestParam,
         request: WriteMultiple<bool>,
     ) -> Result<AddressRange, RequestError> {
-        self.request(
-            param,
-            LimitedWrite::coils(request)?,
-            Request::write_multiple_coils,
-        )
-        .await
+        self.request(param, request.encode()?, Request::write_multiple_coils)
+            .await
     }
 
     /// Write multiple contiguous registers on the server
@@ -266,12 +263,8 @@ impl Channel {
         param: RequestParam,
         request: WriteMultiple<u16>,
     ) -> Result<AddressRange, RequestError> {
-        self.request(
-            param,
-            LimitedWrite::registers(request)?,
-            Request::write_multiple_registers,
-        )
-        .await
+        self.request(param, request.encode()?, Request::write_multiple_registers)
+            .await
     }
 
     /// Send the requests of `reads` to the server in order, and return the values of the whole set
@@ -306,20 +299,27 @@ impl Channel {
 
     /// Queue the request `make` makes from `param`, its validated `input` and a promise that
     /// completes a oneshot channel, then wait for its result
-    async fn request<I, P, T, F>(
-        &self,
+    ///
+    /// It isn't an `async fn`, whose future would hold `input`, 252 bytes for a write of several
+    /// values, as well as the request made from it.
+    fn request<'a, I, P, T: 'a, F>(
+        &'a self,
         param: RequestParam,
         input: I,
         make: F,
-    ) -> Result<T, RequestError>
+    ) -> impl Future<Output = Result<T, RequestError>> + 'a
     where
         P: From<tokio::sync::oneshot::Sender<Result<T, RequestError>>>,
         F: FnOnce(UnitId, Period, I, P) -> Request,
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let request = make(param.id, param.response_timeout, input, P::from(tx));
-        self.tx.send(request).await?;
-        self.tx.reply(rx).await
+        // a request has room for the largest write, which would make every slot of the queue as big
+        let request = Box::new(request);
+        async move {
+            self.tx.send(request).await?;
+            self.tx.reply(rx).await
+        }
     }
 }
 
@@ -341,13 +341,13 @@ mod tests {
     }
 
     /// A [`Channel`] with no task: the test is the receiving end of its queue
-    fn channel() -> (Channel, Receiver<Request>) {
+    fn channel() -> (Channel, Receiver<Box<Request>>) {
         test_support::channel(1)
     }
 
     /// Answers the next request in the queue with `payload`
-    async fn answer(rx: &mut Receiver<Request>, payload: &[u8]) {
-        test_support::answer(rx.queue.recv().await.unwrap(), payload);
+    async fn answer(rx: &mut Receiver<Box<Request>>, payload: &[u8]) {
+        test_support::answer(*rx.queue.recv().await.unwrap(), payload);
     }
 
     #[tokio::test(start_paused = true)]

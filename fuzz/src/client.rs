@@ -30,8 +30,8 @@ use rodbus_core::app::{
     Registers, RequestError, RequestErrorKind, UnitId,
 };
 use rodbus_core::client::{
-    Action, Client, Complete, Completions, LimitedWrite, ReadSetResponse, ReadSetSink, Request,
-    WriteMultiple,
+    Action, Client, Complete, Completions, ReadSetResponse, ReadSetSink, Request, WriteCoils,
+    WriteRegisters,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
@@ -393,14 +393,11 @@ impl Call {
                 sink(),
             ),
             Kind::WriteCoils { start, count, seed } => {
-                let write = LimitedWrite::coils(
-                    WriteMultiple::try_new(start.0, coils(&values(*count, *seed))).ok()?,
-                );
+                let write = WriteCoils::try_new(start.0, coils(&values(*count, *seed)));
                 Request::write_multiple_coils(unit, timeout, write.ok()?, sink())
             }
             Kind::WriteRegisters { start, count, seed } => {
-                let write = WriteMultiple::try_new(start.0, values(*count, *seed)).ok()?;
-                let write = LimitedWrite::registers(write).ok()?;
+                let write = WriteRegisters::try_new(start.0, values(*count, *seed)).ok()?;
                 Request::write_multiple_registers(unit, timeout, write, sink())
             }
         })

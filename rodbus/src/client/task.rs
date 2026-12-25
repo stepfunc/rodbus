@@ -88,12 +88,12 @@ impl ClientFraming {
 /// Runs a channel's sessions over the connections or ports it's given, one at a time, and answers
 /// the handles in between
 pub(crate) struct ClientLoop {
-    rx: Receiver<Request>,
+    rx: Receiver<Box<Request>>,
     pub(crate) framing: ClientFraming,
 }
 
 impl ClientLoop {
-    pub(crate) fn new(rx: Receiver<Request>, framing: ClientFraming) -> Self {
+    pub(crate) fn new(rx: Receiver<Box<Request>>, framing: ClientFraming) -> Self {
         Self { rx, framing }
     }
 
@@ -224,7 +224,7 @@ impl ClientLoop {
         };
         if let Some(request) = request {
             // requests are only taken while there is room
-            if let Err(request) = client.send(request) {
+            if let Err(request) = client.send(*request) {
                 request.fail(EndReason::Disconnected);
             }
         }
@@ -245,7 +245,7 @@ impl ClientLoop {
         decode: DecodeLevel,
         read: Read<'_, Client<Promises>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Request>, SessionEnd> {
+    ) -> Result<Option<Box<Request>>, SessionEnd> {
         let has_room = read.has_room();
         tokio::select! {
             biased;
@@ -1051,7 +1051,7 @@ mod tests {
             Indexed::new(0, true),
             Promise::new(callback),
         );
-        channel.tx.send(request).await.unwrap();
+        channel.tx.send(Box::new(request)).await.unwrap();
         // the request is written once nothing else can run
         tokio::time::sleep(Duration::from_millis(1)).await;
         end(&channel, &session.task);

@@ -29,8 +29,8 @@ use rodbus_core::app::{
     AddressRange, Indexed, Period, ReadBitsRange, ReadRegistersRange, RequestError, UnitId,
 };
 use rodbus_core::client::{
-    Action, Client, Complete, Completions, InvalidReadSet, LimitedWrite, ReadSet, ReadSetResponse,
-    ReadSetSink, ReadSetValue, Request, WriteMultiple,
+    Action, Client, Complete, Completions, InvalidReadSet, ReadSet, ReadSetResponse, ReadSetSink,
+    ReadSetValue, Request, WriteRegisters,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
@@ -71,7 +71,7 @@ fn main() -> io::Result<()> {
 fn requests() -> Result<vec::IntoIter<Request<Printed>>, InvalidReadSet> {
     let unit = UnitId::new(1);
     let unknown_unit = UnitId::new(2);
-    let registers = LimitedWrite::registers(WriteMultiple::try_new(0, vec![10, 20, 30])?)?;
+    let registers = WriteRegisters::try_new(0, [10, 20, 30])?;
     let first_registers = ReadRegistersRange::new(AddressRange::try_new(0, 4)?)?;
     let unknown_register = ReadRegistersRange::new(AddressRange::try_new(100, 1)?)?;
     let first_coils = ReadBitsRange::new(AddressRange::try_new(0, 4)?)?;

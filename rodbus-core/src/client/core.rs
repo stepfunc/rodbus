@@ -8,14 +8,17 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use crate::app::error::RequestErrorDetail;
+use crate::app::function::FunctionCode;
+use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::UnitId;
 use crate::client::action::{Action, Step};
-use crate::client::{Completions, Request};
+use crate::client::{Active, Completions, Request, RequestDetails};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::fmt::Span;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
+use crate::frame::FunctionField;
 use crate::frame::{Frame, FrameWriter, FramedReader, TxId};
 
 /// One client session: a TCP connection, or a serial port from open to close
@@ -34,7 +37,7 @@ pub struct Client<S: Completions> {
     /// how many frames of a run may wait for an answer at once
     window: u16,
     /// the request taken, until it completes
-    active: Option<Request<S>>,
+    active: Option<Active<S>>,
     /// the length of its next frame, which is at the front of the writer's buffer
     staged: Option<usize>,
     /// the frames that wait for an answer. A run that ends early leaves its own here, and the next
@@ -132,34 +135,66 @@ impl<S: Completions> Client<S> {
     /// unchanged
     ///
     /// A request that can't be formatted fails at once, and nothing is sent.
+    #[expect(
+        clippy::result_large_err,
+        reason = "it comes back as it was, and boxing it would allocate"
+    )]
     pub fn send(&mut self, request: Request<S>) -> Result<(), Request<S>> {
         if !self.has_room() {
             return Err(request);
         }
-        self.active = Some(request);
-        self.stage();
+        if matches!(&request.details, RequestDetails::ReadSet(run) if run.is_abandoned()) {
+            return Ok(());
+        }
+        let result = self.format(request.id, request.details.function(), &request.details);
+        self.active = Some(request.into_active());
+        self.stage(result);
         Ok(())
     }
 
-    /// Format the next frame of the request, if it has one and there is room for it in the window
+    /// Format the next frame of a run of a read set, if it has one and there is room for it in the
+    /// window. Every other request has only the frame that [`Self::send`] formats
     ///
     /// A run that nothing waits for any more ends here, with the rest of its requests unsent.
-    fn stage(&mut self) {
+    fn stage_next(&mut self) {
         let Some(request) = &self.active else {
+            return;
+        };
+        let RequestDetails::ReadSet(run) = &request.details else {
             return;
         };
         let in_flight = self.sent.as_ref().map_or(0, |sent| sent.count);
         if in_flight >= self.window {
             return;
         }
-        if request.is_abandoned() {
+        if run.is_abandoned() {
             self.active = None;
             return;
         }
-        let header = self.line.request_header(request.id, self.tx_id);
-        let span = || transaction(self.decode, self.tx_id);
-        match request.format(in_flight, header, span, &mut self.writer, self.decode) {
-            Ok(length) => self.staged = length,
+        let Some(block) = run.block_after(in_flight) else {
+            return;
+        };
+        let result = self.format(request.id, block.table.function(), &block.range);
+        self.stage(result);
+    }
+
+    /// Format a frame for `unit` into the writer's buffer, and return its length
+    fn format<T: Serialize + Loggable>(
+        &mut self,
+        unit: UnitId,
+        function: FunctionCode,
+        body: &T,
+    ) -> Result<usize, FormatError> {
+        let header = self.line.request_header(unit, self.tx_id);
+        let function = FunctionField::Valid(function);
+        transaction(self.decode, self.tx_id)
+            .in_scope(|| self.writer.format(header, function, body, self.decode))
+    }
+
+    /// Offer the frame that was formatted, or fail the request if it couldn't be
+    fn stage(&mut self, result: Result<usize, FormatError>) {
+        match result {
+            Ok(length) => self.staged = Some(length),
             Err(err) => {
                 if let Some(request) = self.active.take() {
                     request.fail_in_session(err.into());
@@ -205,7 +240,7 @@ impl<S: Completions> Client<S> {
         }
         if self.staged.is_none() {
             self.expire(now)?;
-            self.stage();
+            self.stage_next();
         }
         if self.staged.is_some() {
             return Ok(match self.line.ready_at() {
