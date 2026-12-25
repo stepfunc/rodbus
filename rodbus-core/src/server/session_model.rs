@@ -107,6 +107,8 @@ enum Call {
     Read(Table, u16),
     WriteCoil(u16, bool),
     WriteRegister(u16, u16),
+    /// A write of multiple values, from this address and this many, whose values follow one by one
+    WriteSeveral(u16, u16),
 }
 
 /// How a handler fails at an address
@@ -196,6 +198,10 @@ impl Handler {
         }
     }
 
+    fn record_several(&self, range: AddressRange) {
+        self.record(Call::WriteSeveral(range.start(), range.count()));
+    }
+
     fn record(&self, call: Call) {
         self.calls.lock().unwrap().push((self.memory.unit, call));
     }
@@ -235,6 +241,7 @@ impl RequestHandler for Handler {
     }
 
     fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
+        self.record_several(values.range());
         for value in values {
             self.write_single_coil(value)?;
         }
@@ -242,6 +249,7 @@ impl RequestHandler for Handler {
     }
 
     fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
+        self.record_several(values.range());
         for value in values {
             self.write_single_register(value)?;
         }
@@ -252,11 +260,15 @@ impl RequestHandler for Handler {
 /// What a session asked authorization for, in order, each after the unit it was asked for
 type Checks = Arc<Mutex<Vec<(u8, RequestKind)>>>;
 
+/// The unit of each request whose handler was locked, in order
+type Locks = Arc<Mutex<Vec<u8>>>;
+
 /// The units a session serves, with a handler each, and how their requests are authorized
 struct Served {
     handlers: BTreeMap<u8, Handler>,
     auth: Auth,
     checks: Checks,
+    locks: Locks,
 }
 
 impl Units for Served {
@@ -269,6 +281,7 @@ impl Units for Served {
             handler,
             auth: self.auth,
             checks: &self.checks,
+            locks: &self.locks,
         })
     }
 
@@ -283,6 +296,7 @@ struct ServedUnit<'a> {
     handler: &'a mut Handler,
     auth: Auth,
     checks: &'a Checks,
+    locks: &'a Locks,
 }
 
 impl Unit for ServedUnit<'_> {
@@ -301,6 +315,7 @@ impl Unit for ServedUnit<'_> {
     }
 
     fn with_handler<R, F: FnOnce(&mut Handler) -> R>(self, f: F) -> R {
+        self.locks.lock().unwrap().push(self.id);
         f(self.handler)
     }
 }
@@ -597,6 +612,9 @@ fn execute(
     op: &Op,
 ) -> Result<Vec<u8>, (Failure, u16)> {
     let unit = memory.unit;
+    if let Op::WriteCoils { start, count, .. } | Op::WriteRegisters { start, count, .. } = op {
+        calls.push((unit, Call::WriteSeveral(*start, *count)));
+    }
     let mut call = |call, address| {
         calls.push((unit, call));
         match failures.get(&address) {
@@ -673,6 +691,9 @@ struct Seen {
     calls: Vec<(u8, Call)>,
     /// each after the unit it was asked for
     checks: Vec<(u8, RequestKind)>,
+    /// the unit of each handler that was locked for a request to it: once for a request that is valid
+    /// and allowed, and not at all for another
+    locks: Vec<u8>,
 }
 
 /// The session as the model sees it
@@ -686,7 +707,7 @@ struct Model {
 }
 
 impl Model {
-    fn new(link: Link, auth: Auth, case: &Case) -> Self {
+    fn new(link: Link, case: &Case) -> Self {
         let units = case
             .served
             .iter()
@@ -694,13 +715,14 @@ impl Model {
             .collect();
         Self {
             link,
-            auth,
+            auth: case.auth,
             units,
             failures: case.failures.clone(),
             seen: Seen {
                 replies: vec![],
                 calls: vec![],
                 checks: vec![],
+                locks: vec![],
             },
         }
     }
@@ -747,6 +769,7 @@ impl Model {
                 }
             }
         }
+        self.seen.locks.push(unit);
         match execute(memory, &self.failures, &mut self.seen.calls, &op) {
             Ok(reply) => {
                 let kind = match op {
@@ -795,6 +818,7 @@ struct Request {
 
 #[derive(Clone, Debug)]
 struct Case {
+    auth: Auth,
     /// the units the session serves
     served: Vec<u8>,
     /// the addresses every handler fails at, and how
@@ -804,8 +828,8 @@ struct Case {
 }
 
 /// What the model expects of a case, and the kinds of its requests
-fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
-    let mut model = Model::new(link, auth, case);
+fn predict(link: Link, case: &Case) -> (Seen, Vec<Kind>) {
+    let mut model = Model::new(link, case);
     let kinds = case
         .requests
         .iter()
@@ -819,9 +843,10 @@ fn predict(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
 const RTU_PAUSE: ::core::time::Duration = ::core::time::Duration::from_secs(60);
 
 /// Runs a session of `case`, and returns what it did
-fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
+fn execute_case(link: Link, case: &Case) -> Seen {
     let calls = Calls::default();
     let checks = Checks::default();
+    let locks = Locks::default();
     let handlers = case.served.iter().map(|unit| {
         let handler = Handler {
             memory: Memory::new(*unit),
@@ -832,8 +857,9 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
     });
     let units = Served {
         handlers: handlers.collect(),
-        auth,
+        auth: case.auth,
         checks: checks.clone(),
+        locks: locks.clone(),
     };
     let server = match link {
         Link::Tcp => Server::tcp(),
@@ -858,22 +884,24 @@ fn execute_case(link: Link, auth: Auth, case: &Case) -> Seen {
 
     let calls = ::core::mem::take(&mut *calls.lock().unwrap());
     let checks = ::core::mem::take(&mut *checks.lock().unwrap());
+    let locks = ::core::mem::take(&mut *locks.lock().unwrap());
     Seen {
         replies: harness.take_written(),
         calls,
         checks,
+        locks,
     }
 }
 
 /// Runs a session of `case`, checks it against the model, and returns what it did
 /// and the kinds of its requests
-fn check(link: Link, auth: Auth, case: &Case) -> (Seen, Vec<Kind>) {
-    let (expected, kinds) = predict(link, auth, case);
+fn check(link: Link, case: &Case) -> (Seen, Vec<Kind>) {
+    let (expected, kinds) = predict(link, case);
     assert!(
         kinds.last().is_some_and(|probe| probe.is_answered()),
         "the probe is answered"
     );
-    assert_eq!(execute_case(link, auth, case), expected);
+    assert_eq!(execute_case(link, case), expected);
     (expected, kinds)
 }
 
@@ -1026,9 +1054,20 @@ fn case(link: Link) -> impl Strategy<Value = Case> {
         pdu,
     });
     let requests = prop::collection::vec(request, 1..=30);
-    (served, failures, requests).prop_map(move |(served, failures, mut requests)| {
+    // only TLS sessions authorize
+    let auth = prop::sample::select(match link {
+        Link::Tcp => vec![
+            Auth::None,
+            Auth::Denying(DENIED[0]),
+            Auth::Denying(DENIED[1]),
+            Auth::Denying(DENIED[2]),
+        ],
+        Link::Rtu => vec![Auth::None],
+    });
+    (auth, served, failures, requests).prop_map(move |(auth, served, failures, mut requests)| {
         requests.push(probe(link, &served));
         Case {
+            auth,
             served,
             failures,
             requests,
@@ -1044,7 +1083,7 @@ proptest! {
 
     #[test]
     fn tcp_sessions_match_the_model(case in case(Link::Tcp)) {
-        check(Link::Tcp, Auth::None, &case);
+        check(Link::Tcp, &case);
     }
 }
 
@@ -1053,7 +1092,7 @@ proptest! {
 
     #[test]
     fn rtu_sessions_match_the_model(case in case(Link::Rtu)) {
-        check(Link::Rtu, Auth::None, &case);
+        check(Link::Rtu, &case);
     }
 }
 
@@ -1074,33 +1113,20 @@ const DENIED: [&[FunctionCode]; 3] = [
     ],
 ];
 
-fn authorized_case() -> impl Strategy<Value = (&'static [FunctionCode], Case)> {
-    (prop::sample::select(DENIED.to_vec()), case(Link::Tcp))
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(CASES))]
-
-    #[test]
-    fn authorized_tcp_sessions_match_the_model((denied, case) in authorized_case()) {
-        check(Link::Tcp, Auth::Denying(denied), &case);
-    }
-}
-
 /// A request's function, if the server implements it, and the request's kind
 type Reached = (Option<u8>, Kind);
 
 /// The functions and kinds of the requests of the cases drawn as the property tests draw them
-fn reached(link: Link, cases: impl Strategy<Value = (Auth, Case)>) -> Vec<Reached> {
+fn reached(link: Link) -> Vec<Reached> {
     let mut runner = TestRunner::deterministic();
     let mut reached = BTreeSet::new();
     for _ in 0..CASES {
-        let (auth, case) = cases.new_tree(&mut runner).unwrap().current();
+        let case = case(link).new_tree(&mut runner).unwrap().current();
         let functions = case.requests.iter().map(|request| {
             let function = request.pdu.first().copied();
             function.filter(|function| IMPLEMENTED.contains(function))
         });
-        reached.extend(functions.zip(predict(link, auth, &case).1));
+        reached.extend(functions.zip(predict(link, &case).1));
     }
     reached.into_iter().collect()
 }
@@ -1158,10 +1184,9 @@ const WITHOUT_A_FUNCTION: [Kind; 3] = [Kind::Unserved, Kind::Empty, Kind::Unknow
 
 #[test]
 fn the_tcp_generator_reaches_every_kind_of_request_of_each_function_but_broadcasts() {
-    let cases = case(Link::Tcp).prop_map(|case| (Auth::None, case));
     assert_eq!(
-        reached(Link::Tcp, cases),
-        expected(|_| &[Kind::BadLength], &WITHOUT_A_FUNCTION)
+        reached(Link::Tcp),
+        expected(|_| &[Kind::BadLength, Kind::Denied], &WITHOUT_A_FUNCTION)
     );
 }
 
@@ -1175,17 +1200,7 @@ fn the_rtu_generator_reaches_every_kind_of_request_of_each_function_the_framing_
             _ => &[Kind::BroadcastWrite, Kind::BroadcastIgnored],
         }
     };
-    let cases = case(Link::Rtu).prop_map(|case| (Auth::None, case));
-    assert_eq!(reached(Link::Rtu, cases), expected(broadcasts, &[]));
-}
-
-#[test]
-fn the_authorized_generator_reaches_every_kind_of_tcp_request_of_each_function_and_a_denial() {
-    let cases = authorized_case().prop_map(|(denied, case)| (Auth::Denying(denied), case));
-    assert_eq!(
-        reached(Link::Tcp, cases),
-        expected(|_| &[Kind::BadLength, Kind::Denied], &WITHOUT_A_FUNCTION)
-    );
+    assert_eq!(reached(Link::Rtu), expected(broadcasts, &[]));
 }
 
 /// The transaction id of the first request of a fixed case; each next request's is one more
@@ -1243,6 +1258,7 @@ fn register_read() -> Exchange {
 fn fixed(link: Link, auth: Auth, served: &[u8], exchanges: &[Exchange]) -> (Seen, Vec<Kind>) {
     let requests = (FIRST_TX_ID..).zip(exchanges);
     let case = Case {
+        auth,
         served: served.to_vec(),
         failures: BTreeMap::from([(BAD_ADDRESS, Failure::Address)]),
         requests: requests
@@ -1254,7 +1270,7 @@ fn fixed(link: Link, auth: Auth, served: &[u8], exchanges: &[Exchange]) -> (Seen
             })
             .collect(),
     };
-    let (seen, kinds) = check(link, auth, &case);
+    let (seen, kinds) = check(link, &case);
     let replies: Vec<u8> = requests
         .filter_map(|(tx_id, exchange)| {
             let reply = exchange.reply.as_ref()?;
@@ -1401,9 +1417,11 @@ fn writes_reach_the_handler_and_are_echoed() {
                 (1, Call::WriteCoil(0x20, true)),
                 (1, Call::WriteCoil(0x21, false)),
                 (1, Call::WriteRegister(0x30, 0x1234)),
+                (1, Call::WriteSeveral(0x40, 3)),
                 (1, Call::WriteCoil(0x40, true)),
                 (1, Call::WriteCoil(0x41, false)),
                 (1, Call::WriteCoil(0x42, true)),
+                (1, Call::WriteSeveral(0x50, 2)),
                 (1, Call::WriteRegister(0x50, 0x5678)),
                 (1, Call::WriteRegister(0x51, 0x9ABC)),
             ]
@@ -1588,10 +1606,9 @@ fn writes_of_more_than_1968_coils_are_refused_with_03() {
                 answered(1, &write_coils(0, 1968), &[0x0F, 0x00, 0x00, 0x07, 0xB0]),
             ],
         );
-        let written: Vec<(u8, Call)> = (0..1968)
-            .map(|address| (1, Call::WriteCoil(address, false)))
-            .collect();
-        assert_eq!(seen.calls, written);
+        let values = (0..1968).map(|address| (1, Call::WriteCoil(address, false)));
+        let written = [(1, Call::WriteSeveral(0, 1968))].into_iter().chain(values);
+        assert_eq!(seen.calls, written.collect::<Vec<_>>());
         assert_eq!(
             kinds,
             [Kind::BadQuantity, Kind::BadValuePastTheEnd, Kind::Write]
@@ -1692,13 +1709,17 @@ fn an_rtu_broadcast_write_reaches_every_unit_in_turn_without_a_reply() {
             (2, Call::WriteCoil(0x40, true)),
             (1, Call::WriteRegister(0x20, 0x1234)),
             (2, Call::WriteRegister(0x20, 0x1234)),
+            (1, Call::WriteSeveral(0x50, 3)),
             (1, Call::WriteCoil(0x50, true)),
             (1, Call::WriteCoil(0x51, false)),
             (1, Call::WriteCoil(0x52, true)),
+            (2, Call::WriteSeveral(0x50, 3)),
             (2, Call::WriteCoil(0x50, true)),
             (2, Call::WriteCoil(0x51, false)),
             (2, Call::WriteCoil(0x52, true)),
+            (1, Call::WriteSeveral(0x30, 1)),
             (1, Call::WriteRegister(0x30, 0x5678)),
+            (2, Call::WriteSeveral(0x30, 1)),
             (2, Call::WriteRegister(0x30, 0x5678)),
             REGISTER_READ_CALL,
         ]
@@ -1795,14 +1816,21 @@ mod authorized_cases {
             asked: RequestKind::WriteMultipleCoils(range(0x70, 2)),
             reply: &[0x0F, 0x00, 0x70, 0x00, 0x02],
             kind: Kind::Write,
-            calls: &[Call::WriteCoil(0x70, true), Call::WriteCoil(0x71, false)],
+            calls: &[
+                Call::WriteSeveral(0x70, 2),
+                Call::WriteCoil(0x70, true),
+                Call::WriteCoil(0x71, false),
+            ],
         },
         Authorized {
             request: &[0x10, 0x00, 0x80, 0x00, 0x01, 0x02, 0xAB, 0xCD],
             asked: RequestKind::WriteMultipleRegisters(range(0x80, 1)),
             reply: &[0x10, 0x00, 0x80, 0x00, 0x01],
             kind: Kind::Write,
-            calls: &[Call::WriteRegister(0x80, 0xABCD)],
+            calls: &[
+                Call::WriteSeveral(0x80, 1),
+                Call::WriteRegister(0x80, 0xABCD),
+            ],
         },
     ];
 

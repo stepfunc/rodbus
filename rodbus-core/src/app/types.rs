@@ -625,9 +625,11 @@ pub(crate) mod strategies {
 
     use super::AddressRange;
 
-    /// A valid range of a count from `counts`, ending at the top of the address space, a little
+    /// A valid range of a count from `counts`, often the least or the most, ending at the top of the address space, a little
     /// below it, or anywhere
     pub(crate) fn ranges(counts: RangeInclusive<u16>) -> impl Strategy<Value = AddressRange> {
+        let (least, most) = (*counts.start(), *counts.end());
+        let counts = prop_oneof![1 => Just(least), 1 => Just(most), 6 => counts];
         let gaps = prop_oneof![1 => Just(0u16), 2 => 0u16..=16, 2 => any::<u16>()];
         (counts, gaps).prop_map(|(count, gap)| {
             // the start of the range that ends at 0xFFFF, counted in u32
@@ -1073,19 +1075,29 @@ mod tests {
         static LIMITS_AND_NEIGHBORS: [u16; 11] =
             [122, 123, 124, 125, 126, 1967, 1968, 1969, 1999, 2000, 2001];
 
+        /// Any count, or one of the limits or around them
+        fn counts() -> impl Strategy<Value = u16> {
+            prop_oneof![
+                any::<u16>(),
+                0..=2100u16,
+                Just(0),
+                prop::sample::select(&LIMITS_AND_NEIGHBORS[..]),
+            ]
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(1024))]
 
             // starts biased to the top of the address space, counts to the limits and around them
             #[test]
             fn any_start_and_count_behave_as_modelled(
-                start in prop_oneof![any::<u16>(), 0xFF00..=u16::MAX, Just(0)],
-                count in prop_oneof![
-                    any::<u16>(),
-                    0..=2100u16,
-                    Just(0),
-                    prop::sample::select(&LIMITS_AND_NEIGHBORS[..]),
-                ],
+                (start, count) in counts().prop_flat_map(|count| {
+                    // the ranges that end with the last address, and one address earlier and later
+                    let last = 0u16.wrapping_sub(count);
+                    let near = last.saturating_sub(1)..=last.saturating_add(1);
+                    let start = prop_oneof![any::<u16>(), 0xFF00..=u16::MAX, Just(0), near];
+                    (start, Just(count))
+                }),
             ) {
                 check(start, count);
             }

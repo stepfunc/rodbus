@@ -17,7 +17,7 @@ use scursor::ReadCursor;
 use super::set::ReadTable::{self, *};
 use super::*;
 use crate::app::types::strategies::{packed_bits, packed_registers};
-use crate::app::types::Indexed;
+use crate::app::types::{AddressRange, Indexed};
 use crate::decode::AppDecodeLevel;
 
 const TABLES: [ReadTable; 4] = [Coils, DiscreteInputs, HoldingRegisters, InputRegisters];
@@ -49,19 +49,14 @@ macro_rules! add {
     };
 }
 
-/// The set `adds` give through the planner with the largest `gap`, or through the builder without
-fn build(gap: Option<u16>, adds: &[(ReadTable, u16, u16)]) -> ReadSet {
-    let Some(gap) = gap else {
-        let add =
-            |set: ReadSetBuilder, x: &(ReadTable, u16, u16)| add!(set, x.0, x.1, x.2).unwrap();
-        return adds.iter().fold(ReadSet::builder(), add).build().unwrap();
-    };
+/// The set that a planner makes of `reads` with `gap`
+fn plan(gap: u16, reads: &[(ReadTable, AddressRange)]) -> ReadSet {
     let options = ReadPlanOptions::default().bit_gap(gap).register_gap(gap);
-    let add = |set: ReadSetPlanner, x: &(ReadTable, u16, u16)| add!(set, x.0, x.1, x.2).unwrap();
-    adds.iter()
-        .fold(ReadSet::planner(options), add)
-        .build()
-        .unwrap()
+    let add = |set: ReadSetPlanner, (table, range): &(ReadTable, AddressRange)| {
+        add!(set, table, range.start(), range.count()).unwrap()
+    };
+    let planner = reads.iter().fold(ReadSet::planner(options), add);
+    planner.build().unwrap()
 }
 
 /// `value` at `address` of `table`, as a response gives it
@@ -100,6 +95,50 @@ fn run(set: &ReadSet) -> (ReadSetValues, Vec<Vec<ReadSetValue>>) {
         given.push(answer(&bytes));
     }
     (values, given)
+}
+
+/// Check that `values` gives what `maps` hold of each table at each address, and several registers only
+/// where each address after the first is in `joined`, with the one before it
+fn check_values(values: &ReadSetValues, maps: &[BTreeMap<u16, u16>; 4], joined: &BTreeSet<u32>) {
+    for address in (0..=100).chain(65_440..=u16::MAX) {
+        let one = |table: ReadTable| maps[index(table)].get(&address).copied();
+        assert_eq!(values.coil(address).map(u16::from), one(Coils));
+        assert_eq!(
+            values.discrete_input(address).map(u16::from),
+            one(DiscreteInputs)
+        );
+        assert_eq!(values.holding_register(address), one(HoldingRegisters));
+        assert_eq!(values.input_register(address), one(InputRegisters));
+        check_several::<2>(values, maps, joined, address);
+        check_several::<3>(values, maps, joined, address);
+        check_several::<8>(values, maps, joined, address);
+    }
+}
+
+fn check_several<const N: usize>(
+    values: &ReadSetValues,
+    maps: &[BTreeMap<u16, u16>; 4],
+    joined: &BTreeSet<u32>,
+    address: u16,
+) {
+    let several = |table: ReadTable| -> Option<[u16; N]> {
+        let addresses = (address..=u16::MAX).take(N);
+        let together = addresses
+            .clone()
+            .skip(1)
+            .all(|x| joined.contains(&table.key(x)));
+        let held = addresses.map_while(|x| maps[index(table)].get(&x).copied());
+        let held: Vec<_> = held.collect();
+        together.then(|| held.try_into().ok())?
+    };
+    assert_eq!(
+        values.holding_registers::<N>(address),
+        several(HoldingRegisters)
+    );
+    assert_eq!(
+        values.input_registers::<N>(address),
+        several(InputRegisters)
+    );
 }
 
 /// The keys of `count` addresses of `table` from `start`
@@ -186,19 +225,39 @@ proptest! {
         // the addresses that an add joins to the one before them
         let mut joined = BTreeSet::new();
         let mut accepted = vec![];
+        let mut builder = ReadSet::builder();
         for (table, start, count) in adds {
             let addresses = (start..=u16::MAX).take(count.into());
+            let read = (table, AddressRange::try_new(start, count).unwrap());
             let map = &mut maps[index(table)];
-            // the builder refuses an overlap
-            if gap.is_none() && addresses.clone().any(|x| map.contains_key(&x)) {
-                continue;
+            if gap.is_none() {
+                let overlaps = addresses.clone().any(|x| map.contains_key(&x));
+                match add!(builder.clone(), table, start, count) {
+                    Ok(next) => builder = next,
+                    Err(InvalidReadSet::Overlap(earlier, new)) => {
+                        prop_assert!(overlaps && accepted.contains(&(table, earlier)));
+                        prop_assert!(earlier.iter().any(|x| addresses.clone().any(|y| x == y)));
+                        prop_assert_eq!(new, read.1);
+                        continue;
+                    }
+                    Err(err) => panic!("{err}"),
+                }
+                prop_assert!(!overlaps);
             }
             map.extend(addresses.clone().map(|x| (x, held(table, x))));
             joined.extend(addresses.skip(1).map(|x| table.key(x)));
-            accepted.push((table, start, count));
+            accepted.push(read);
         }
 
-        let set = build(gap, &accepted);
+        let set = match gap {
+            Some(gap) => plan(gap, &accepted),
+            None => {
+                let set = builder.build().unwrap();
+                // each add is a request, in that order
+                prop_assert!(set.requests().eq(accepted));
+                set
+            }
+        };
         // there is no room for values that weren't added
         prop_assert_eq!(set.size(), maps.iter().flatten().count());
         let (values, given) = run(&set);
@@ -212,21 +271,9 @@ proptest! {
             .collect();
         prop_assert_eq!(given, expected);
 
-        for address in (0..=100).chain(65_440..=u16::MAX) {
-            let expected = |table: ReadTable| maps[index(table)].get(&address).copied();
-            prop_assert_eq!(values.coil(address).map(u16::from), expected(Coils));
-            prop_assert_eq!(values.discrete_input(address).map(u16::from), expected(DiscreteInputs));
-            prop_assert_eq!(values.holding_register(address), expected(HoldingRegisters));
-            prop_assert_eq!(values.input_register(address), expected(InputRegisters));
-
-            let three = |table: ReadTable| {
-                let [second, third] = [address.checked_add(1)?, address.checked_add(2)?];
-                let together = [second, third].iter().all(|x| joined.contains(&table.key(*x)));
-                together.then(|| [address, second, third].map(|x| held(table, x)))
-            };
-            prop_assert_eq!(values.holding_registers::<3>(address), three(HoldingRegisters));
-            prop_assert_eq!(values.input_registers::<3>(address), three(InputRegisters));
-        }
+        check_values(&values, &maps, &joined);
+        let zeros = maps.map(|map| map.into_keys().map(|address| (address, 0)).collect());
+        check_values(&ReadSetValues::new(&set), &zeros, &joined);
     }
 
     // Catches a group split or left out, an address read twice, a request past the largest count
