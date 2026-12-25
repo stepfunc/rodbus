@@ -33,8 +33,16 @@ pub trait ReadSetSink: Complete<Result<(), RequestError>> {
     /// Take the values of the next response, which are borrowed until this returns
     fn response(&mut self, response: ReadSetResponse<'_>);
 
-    /// Whether nothing waits for the run any more, as when the future that awaited it was dropped.
-    /// The client then sends no more of its requests
+    /// Whether nobody wants the rest of the run any more
+    ///
+    /// A run can be many requests, and other requests wait until it ends. This lets a caller that
+    /// gave up, such as an async one that dropped its future, stop a run that is under way.
+    ///
+    /// The client calls it whenever it has room to send a request of the run, the first one too. On
+    /// `true` it sends no more of them and drops the sink without completing it. A run whose
+    /// requests are all sent may still complete.
+    ///
+    /// The default is `false`, for a sink that always wants the whole run.
     fn is_abandoned(&self) -> bool {
         false
     }
