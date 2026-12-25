@@ -58,10 +58,6 @@ impl<T> Complete<Result<T, RequestError>> for Results<T> {
     fn complete(self, result: Result<T, RequestError>) {
         self.record(result);
     }
-
-    fn is_abandoned(&self) -> bool {
-        self.1.get()
-    }
 }
 
 impl<'a> Complete<Result<Bits<'a>, RequestError>> for Results<Vec<Indexed<bool>>> {
@@ -89,14 +85,14 @@ impl ReadSetSink for Results<RunEvent> {
     fn response(&mut self, response: ReadSetResponse<'_>) {
         self.record(Ok(RunEvent::Response(response.iter().collect())));
     }
+
+    fn is_abandoned(&self) -> bool {
+        self.1.get()
+    }
 }
 
 impl Complete<Result<(), RequestError>> for Results<RunEvent> {
     fn complete(self, result: Result<(), RequestError>) {
         self.record(result.map(|()| RunEvent::Done));
-    }
-
-    fn is_abandoned(&self) -> bool {
-        self.1.get()
     }
 }

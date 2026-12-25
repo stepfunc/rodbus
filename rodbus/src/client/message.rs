@@ -77,14 +77,6 @@ where
             Self::Boxed(callback) => callback(result),
         }
     }
-
-    /// A oneshot is abandoned once the future that waits on it is dropped. A callback never is
-    fn is_abandoned(&self) -> bool {
-        match self {
-            Self::Oneshot(tx) => tx.is_closed(),
-            Self::Boxed(_) => false,
-        }
-    }
 }
 
 impl<T> From<tokio::sync::oneshot::Sender<Result<T, RequestError>>> for Promise<T>
@@ -193,15 +185,15 @@ impl ReadSetSink for ReadSetPromise {
     fn response(&mut self, response: ReadSetResponse<'_>) {
         self.values.update(response);
     }
+
+    fn is_abandoned(&self) -> bool {
+        self.tx.is_closed()
+    }
 }
 
 impl Complete<Result<(), RequestError>> for ReadSetPromise {
     fn complete(self, result: Result<(), RequestError>) {
         drop(self.tx.send(result.map(|()| self.values)));
-    }
-
-    fn is_abandoned(&self) -> bool {
-        self.tx.is_closed()
     }
 }
 

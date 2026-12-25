@@ -18,13 +18,6 @@ use crate::client::ReadSetResponse;
 pub trait Complete<T> {
     /// Report the request's result
     fn complete(self, result: T);
-
-    /// Whether nothing waits for the result any more, as when the future that awaited it was
-    /// dropped. A [`ReadSet`](crate::client::ReadSet) that finds its sink abandoned sends no more
-    /// of its requests
-    fn is_abandoned(&self) -> bool {
-        false
-    }
 }
 
 /// Where a run of a [`ReadSet`](crate::client::ReadSet) goes: the values as they arrive, then
@@ -39,6 +32,12 @@ pub trait Complete<T> {
 pub trait ReadSetSink: Complete<Result<(), RequestError>> {
     /// Take the values of the next response, which are borrowed until this returns
     fn response(&mut self, response: ReadSetResponse<'_>);
+
+    /// Whether nothing waits for the run any more, as when the future that awaited it was dropped.
+    /// The client then sends no more of its requests
+    fn is_abandoned(&self) -> bool {
+        false
+    }
 }
 
 /// A family of sinks, so that a single type parameter of the client covers the results of every

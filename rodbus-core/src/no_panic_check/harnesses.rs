@@ -211,16 +211,16 @@ impl ReadSetSink for RunSink {
         }
         self.0.update(response);
     }
+
+    fn is_abandoned(&self) -> bool {
+        black_box(false)
+    }
 }
 
 impl Complete<Result<(), RequestError>> for RunSink {
     fn complete(self, result: Result<(), RequestError>) {
         black_box(&result);
         black_box(&self.0);
-    }
-
-    fn is_abandoned(&self) -> bool {
-        black_box(false)
     }
 }
 
