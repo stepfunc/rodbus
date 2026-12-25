@@ -14,7 +14,7 @@ use crate::app::function::FunctionCode;
 use crate::app::period::Period;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
-use crate::client::read_set::{Block, ReadSet, ReadSetValues};
+use crate::client::read_set::{Block, ReadSet};
 use crate::client::requests::read::ReadRequest;
 use crate::client::requests::read_set::ReadSetRequest;
 use crate::client::requests::write::WriteRequest;
@@ -57,7 +57,7 @@ pub(crate) enum RequestDetails<S: Completions> {
     WriteSingleRegister(WriteRequest<Indexed<u16>, S::Sink<Indexed<u16>>>),
     WriteMultipleCoils(WriteRequest<LimitedWrite<bool>, S::Sink<AddressRange>>),
     WriteMultipleRegisters(WriteRequest<LimitedWrite<u16>, S::Sink<AddressRange>>),
-    ReadSet(ReadSetRequest<S::Sink<ReadSetValues>>),
+    ReadSet(ReadSetRequest<S::ReadSet>),
 }
 
 impl<S: Completions> Request<S> {
@@ -153,15 +153,10 @@ impl<S: Completions> Request<S> {
     }
 
     /// A run of `reads`: its requests are sent in order, `timeout` is the time for the next response,
-    /// and the values of the whole set complete the sink together
+    /// and the sink gets each response, then the result of the run
     ///
     /// The first request that fails, fails the run with its error.
-    pub fn read_set(
-        unit: UnitId,
-        timeout: Period,
-        reads: &ReadSet,
-        sink: S::Sink<ReadSetValues>,
-    ) -> Self {
+    pub fn read_set(unit: UnitId, timeout: Period, reads: &ReadSet, sink: S::ReadSet) -> Self {
         let details = RequestDetails::ReadSet(ReadSetRequest::new(reads, sink));
         Self::new(unit, timeout, details)
     }
@@ -364,7 +359,7 @@ impl<S: Completions> RequestDetails<S> {
                 x.handle_response(cursor, function, decode)?
             }
             RequestDetails::ReadSet(x) => {
-                let next = x.handle_response(cursor, function, decode)?;
+                let next = x.handle_response(cursor, decode)?;
                 return Ok(next.map(RequestDetails::ReadSet));
             }
         }

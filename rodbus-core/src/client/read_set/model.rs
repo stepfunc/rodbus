@@ -12,11 +12,13 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use core::ops::Range;
 
 use proptest::prelude::*;
+use scursor::ReadCursor;
 
 use super::set::ReadTable::{self, *};
 use super::*;
 use crate::app::types::strategies::{packed_bits, packed_registers};
-use crate::app::types::{Bits, Registers};
+use crate::app::types::Indexed;
+use crate::decode::AppDecodeLevel;
 
 const TABLES: [ReadTable; 4] = [Coils, DiscreteInputs, HoldingRegisters, InputRegisters];
 
@@ -62,21 +64,42 @@ fn build(gap: Option<u16>, adds: &[(ReadTable, u16, u16)]) -> ReadSet {
         .unwrap()
 }
 
-/// Answer every request of `set` from the device
-fn run(set: &ReadSet) -> ReadSetValues {
-    let mut values = ReadSetValues::new(set);
-    for (table, range) in set.requests() {
-        let request = Block { table, range };
-        let held: Vec<u16> = range.iter().map(|x| held(table, x)).collect();
-        if table.is_bits() {
-            let bytes = packed_bits(&held.iter().map(|x| *x == 1).collect::<Vec<_>>());
-            values.keep(request, Bits::new(range, &bytes).iter());
-        } else {
-            let bytes = packed_registers(&held);
-            values.keep(request, Registers::new(range, &bytes).iter());
-        }
+/// `value` at `address` of `table`, as a response gives it
+fn item(table: ReadTable, address: u16, value: u16) -> ReadSetValue {
+    match table {
+        Coils => ReadSetValue::Coil(Indexed::new(address, value == 1)),
+        DiscreteInputs => ReadSetValue::DiscreteInput(Indexed::new(address, value == 1)),
+        HoldingRegisters => ReadSetValue::HoldingRegister(Indexed::new(address, value)),
+        InputRegisters => ReadSetValue::InputRegister(Indexed::new(address, value)),
     }
-    values
+}
+
+/// Answer every request of `set` from the device: the values stored, and those each response gives
+///
+/// The storage is reused: a run in which every bit is 1 went before.
+fn run(set: &ReadSet) -> (ReadSetValues, Vec<Vec<ReadSetValue>>) {
+    let mut values = ReadSetValues::new(set);
+    let mut given = vec![];
+    for (table, range) in set.requests() {
+        let held: Vec<u16> = range.iter().map(|x| held(table, x)).collect();
+        let bytes = if table.is_bits() {
+            packed_bits(&held.iter().map(|x| *x == 1).collect::<Vec<_>>())
+        } else {
+            packed_registers(&held)
+        };
+        let mut answer = |bytes: &[u8]| {
+            let count = u8::try_from(bytes.len()).unwrap();
+            let block = [&[count], bytes].concat();
+            let mut cursor = ReadCursor::new(&block);
+            let (request, level) = (Block { table, range }, AppDecodeLevel::Nothing);
+            let response = ReadSetResponse::parse(set, request, &mut cursor, level).unwrap();
+            values.update(response);
+            response.iter().collect()
+        };
+        answer(&vec![0xFF; bytes.len()]);
+        given.push(answer(&bytes));
+    }
+    (values, given)
 }
 
 /// The keys of `count` addresses of `table` from `start`
@@ -127,9 +150,30 @@ where
     choices.filter_map(plan).collect()
 }
 
+// catches a count or a gap that is cut to eight bits, in either walk
+#[test]
+fn a_long_group_and_a_long_gap_are_walked_whole() {
+    // the most coils that one request reads
+    let set = ReadSet::planner(ReadPlanOptions::default().bit_gap(2000))
+        .coils(63_536, 256)
+        .and_then(|x| x.coils(65_534, 2))
+        .and_then(ReadSetPlanner::build)
+        .unwrap();
+    let (values, given) = run(&set);
+    let addresses: Vec<u16> = (63_536..63_792).chain([65_534, 65_535]).collect();
+    let expected = addresses.iter().map(|x| item(Coils, *x, held(Coils, *x)));
+    assert_eq!(given, [expected.collect::<Vec<_>>()]);
+    for address in addresses {
+        assert_eq!(
+            values.coil(address).map(u16::from),
+            Some(held(Coils, address))
+        );
+    }
+}
+
 proptest! {
-    // Catches a value from the wrong place, table or group, one kept for an address that a request
-    // only read to reach the next, and a lookup of several across groups that weren't joined
+    // Catches a value from the wrong place, table or group, one kept or given for an address that a
+    // request only read to reach the next, and a lookup of several across groups that weren't joined
     #[test]
     fn a_set_gives_the_values_that_were_added_and_no_others(
         gap in prop::option::of(0..=20u16),
@@ -157,7 +201,16 @@ proptest! {
         let set = build(gap, &accepted);
         // there is no room for values that weren't added
         prop_assert_eq!(set.size(), maps.iter().flatten().count());
-        let values = run(&set);
+        let (values, given) = run(&set);
+        let expected: Vec<Vec<_>> = set
+            .requests()
+            .map(|(table, range)| {
+                let map = &maps[index(table)];
+                let added = |x| map.get(&x).map(|value| item(table, x, *value));
+                range.iter().filter_map(added).collect()
+            })
+            .collect();
+        prop_assert_eq!(given, expected);
 
         for address in (0..=100).chain(65_440..=u16::MAX) {
             let expected = |table: ReadTable| maps[index(table)].get(&address).copied();
