@@ -86,4 +86,19 @@ mod tests {
             Err(InvalidRange::AddressOverflow(0xFFFF, 2))
         );
     }
+
+    // catches the core's error passed on, which stops counting one past the limit
+    #[test]
+    fn a_write_past_its_limit_is_refused_with_the_count_of_all_its_values() {
+        let coils = WriteMultiple::try_new(0, vec![true; 3000]).unwrap();
+        assert_eq!(
+            coils.encode().unwrap_err(),
+            InvalidRange::CountTooLargeForType(3000, 1968)
+        );
+        let registers = WriteMultiple::try_new(0, vec![7u16; 200]).unwrap();
+        assert_eq!(
+            registers.encode().unwrap_err(),
+            InvalidRange::CountTooLargeForType(200, 123)
+        );
+    }
 }
