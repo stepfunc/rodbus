@@ -14,7 +14,7 @@ use crate::app::function::FunctionCode;
 use crate::app::period::Period;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
-use crate::client::read_set::{ReadSet, ReadSetValues};
+use crate::client::read_set::{Block, ReadSet, ReadSetValues};
 use crate::client::requests::read::ReadRequest;
 use crate::client::requests::read_set::ReadSetRequest;
 use crate::client::requests::write::WriteRequest;
@@ -196,6 +196,15 @@ impl<S: Completions> Request<S> {
                 details.fail(err);
                 Err(err)
             }
+        }
+    }
+
+    /// What a run of a set reads with the request after `in_flight` that wait for an answer, if there
+    /// is one. Any other request is a single frame, and has none
+    pub(super) fn block_after(&self, in_flight: u16) -> Option<Block> {
+        match &self.details {
+            RequestDetails::ReadSet(x) => x.block_after(in_flight),
+            _ => None,
         }
     }
 

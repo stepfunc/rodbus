@@ -58,6 +58,7 @@ pub(crate) enum ClientFraming {
     Tcp {
         /// how many consecutive response timeouts end a session, if there is a limit
         max_timeouts: Option<NonZeroUsize>,
+        max_in_flight: NonZeroUsize,
     },
     /// RTU framing on a serial line
     #[cfg(feature = "serial")]
@@ -71,7 +72,13 @@ impl ClientFraming {
     /// The core of a session over a connection or port that opens at `now`
     fn client(self, now: MonotonicTime) -> Client<Promises> {
         match (self, now) {
-            (Self::Tcp { max_timeouts }, _) => Client::tcp(max_timeouts),
+            (
+                Self::Tcp {
+                    max_timeouts,
+                    max_in_flight,
+                },
+                _,
+            ) => Client::tcp(max_timeouts, max_in_flight),
             #[cfg(feature = "serial")]
             (Self::Rtu { baud_rate }, now) => Client::rtu(baud_rate, now),
         }
@@ -326,7 +333,10 @@ mod tests {
 
     impl Setup {
         fn tcp() -> Self {
-            Self::new(ClientFraming::Tcp { max_timeouts: None })
+            Self::new(ClientFraming::Tcp {
+                max_timeouts: None,
+                max_in_flight: NonZeroUsize::MIN,
+            })
         }
 
         fn new(framing: ClientFraming) -> Self {
@@ -736,6 +746,7 @@ mod tests {
         watchdog(async {
             let framing = ClientFraming::Tcp {
                 max_timeouts: NonZeroUsize::new(3),
+                max_in_flight: NonZeroUsize::MIN,
             };
             let (channel, mut first) = Setup::new(framing).spawn();
             a_read_of_coils_times_out(&channel, &mut first, 0).await;
@@ -1018,6 +1029,7 @@ mod tests {
     ) -> Failed {
         let (channel, session) = Setup::new(ClientFraming::Tcp {
             max_timeouts: NonZeroUsize::new(1),
+            max_in_flight: NonZeroUsize::MIN,
         })
         .spawn();
         let mut peer = session.peer;
@@ -1171,6 +1183,27 @@ mod tests {
                 Some(RequestErrorKind::ResponseTimeout)
             );
             assert_eq!(started.elapsed(), Duration::from_millis(750 + 1500));
+        })
+        .await;
+    }
+
+    // catches a setting that doesn't reach the session
+    #[tokio::test(start_paused = true)]
+    async fn a_set_has_several_requests_in_flight_if_the_client_allows_it() {
+        watchdog(async {
+            let (channel, mut session) = Setup::new(ClientFraming::Tcp {
+                max_timeouts: None,
+                max_in_flight: NonZeroUsize::new(2).unwrap(),
+            })
+            .spawn();
+            let reads = coils_then_a_register();
+            let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));
+            let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
+                session.read::<24>().await;
+                session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
+                session.send(&mbap(1, 9, &register_value(0x1234))).await;
+            });
+            assert_eq!(result.unwrap().holding_register(0x10), Some(0x1234));
         })
         .await;
     }

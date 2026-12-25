@@ -28,6 +28,7 @@ pub(crate) struct TcpClientConfig {
     pub(crate) max_queued_requests: NonZeroUsize,
     pub(crate) decode_level: DecodeLevel,
     pub(crate) max_timeouts: Option<NonZeroUsize>,
+    pub(crate) max_in_flight: NonZeroUsize,
 }
 
 impl TcpClientConfig {
@@ -41,6 +42,7 @@ impl TcpClientConfig {
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
             decode_level: DecodeLevel::default(),
             max_timeouts: None,
+            max_in_flight: NonZeroUsize::MIN,
         }
     }
 
@@ -49,6 +51,7 @@ impl TcpClientConfig {
         let (tx, rx) = bounded(self.max_queued_requests, self.decode_level);
         let framing = ClientFraming::Tcp {
             max_timeouts: self.max_timeouts,
+            max_in_flight: self.max_in_flight,
         };
         let task = ChannelTask {
             connection: TcpConnection {
@@ -219,10 +222,14 @@ pub(crate) mod test_util {
         TcpClient::new(host())
     }
 
-    /// The limit on consecutive response timeouts of the sessions `client_loop` runs
-    pub(crate) fn max_timeouts(client_loop: &ClientLoop) -> Option<NonZeroUsize> {
+    /// The limits on consecutive response timeouts and on requests in flight of the sessions that
+    /// `client_loop` runs
+    pub(crate) fn limits(client_loop: &ClientLoop) -> (Option<NonZeroUsize>, NonZeroUsize) {
         match client_loop.framing {
-            ClientFraming::Tcp { max_timeouts } => max_timeouts,
+            ClientFraming::Tcp {
+                max_timeouts,
+                max_in_flight,
+            } => (max_timeouts, max_in_flight),
             #[cfg(feature = "serial")]
             ClientFraming::Rtu { .. } => panic!("a TCP client frames its requests as RTU"),
         }
@@ -302,7 +309,7 @@ mod tests {
     use proptest::prelude::*;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    use super::test_util::{host, in_memory, max_timeouts, Event, Recorder, DISCONNECT, FAILED};
+    use super::test_util::{host, in_memory, limits, Event, Recorder, DISCONNECT, FAILED};
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -682,14 +689,14 @@ mod tests {
     }
 
     // catches another default of any option but the listener: a queue of another capacity, a limit
-    // on response timeouts or on connecting, another decode level or logging mode, TLS, and other retry delays or a
+    // on response timeouts, more requests in flight or on connecting, another decode level or logging mode, TLS, and other retry delays or a
     // strategy already advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {
         let (_channel, task) = in_memory().build();
 
         assert_eq!(task.client_loop.max_queued_requests(), 16);
-        assert_eq!(max_timeouts(&task.client_loop), None);
+        assert_eq!(limits(&task.client_loop), (None, NonZeroUsize::MIN));
         assert_eq!(task.client_loop.decode_level(), DecodeLevel::default());
         assert_eq!(task.connection.logging, ChannelLoggingMode::Verbose);
         assert_eq!(task.connection.connector.timeout, None);
@@ -703,6 +710,7 @@ mod tests {
     async fn the_task_has_every_option_in_whatever_order_they_are_set() {
         type Setter = fn(TcpClient, &Recorder) -> TcpClient;
         const TIMEOUTS: NonZeroUsize = NonZeroUsize::new(5).unwrap();
+        const IN_FLIGHT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
         const CONNECT: Period = Period::from_secs(7);
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
         let mode = if cfg!(feature = "tls") {
@@ -717,6 +725,7 @@ mod tests {
             |client, _| client.connect_timeout(CONNECT),
             |client, _| client.max_queued_requests(QUEUED),
             |client, _| client.max_response_timeouts(TIMEOUTS),
+            |client, _| client.max_in_flight(IN_FLIGHT),
             |client, _| client.channel_logging(ChannelLoggingMode::StateChanges),
             #[cfg(feature = "tls")]
             |client, _| Transport::Tls.select(client),
@@ -732,7 +741,7 @@ mod tests {
             assert_eq!(task.connection.connector.timeout, Some(CONNECT));
             assert_eq!(task.connection.handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
-            assert_eq!(max_timeouts(&task.client_loop), Some(TIMEOUTS));
+            assert_eq!(limits(&task.client_loop), (Some(TIMEOUTS), IN_FLIGHT));
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             assert_eq!(task.connection.logging, ChannelLoggingMode::StateChanges);
             assert_eq!(

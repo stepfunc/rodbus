@@ -157,9 +157,12 @@ impl ReadSet {
         self.inner.first
     }
 
-    /// The request sent after the first and `others` more, if there is one
-    pub(crate) fn after(&self, others: usize) -> Option<Block> {
-        self.inner.rest.get(others).copied()
+    /// The request sent after `others` before it, if there is one
+    pub(crate) fn request(&self, others: usize) -> Option<Block> {
+        match others.checked_sub(1) {
+            None => Some(self.inner.first),
+            Some(index) => self.inner.rest.get(index).copied(),
+        }
     }
 
     /// How many values were added, of all four tables

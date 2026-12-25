@@ -5,33 +5,60 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::num::NonZeroUsize;
+use core::time::Duration;
 
 use crate::app::error::RequestErrorDetail;
+use crate::app::types::UnitId;
 use crate::client::action::{Action, Step};
+use crate::client::read_set::Block;
 use crate::client::{Completions, Request};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::fmt::Span;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::{Frame, FrameHeader, FrameWriter, FramedReader, FunctionField, TxId};
+use crate::frame::{Frame, FrameWriter, FramedReader, FunctionField, TxId};
 
 /// One client session: a TCP connection, or a serial port from open to close
 ///
-/// It takes requests while it has room, offers each to write, and completes it with the answer
-/// that comes back or once its response timeout passes. One request is outstanding at a time.
+/// It takes a request while it has room, offers it to write, and completes it with the answer that
+/// comes back or once its response timeout passes. It has one request at a time, and only a run of a
+/// read set can have several of its requests in flight.
 pub struct Client<S: Completions> {
     reader: FramedReader,
     writer: FrameWriter,
     line: Line,
     decode: DecodeLevel,
-    /// the transaction id of the next request
+    /// the transaction id of the next frame written, which takes it then
     tx_id: TxId,
     timeouts: TimeoutCounter,
-    /// formatted, and waiting to be written
-    staged: Option<Staged<S>>,
-    /// written, and waiting for its answer
-    sent: Option<Sent<S>>,
+    /// how many frames of a run may wait for an answer at once
+    window: u16,
+    /// the request taken, until it completes
+    active: Option<Request<S>>,
+    /// the length of its next frame, which is at the front of the writer's buffer
+    staged: Option<usize>,
+    /// the frames that wait for an answer. A run that ends early leaves its own here, and the next
+    /// request waits for them: a device that is still busy with them couldn't answer it in time
+    sent: Option<Sent>,
+}
+
+/// The most frames of a run that wait for an answer at once
+///
+/// Nothing is read during a write, so answers that don't fit in the TCP receive window could block
+/// both ends. This is the largest power of two whose answers, of at most 259 bytes and a little more
+/// with TLS, fit in 65,535 bytes, the largest window without window scaling.
+const MAX_WINDOW: u16 = 128;
+
+/// Frames that were written and wait for an answer. They were written one after the other, so their
+/// transaction ids are the ones before the next
+struct Sent {
+    unit: UnitId,
+    count: u16,
+    timeout: Duration,
+    /// when they're given up, or never when that's too far ahead to represent. It starts again at
+    /// each write and each answer, so it's the time a device has for its next answer
+    deadline: Option<MonotonicTime>,
 }
 
 impl<S: Completions> core::fmt::Debug for Client<S> {
@@ -40,29 +67,18 @@ impl<S: Completions> core::fmt::Debug for Client<S> {
     }
 }
 
-/// A request at the front of the writer's buffer, which waits to be written
-struct Staged<S: Completions> {
-    header: FrameHeader,
-    /// how many bytes its frame takes
-    length: usize,
-    span: Span,
-    request: Request<S>,
-}
-
-/// A request that was written, the only kind a frame answers or a deadline ends
-struct Sent<S: Completions> {
-    header: FrameHeader,
-    /// when it's given up, or never when that's too far ahead to represent
-    deadline: Option<MonotonicTime>,
-    span: Span,
-    request: Request<S>,
-}
-
 impl<S: Completions> Client<S> {
     /// A session over TCP or TLS, which frames requests with MBAP headers and ends after
     /// `max_timeouts` consecutive response timeouts, if there is a limit
-    pub fn tcp(max_timeouts: Option<NonZeroUsize>) -> Self {
-        Self::new(FramedReader::tcp(), Line::Tcp, max_timeouts)
+    ///
+    /// A run of a read set has up to `max_in_flight` of its requests in flight. Values above 128
+    /// are treated as 128.
+    pub fn tcp(max_timeouts: Option<NonZeroUsize>, max_in_flight: NonZeroUsize) -> Self {
+        let window = u16::try_from(max_in_flight.get()).unwrap_or(MAX_WINDOW);
+        Self {
+            window: window.min(MAX_WINDOW),
+            ..Self::new(FramedReader::tcp(), Line::Tcp, max_timeouts)
+        }
     }
 
     /// A session on a serial line at `baud_rate`, over a port that `opened`
@@ -82,6 +98,8 @@ impl<S: Completions> Client<S> {
             decode: DecodeLevel::nothing(),
             tx_id: TxId::default(),
             timeouts: TimeoutCounter::new(max_timeouts),
+            window: 1,
+            active: None,
             staged: None,
             sent: None,
         }
@@ -100,40 +118,45 @@ impl<S: Completions> Client<S> {
         if !self.has_room() {
             return Err(request);
         }
-        self.stage(request);
+        self.active = Some(request);
+        self.stage();
         Ok(())
     }
 
-    /// Format `request` as the next to write: one just taken, or a run of a set at its next request
+    /// Format the next frame of the request, if it has one and there is room for it in the window
     ///
     /// A run that nothing waits for any more ends here, with the rest of its requests unsent.
-    fn stage(&mut self, request: Request<S>) {
-        if request.is_abandoned() {
+    fn stage(&mut self) {
+        let Some(request) = &self.active else {
+            return;
+        };
+        let in_flight = self.sent.as_ref().map_or(0, |sent| sent.count);
+        let block = request.block_after(in_flight);
+        if in_flight >= self.window || (in_flight > 0 && block.is_none()) {
             return;
         }
-        let tx_id = self.tx_id.next();
-        let header = self.line.request_header(request.id, tx_id);
-        let span = if self.decode == DecodeLevel::nothing() {
-            Span::none()
-        } else {
-            info_span!("Transaction", tx_id = %tx_id)
-        };
-        let formatted = span.in_scope(|| {
-            let details = &request.details;
-            let function = FunctionField::Valid(details.function());
-            self.writer.format(header, function, details, self.decode)
+        if request.is_abandoned() {
+            self.active = None;
+            return;
+        }
+        let header = self.line.request_header(request.id, self.tx_id);
+        let formatted = transaction(self.decode, self.tx_id).in_scope(|| match block {
+            Some(Block { table, range }) => {
+                let function = FunctionField::Valid(table.function());
+                self.writer.format(header, function, &range, self.decode)
+            }
+            None => {
+                let details = &request.details;
+                let function = FunctionField::Valid(details.function());
+                self.writer.format(header, function, details, self.decode)
+            }
         });
         match formatted {
-            Ok(length) => {
-                self.staged = Some(Staged {
-                    header,
-                    length,
-                    span,
-                    request,
-                });
-            }
+            Ok(length) => self.staged = Some(length),
             Err(err) => {
-                request.fail_in_session(err.into());
+                if let Some(request) = self.active.take() {
+                    request.fail_in_session(err.into());
+                }
                 self.timeouts.reset();
             }
         }
@@ -141,7 +164,7 @@ impl<S: Completions> Client<S> {
 
     /// Whether [`Self::send`] would take a request now
     fn has_room(&self) -> bool {
-        self.staged.is_none() && self.sent.is_none()
+        self.active.is_none() && self.sent.is_none()
     }
 
     /// The one thing to do next, at `now`
@@ -171,9 +194,12 @@ impl<S: Completions> Client<S> {
     /// was read of a partial one once the request was written.
     fn step(&mut self, now: MonotonicTime) -> Result<Step, Fault> {
         while let Some(frame) = self.reader.next(now, self.decode)? {
-            self.receive(&frame);
+            self.receive(&frame, now);
         }
-        self.expire(now)?;
+        if self.staged.is_none() {
+            self.expire(now)?;
+            self.stage();
+        }
         if self.staged.is_some() {
             return Ok(match self.line.ready_at() {
                 Some(ready_at) if now < ready_at => Step::Until(ready_at),
@@ -186,39 +212,52 @@ impl<S: Completions> Client<S> {
         Ok(Step::Read(deadlines.into_iter().flatten().min()))
     }
 
-    /// Complete the request `frame` answers, or drop the frame if it answers none
+    /// Complete the request `frame` answers, or drop the frame if it isn't the answer to the oldest
+    /// frame that waits for one
     ///
     /// The unit must match on TCP as well as RTU, since one TCP server may serve several units; TCP
     /// also pairs by transaction id. No frame answers a broadcast, not even one from address 0.
     ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
-    fn receive(&mut self, frame: &Frame) {
-        let expected = self
-            .sent
-            .as_ref()
-            .map(|sent| sent.header)
-            .filter(|header| !header.is_broadcast());
-        let answered = self.sent.take_if(|_| expected == Some(frame.header));
-        let Some(Sent { span, request, .. }) = answered else {
+    fn receive(&mut self, frame: &Frame, now: MonotonicTime) {
+        let Some(sent) = &mut self.sent else {
             // such as a late answer to an earlier request, whose timeout was already reported
+            debug!(
+                "ignoring a frame that answers no request: {:?}",
+                frame.header
+            );
+            return;
+        };
+        let tx_id = self.tx_id.before(sent.count);
+        let expected = self.line.request_header(sent.unit, tx_id);
+        if expected.is_broadcast() || frame.header != expected {
             debug!(
                 "ignoring a frame that answers no request: {:?}, expected: {:?}",
                 frame.header, expected
             );
             return;
-        };
-        let result =
-            span.in_scope(|| request.handle_response(frame.payload(), self.decode.application));
+        }
+        sent.count = sent.count.saturating_sub(1);
+        sent.deadline = now.checked_add(sent.timeout);
+        if sent.count == 0 {
+            self.sent = None;
+        }
         self.timeouts.reset();
+        // a run that ended early wants no more answers
+        let Some(request) = self.active.take() else {
+            return;
+        };
+        let result = transaction(self.decode, tx_id)
+            .in_scope(|| request.handle_response(frame.payload(), self.decode.application));
         match result {
-            // a run of a set, which goes on with its next request
-            Ok(Some(request)) => self.stage(request),
-            Ok(None) => {}
+            // a run of a set goes on, and any other request is complete
+            Ok(next) => self.active = next,
             Err(err) => warn!("request error: {err}"),
         }
     }
 
-    /// Give up the sent request if its deadline passed by `now`
+    /// Give up the frames that wait for an answer, and with them the request, if the deadline passed
+    /// by `now`
     ///
     /// A timeout that reaches the limit leaves its request to [`Self::end`], like every request of
     /// a session that is over, so the driver can close the connection before it fails.
@@ -229,15 +268,15 @@ impl<S: Completions> Client<S> {
         let Some(sent) = due else {
             return Ok(());
         };
-        let broadcast = sent.header.is_broadcast();
+        let header = self.line.request_header(sent.unit, self.tx_id);
+        let broadcast = header.is_broadcast();
         if !broadcast {
-            if let Err(fault) = self.timeouts.increment() {
-                self.sent = Some(sent);
-                return Err(fault);
-            }
+            self.timeouts.increment()?;
         }
-        if let Err(err) = sent.request.expire(broadcast) {
-            warn!("request error: {err}");
+        if let Some(request) = self.active.take() {
+            if let Err(err) = request.expire(broadcast) {
+                warn!("request error: {err}");
+            }
         }
         Ok(())
     }
@@ -255,9 +294,7 @@ impl<S: Completions> Client<S> {
             _ => reason.into(),
         }
         .into();
-        let sent = self.sent.map(|sent| sent.request);
-        let staged = self.staged.map(|staged| staged.request);
-        for request in sent.into_iter().chain(staged) {
+        if let Some(request) = self.active {
             match reason {
                 // the application asked for it, so there is nothing to warn about
                 EndReason::Disabled | EndReason::Shutdown => request.fail(reason),
@@ -271,32 +308,30 @@ impl<S: Completions> Core for Client<S> {}
 
 impl<S: Completions> CoreOps for Client<S> {
     fn staged(&self) -> &[u8] {
-        match &self.staged {
-            Some(staged) => self.writer.frame(staged.length),
+        match self.staged {
+            Some(length) => self.writer.frame(length),
             None => &[],
         }
     }
 
     fn written(&mut self, now: MonotonicTime) {
-        let Some(staged) = self.staged.take() else {
+        let (Some(request), Some(length)) = (&self.active, self.staged.take()) else {
             return;
         };
-        let Staged {
-            header,
-            length,
-            span,
-            request,
-        } = staged;
         // the response timeout starts when the request was sent (Serial Line V1.02 2.4.1), and so
         // does the turnaround delay after a broadcast, for which the timeout stands in
         let sent_at = self.line.written(length, now);
         self.reader.request_sent();
-        self.sent = Some(Sent {
-            header,
-            deadline: sent_at.checked_add(request.timeout()),
-            span,
-            request,
+        self.tx_id.next();
+        let timeout = request.timeout();
+        let sent = self.sent.get_or_insert(Sent {
+            unit: request.id,
+            count: 0,
+            timeout,
+            deadline: None,
         });
+        sent.count = sent.count.saturating_add(1);
+        sent.deadline = sent_at.checked_add(timeout);
     }
 
     fn space(&mut self) -> &mut [u8] {
@@ -315,6 +350,15 @@ impl<S: Completions> Read<'_, Client<S>> {
     /// Read it from the wait a poll returned, since the poll is what makes room.
     pub fn has_room(&self) -> bool {
         self.core().has_room()
+    }
+}
+
+/// The span of what is logged about the frame with `tx_id` and about its answer
+fn transaction(decode: DecodeLevel, tx_id: TxId) -> Span {
+    if decode == DecodeLevel::nothing() {
+        Span::none()
+    } else {
+        info_span!("Transaction", tx_id = %tx_id)
     }
 }
 

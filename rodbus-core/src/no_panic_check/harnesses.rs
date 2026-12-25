@@ -464,9 +464,13 @@ fn clients(
     baud_rate: u32,
     opened: MonotonicTime,
     max_timeouts: Option<NonZeroUsize>,
+    max_in_flight: NonZeroUsize,
     level: DecodeLevel,
 ) -> [Client<InputSinks>; 2] {
-    let mut clients = [Client::tcp(max_timeouts), Client::rtu(baud_rate, opened)];
+    let mut clients = [
+        Client::tcp(max_timeouts, max_in_flight),
+        Client::rtu(baud_rate, opened),
+    ];
     for client in &mut clients {
         client.set_decode_level(level);
     }
@@ -539,6 +543,7 @@ fn client_session_with_unknown_input() {
         black_box(9600),
         black_box(MonotonicTime::default()),
         black_box(None),
+        black_box(NonZeroUsize::MIN),
         decode_level(),
     );
     let coil = Indexed::new(0, true);

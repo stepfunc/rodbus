@@ -121,6 +121,27 @@ impl TcpClient {
         self
     }
 
+    /// Set how many requests of a read set may wait for a response at once
+    ///
+    /// A [`ReadSet`](crate::client::ReadSet) then sends its next requests without waiting for each
+    /// response, which makes it faster on a connection with a delay. Single requests and writes are
+    /// always sent one at a time.
+    ///
+    /// Set it no higher than the server accepts, and only for one that responds in the order of the
+    /// requests. Many devices accept a single request, and the Modbus TCP guide suggests at most 16.
+    /// If the server skips a request, the set fails with a response timeout. Values above 128 are
+    /// treated as 128, whose responses fit in a TCP receive window of 64 KB.
+    ///
+    /// When a set fails or is dropped before all its responses are in, the next request waits for
+    /// those that are still on their way.
+    ///
+    /// Note: defaults to 1
+    #[must_use]
+    pub fn max_in_flight(mut self, max: NonZeroUsize) -> Self {
+        self.config.max_in_flight = max;
+        self
+    }
+
     /// Set how the client logs events of the connection, such as failed attempts
     ///
     /// Note: defaults to [`ChannelLoggingMode::Verbose`]
@@ -158,6 +179,7 @@ impl std::fmt::Debug for TcpClient {
             .field("decode_level", &self.config.decode_level)
             .field("max_queued_requests", &self.config.max_queued_requests)
             .field("max_response_timeouts", &self.config.max_timeouts)
+            .field("max_in_flight", &self.config.max_in_flight)
             .field("channel_logging", &self.config.channel_logging)
             .finish_non_exhaustive()
     }

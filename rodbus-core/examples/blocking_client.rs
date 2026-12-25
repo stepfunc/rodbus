@@ -54,7 +54,7 @@ fn main() -> io::Result<()> {
     let mut requests = requests().map_err(io::Error::other)?;
 
     // a session lasts as long as its connection: a program that connects again makes a new one
-    let mut client = Client::tcp(MAX_TIMEOUTS);
+    let mut client = Client::tcp(MAX_TIMEOUTS, NonZeroUsize::MIN);
     let reason = run_session(&mut client, &mut stream, &mut requests);
     println!("session ended: {reason}");
 

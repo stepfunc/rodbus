@@ -9,6 +9,7 @@
 
 use std::assert_matches;
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
@@ -560,7 +561,10 @@ async fn a_client_session_ends_with_the_alert_that_refuses_its_certificate() {
         let (channel, mut rx) = channel(1);
         channel.enable();
         assert!(rx.run.begin());
-        let framing = ClientFraming::Tcp { max_timeouts: None };
+        let framing = ClientFraming::Tcp {
+            max_timeouts: None,
+            max_in_flight: NonZeroUsize::MIN,
+        };
         let mut client_loop = ClientLoop::new(rx, framing);
 
         match client_loop.run(phys.unwrap()).await {
