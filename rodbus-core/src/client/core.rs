@@ -51,6 +51,7 @@ const MAX_WINDOW: u16 = 128;
 
 /// Frames to one unit that were written and wait for an answer. They were written one after the
 /// other, so their transaction ids follow each other
+#[derive(Clone, Copy)]
 struct Sent {
     unit: UnitId,
     /// the transaction id of the oldest, the only one an answer is accepted for
@@ -156,9 +157,8 @@ impl<S: Completions> Client<S> {
             return;
         }
         let header = self.line.request_header(request.id, self.tx_id);
-        let formatted = transaction(self.decode, self.tx_id)
-            .in_scope(|| request.format(in_flight, header, &mut self.writer, self.decode));
-        match formatted {
+        let span = || transaction(self.decode, self.tx_id);
+        match request.format(in_flight, header, span, &mut self.writer, self.decode) {
             Ok(length) => self.staged = length,
             Err(err) => {
                 if let Some(request) = self.active.take() {
@@ -227,7 +227,7 @@ impl<S: Completions> Client<S> {
     ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
     fn receive(&mut self, frame: &Frame, now: MonotonicTime) {
-        let Some(sent) = &self.sent else {
+        let Some(sent) = self.sent else {
             // such as a late answer to an earlier request, whose timeout was already reported
             debug!(
                 "ignoring a frame that answers no request: {:?}",
@@ -244,7 +244,7 @@ impl<S: Completions> Client<S> {
             );
             return;
         }
-        self.sent = self.sent.take().and_then(|sent| sent.answered(now));
+        self.sent = sent.answered(now);
         self.timeouts.reset();
         // a run that ended early wants no more answers
         let Some(request) = self.active.take() else {

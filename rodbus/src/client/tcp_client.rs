@@ -133,7 +133,7 @@ impl TcpClient {
     /// treated as 128, whose responses fit in a TCP receive window of 64 KB.
     ///
     /// When a set is dropped or fails, the next request waits for the responses that are still on
-    /// their way, or until one doesn't come in time. After a response timeout it goes at once.
+    /// their way, or until one doesn't come in time. After a response timeout it doesn't wait.
     ///
     /// Note: defaults to 1
     #[must_use]

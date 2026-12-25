@@ -22,6 +22,7 @@ use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
 use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::driver::EndReason;
+use crate::fmt::Span;
 use crate::frame::{FrameHeader, FrameWriter, FunctionField};
 
 /// One request, and where its result goes
@@ -199,19 +200,24 @@ impl<S: Completions> Request<S> {
         }
     }
 
-    /// Format the frame to send after `in_flight` that wait for an answer, and return its length, or
-    /// nothing if there is none: only a run of a set has more than one
-    pub(super) fn format(
+    /// Format the frame to send after `in_flight` that wait for an answer, in the `span` made for it,
+    /// and return its length, or nothing if there is none: only a run of a set has more than one
+    pub(super) fn format<F>(
         &self,
         in_flight: u16,
         header: FrameHeader,
+        span: F,
         writer: &mut FrameWriter,
         decode: DecodeLevel,
-    ) -> Result<Option<usize>, FormatError> {
+    ) -> Result<Option<usize>, FormatError>
+    where
+        F: FnOnce() -> Span,
+    {
         let details = &self.details;
         if in_flight == 0 {
             let function = FunctionField::Valid(details.function());
-            return writer.format(header, function, details, decode).map(Some);
+            let formatted = span().in_scope(|| writer.format(header, function, details, decode));
+            return formatted.map(Some);
         }
         let RequestDetails::ReadSet(run) = details else {
             return Ok(None);
@@ -220,7 +226,8 @@ impl<S: Completions> Request<S> {
             return Ok(None);
         };
         let function = FunctionField::Valid(table.function());
-        writer.format(header, function, &range, decode).map(Some)
+        let formatted = span().in_scope(|| writer.format(header, function, &range, decode));
+        formatted.map(Some)
     }
 
     /// Whether this is a run of a set whose values nothing waits for any more. Every other request

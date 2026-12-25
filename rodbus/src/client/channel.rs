@@ -281,7 +281,8 @@ impl Channel {
     /// set. [`TcpClient::max_in_flight`](crate::client::TcpClient::max_in_flight) lets several
     /// requests of the set wait for a response at once.
     /// The first request that fails, fails the call with its error, and no values are returned.
-    /// Once the future is dropped, no more requests of the set are sent.
+    /// Dropping the future stops the set, though a request that is about to be written can still go
+    /// out.
     ///
     /// Currently, other requests on the channel wait until the set is done.
     pub async fn read_set(

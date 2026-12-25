@@ -148,8 +148,8 @@ several before the first response arrives, which makes a set faster on a connect
 accepts, and only if the device responds in the order of the requests.
 
 The response timeout is the time for the next response of the set. Currently, other requests on the channel wait until the set is done.
-To stop a set early, drop the call's future: no more of its requests are sent. The next request still waits for the responses that are
-on their way, or until one doesn't come in time.
+To stop a set early, drop the call's future. A request that is about to be written can still go out, and the next request waits for
+the responses that are on their way, or until one doesn't come in time.
 
 ## Write requests
 
