@@ -434,3 +434,16 @@ impl TimeoutCounter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl<S: Completions> Client<S> {
+        /// Number the frames from `tx_id`, as a session does that wrote that many before
+        pub(in crate::client) fn numbered_from(mut self, tx_id: u16) -> Self {
+            self.tx_id = TxId::new(tx_id);
+            self
+        }
+    }
+}
