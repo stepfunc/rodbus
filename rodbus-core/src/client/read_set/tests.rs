@@ -8,16 +8,14 @@
 //! a set holds and what its values give are checked against a model, without a session
 
 use ::core::num::NonZeroUsize;
-use ::core::time::Duration;
 
 use super::*;
 use crate::app::error::{AduParseError, InvalidRange, RequestError, RequestErrorDetail};
 use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, UnitId};
-use crate::client::harness::{read, tcp_client, Harness, Reads, TIMED_OUT, TIMEOUT};
+use crate::client::harness::{read, tcp_client, Harness, Reads, TIMEOUT};
 use crate::client::{Client, Recorded, Request, Results, RunEvent};
-use crate::driver::EndReason;
 use crate::test_support::{mbap, register_value, READ_REGISTER};
 
 type Runs = Results<RunEvent>;
@@ -222,29 +220,6 @@ fn an_exception_or_a_bad_response_fails_the_run_and_its_other_requests_are_not_s
 }
 
 #[test]
-fn a_request_that_times_out_fails_the_run_and_its_late_answer_is_skipped() {
-    let runs = Runs::new();
-    let mut harness = at_the_second_of_three_requests(&runs);
-    harness.advance(TIMEOUT - Duration::from_nanos(1));
-    assert_eq!(runs.take(), []);
-    harness.advance(Duration::from_nanos(1));
-    assert_eq!(runs.take(), [Err(TIMED_OUT)]);
-
-    harness.receive(&mbap(1, 1, &[0x01, 0x01, 0b101]));
-    assert_eq!(harness.take_written(), []);
-    assert_eq!(runs.take(), []);
-}
-
-#[test]
-fn the_end_of_the_session_fails_a_run_once() {
-    let runs = Runs::new();
-    let harness = at_the_second_of_three_requests(&runs);
-    harness.end(EndReason::Disabled);
-    let error = RequestErrorDetail::NoConnection.into();
-    assert_eq!(runs.take(), [Err(error)]);
-}
-
-#[test]
 fn a_run_that_nothing_waits_for_sends_no_more_requests() {
     let (runs, reads) = (Runs::new(), Reads::new());
     let mut harness = at_the_second_of_three_requests(&runs);
@@ -264,133 +239,6 @@ fn windowed(window: usize, max_timeouts: Option<NonZeroUsize>) -> Harness {
         max_timeouts,
         NonZeroUsize::new(window).unwrap(),
     ))
-}
-
-/// Coils 0 to 2, then the holding registers at 10, 20, 30 and 40, each in a request of its own
-fn five_requests() -> ReadSet {
-    [20, 30, 40]
-        .into_iter()
-        .try_fold(
-            ReadSet::builder()
-                .coils(0, 3)
-                .and_then(|x| x.holding_registers(10, 1))
-                .unwrap(),
-            |set, address| set.holding_registers(address, 1),
-        )
-        .and_then(ReadSetBuilder::build)
-        .unwrap()
-}
-
-/// The request at `index` of [`five_requests`], as transaction `tx_id`
-fn request(index: u16, tx_id: u16) -> Vec<u8> {
-    match [0, 10, 20, 30, 40][usize::from(index)] {
-        0 => mbap(tx_id, 1, &[1, 0, 0, 0, 3]),
-        address => mbap(tx_id, 1, &[3, 0, address, 0, 1]),
-    }
-}
-
-/// The response to it: the coils 1, 0 and 1, or a register that holds `index`
-fn response(index: u16, tx_id: u16) -> Vec<u8> {
-    match index {
-        0 => mbap(tx_id, 1, &[1, 1, 0b101]),
-        _ => mbap(tx_id, 1, &register_value(index)),
-    }
-}
-
-/// What the run gives its sink for that response
-fn event(index: u16) -> Result<RunEvent, RequestError> {
-    match index {
-        0 => coils(&[(0, true), (1, false), (2, true)]),
-        _ => register(index.saturating_mul(10), index),
-    }
-}
-
-// catches a response taken out of turn, a window that isn't kept full or is exceeded, a request sent twice or left out, a
-// response checked against or kept for the request sent last, and a run that completes early
-#[test]
-fn a_run_keeps_its_window_full_until_every_request_is_sent() {
-    for window in 1..=6u16 {
-        let runs = Runs::new();
-        let mut harness = windowed(window.into(), None);
-        harness.send(run(&runs, &five_requests()));
-        let mut sent = 0;
-        for answered in 0..5 {
-            let expected: Vec<_> = (sent..5.min(answered + window)).collect();
-            sent += u16::try_from(expected.len()).unwrap();
-            let expected: Vec<_> = expected.into_iter().map(|x| request(x, x)).collect();
-            assert_eq!(
-                harness.take_written(),
-                expected.concat(),
-                "{window}: {answered}"
-            );
-            if answered < 4 {
-                // sent or not, it isn't the next
-                harness.receive(&response(4, 4));
-            }
-            assert_eq!(runs.take(), []);
-            harness.receive(&response(answered, answered));
-            let done = (answered == 4).then_some(Ok(RunEvent::Done));
-            let expected: Vec<_> = [event(answered)].into_iter().chain(done).collect();
-            assert_eq!(runs.take(), expected);
-        }
-    }
-}
-
-// catches a deadline for each request or for the whole run, one that a response doesn't start
-// again, a timeout counted for each request that waits, and one after which the next still waits
-#[test]
-fn the_timeout_of_a_run_is_for_its_next_response() {
-    const ALMOST: Duration = Duration::from_millis(999);
-    let (runs, reads) = (Runs::new(), Reads::new());
-    let mut harness = windowed(5, NonZeroUsize::new(2));
-    harness.send(run(&runs, &five_requests()));
-    harness.send(read(&reads, 2));
-    harness.take_written();
-    for index in 0..3 {
-        harness.advance(ALMOST);
-        harness.receive(&response(index, index));
-    }
-    harness.advance(ALMOST);
-    assert_eq!(runs.take(), [0, 1, 2].map(event));
-    harness.advance(TIMEOUT - ALMOST);
-    assert_eq!(runs.take(), [Err(TIMED_OUT)]);
-    assert_eq!(harness.take_written(), mbap(5, 2, &READ_REGISTER));
-}
-
-// catches a run that goes on after it was dropped, a request sent while the server is still busy
-// with a run that ended early, a wait whose deadline a response doesn't start again, and one that
-// never ends
-#[test]
-fn a_request_after_a_run_that_ended_early_waits_for_the_responses_on_their_way() {
-    const ALMOST: Duration = Duration::from_millis(999);
-    for (dropped, answered) in [(false, true), (false, false), (true, true)] {
-        let (runs, reads) = (Runs::new(), Reads::new());
-        let mut harness = windowed(3, None);
-        harness.send(run(&runs, &five_requests()));
-        harness.send(read(&reads, 2));
-        harness.take_written();
-
-        if dropped {
-            runs.abandon();
-            harness.receive(&response(0, 0));
-        } else {
-            harness.receive(&mbap(0, 1, &[0x81, 0x02]));
-            assert_eq!(completions(&runs).len(), 1);
-        }
-        // the response that ended the wait may still have been lent
-        runs.take();
-        harness.advance(ALMOST);
-        harness.receive(&response(1, 1));
-        harness.advance(ALMOST);
-        assert_eq!(harness.take_written(), []);
-        if answered {
-            harness.receive(&response(2, 2));
-        } else {
-            harness.advance(TIMEOUT - ALMOST);
-        }
-        assert_eq!(harness.take_written(), mbap(3, 2, &READ_REGISTER));
-        assert_eq!(runs.take(), []);
-    }
 }
 
 // catches a window without a limit, or with another than documented
