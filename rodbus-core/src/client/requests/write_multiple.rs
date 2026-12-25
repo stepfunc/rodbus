@@ -252,8 +252,11 @@ fn too_many(limit: u16) -> InvalidRange {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
     use crate::app::traits::FormatError;
+    use crate::app::types::strategies::{packed_bits, packed_registers};
     use crate::app::types::UnitId;
     use crate::client::requests::write::WriteRequest;
     use crate::client::{Recorded, RequestDetails, Results};
@@ -314,72 +317,84 @@ mod tests {
         );
     }
 
-    // catches a write made of the values that fit, and one that goes on past the first that doesn't
-    #[test]
-    fn values_that_do_not_all_fit_make_no_write() {
-        let mut registers = 0..200;
-        assert_eq!(
-            WriteRegisters::try_new(0, registers.by_ref()).unwrap_err(),
-            InvalidRange::CountTooLargeForType(124, 123)
-        );
-        assert_eq!(registers.next(), Some(124));
-        let mut coils = core::iter::repeat_n(true, 4);
-        assert_eq!(
-            WriteCoils::try_new(0xFFFF, coils.by_ref()).unwrap_err(),
-            InvalidRange::AddressOverflow(0xFFFF, 2)
-        );
-        assert_eq!(coils.count(), 2);
+    /// A start with room for this many values before the end of the addresses, and `limit` values and up
+    /// to two more
+    fn starts_and_values<T: Arbitrary>(limit: u16) -> impl Strategy<Value = (u16, Vec<T>)> {
+        let most = usize::from(limit);
+        let count = prop_oneof![1..=20usize, most..=most.saturating_add(2)];
+        let values = count.prop_flat_map(|count| prop::collection::vec(any::<T>(), count));
+        (prop_oneof![any::<u16>(), 0xFFF0..=u16::MAX], values)
     }
 
-    #[test]
-    fn a_register_past_the_last_address_is_refused_when_it_is_added() {
-        let mut registers = WriteRegisters::builder(0xFFFF);
-        registers.push(0x1234).unwrap();
-        assert_eq!(
-            registers.push(0x5678),
-            Err(InvalidRange::AddressOverflow(0xFFFF, 2))
-        );
-        assert_eq!(registers.build().unwrap().0.values(), &[0x12, 0x34]);
+    /// Why a write from `start` with `room` values has none for another: it's full, or at the last address,
+    /// or both
+    fn refusals(start: u16, room: usize, limit: u16) -> Vec<InvalidRange> {
+        let next = u16::try_from(room).unwrap().saturating_add(1);
+        let full = InvalidRange::CountTooLargeForType(next.into(), limit);
+        let past = InvalidRange::AddressOverflow(start, next);
+        let at_the_end = start.checked_add(next.saturating_sub(1)).is_none();
+        let refusals = [(full, next > limit), (past, at_the_end)];
+        refusals
+            .into_iter()
+            .filter_map(|(x, is)| is.then_some(x))
+            .collect()
     }
 
-    #[test]
-    fn the_last_coil_fits_and_a_refused_one_leaves_the_padding_clear() {
-        let mut coils = WriteCoils::builder(0xFFF7);
-        for value in [true, false, true, false, true, false, true, false, true] {
-            coils.push(value).unwrap();
-        }
+    /// What a builder answered to each value, and what it built then
+    type Built = (Vec<Result<(), InvalidRange>>, Encoded);
+
+    /// Check what became of `values` written from `start`: in a builder that was offered all of them, and
+    /// in a write `made` of all of them, with how many of them it left
+    fn check<T>(
+        (start, values): (u16, &[T]),
+        limit: u16,
+        packed: fn(&[T]) -> Vec<u8>,
+        (answers, built): Built,
+        (made, left): (Result<Encoded, InvalidRange>, usize),
+    ) {
+        let addresses = usize::from(u16::MAX.abs_diff(start)).saturating_add(1);
+        let room = values.len().min(limit.into()).min(addresses);
+        let (added, refused) = answers.split_at_checked(room).unwrap();
+        assert!(added.iter().all(Result::is_ok));
+        // a refused value changes nothing, so the next is refused as well
+        let refusals = refusals(start, room, limit);
+        assert!(refused.iter().all(|x| refusals.contains(&x.unwrap_err())));
+
+        let count = u16::try_from(room).unwrap();
         assert_eq!(
-            coils.push(true),
-            Err(InvalidRange::AddressOverflow(0xFFF7, 10))
+            built.range.get(),
+            AddressRange::try_new(start, count).unwrap()
         );
-        let write = coils.build().unwrap();
-        assert_eq!(write.range(), AddressRange::try_new(0xFFF7, 9).unwrap());
-        assert_eq!(write.0.values(), &[0x55, 1]);
+        assert_eq!(built.values(), packed(&values[..room]));
+
+        assert_eq!(left, refused.len().saturating_sub(1));
+        match made {
+            Ok(made) => assert_eq!((made.values(), refused.len()), (built.values(), 0)),
+            Err(err) => assert!(!refused.is_empty() && refusals.contains(&err)),
+        }
     }
 
-    #[test]
-    fn a_full_write_is_still_complete_after_a_push_is_refused() {
-        let mut registers = WriteRegisters::builder(1);
-        for _ in 0..123 {
-            registers.push(0x1234).unwrap();
+    // both catch a limit that is off by one, a value that is cut off rather than refused, one that is
+    // refused too late to leave the write as it was, and values packed in the wrong place
+    proptest! {
+        #[test]
+        fn coils_are_added_until_one_has_no_room((start, values) in starts_and_values(1968)) {
+            let mut builder = WriteCoils::builder(start);
+            let answers = values.iter().map(|x| builder.push(*x)).collect();
+            let mut left = values.iter().copied();
+            let made = WriteCoils::try_new(start, left.by_ref()).map(|x| x.0);
+            let built = (answers, builder.build().unwrap().0);
+            check((start, &values), 1968, packed_bits, built, (made, left.count()));
         }
-        assert_eq!(
-            registers.push(1),
-            Err(InvalidRange::CountTooLargeForType(124, 123))
-        );
-        let write = registers.build().unwrap();
-        assert_eq!(write.range(), AddressRange::try_new(1, 123).unwrap());
-        assert_eq!(write.0.values(), [0x12, 0x34].repeat(123));
-        let mut coils = WriteCoils::builder(1);
-        for _ in 0..1968 {
-            coils.push(true).unwrap();
+
+        #[test]
+        fn registers_are_added_until_one_has_no_room((start, values) in starts_and_values(123)) {
+            let mut builder = WriteRegisters::builder(start);
+            let answers = values.iter().map(|x| builder.push(*x)).collect();
+            let mut left = values.iter().copied();
+            let made = WriteRegisters::try_new(start, left.by_ref()).map(|x| x.0);
+            let built = (answers, builder.build().unwrap().0);
+            check((start, &values), 123, packed_registers, built, (made, left.count()));
         }
-        assert_eq!(
-            coils.push(false),
-            Err(InvalidRange::CountTooLargeForType(1969, 1968))
-        );
-        let write = coils.build().unwrap();
-        assert_eq!(write.range(), AddressRange::try_new(1, 1968).unwrap());
-        assert_eq!(write.0.values(), &[0xFF; 246]);
     }
 }

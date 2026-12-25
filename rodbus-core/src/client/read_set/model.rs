@@ -17,7 +17,7 @@ use scursor::ReadCursor;
 use super::set::ReadTable::{self, *};
 use super::*;
 use crate::app::types::strategies::{packed_bits, packed_registers};
-use crate::app::types::Indexed;
+use crate::app::types::{AddressRange, Indexed};
 use crate::decode::AppDecodeLevel;
 
 const TABLES: [ReadTable; 4] = [Coils, DiscreteInputs, HoldingRegisters, InputRegisters];
@@ -100,6 +100,50 @@ fn run(set: &ReadSet) -> (ReadSetValues, Vec<Vec<ReadSetValue>>) {
         given.push(answer(&bytes));
     }
     (values, given)
+}
+
+/// Check that `values` gives what `maps` hold of each table at each address, and several registers only
+/// where each address after the first is in `joined`, with the one before it
+fn check_values(values: &ReadSetValues, maps: &[BTreeMap<u16, u16>; 4], joined: &BTreeSet<u32>) {
+    for address in (0..=100).chain(65_440..=u16::MAX) {
+        let one = |table: ReadTable| maps[index(table)].get(&address).copied();
+        assert_eq!(values.coil(address).map(u16::from), one(Coils));
+        assert_eq!(
+            values.discrete_input(address).map(u16::from),
+            one(DiscreteInputs)
+        );
+        assert_eq!(values.holding_register(address), one(HoldingRegisters));
+        assert_eq!(values.input_register(address), one(InputRegisters));
+        check_several::<2>(values, maps, joined, address);
+        check_several::<3>(values, maps, joined, address);
+        check_several::<8>(values, maps, joined, address);
+    }
+}
+
+fn check_several<const N: usize>(
+    values: &ReadSetValues,
+    maps: &[BTreeMap<u16, u16>; 4],
+    joined: &BTreeSet<u32>,
+    address: u16,
+) {
+    let several = |table: ReadTable| -> Option<[u16; N]> {
+        let addresses = (address..=u16::MAX).take(N);
+        let together = addresses
+            .clone()
+            .skip(1)
+            .all(|x| joined.contains(&table.key(x)));
+        let held = addresses.map_while(|x| maps[index(table)].get(&x).copied());
+        let held: Vec<_> = held.collect();
+        together.then(|| held.try_into().ok())?
+    };
+    assert_eq!(
+        values.holding_registers::<N>(address),
+        several(HoldingRegisters)
+    );
+    assert_eq!(
+        values.input_registers::<N>(address),
+        several(InputRegisters)
+    );
 }
 
 /// The keys of `count` addresses of `table` from `start`
@@ -186,12 +230,18 @@ proptest! {
         // the addresses that an add joins to the one before them
         let mut joined = BTreeSet::new();
         let mut accepted = vec![];
+        let mut builder = ReadSet::builder();
         for (table, start, count) in adds {
             let addresses = (start..=u16::MAX).take(count.into());
             let map = &mut maps[index(table)];
             // the builder refuses an overlap
             if gap.is_none() && addresses.clone().any(|x| map.contains_key(&x)) {
+                let refused = add!(builder.clone(), table, start, count).unwrap_err();
+                prop_assert!(matches!(refused, InvalidReadSet::Overlap(..)));
                 continue;
+            }
+            if gap.is_none() {
+                builder = add!(builder, table, start, count).unwrap();
             }
             map.extend(addresses.clone().map(|x| (x, held(table, x))));
             joined.extend(addresses.skip(1).map(|x| table.key(x)));
@@ -201,6 +251,13 @@ proptest! {
         let set = build(gap, &accepted);
         // there is no room for values that weren't added
         prop_assert_eq!(set.size(), maps.iter().flatten().count());
+        if gap.is_none() {
+            // each add is a request, in that order
+            let requests = accepted
+                .iter()
+                .map(|(table, start, count)| (*table, AddressRange::try_new(*start, *count).unwrap()));
+            prop_assert!(set.requests().eq(requests));
+        }
         let (values, given) = run(&set);
         let expected: Vec<Vec<_>> = set
             .requests()
@@ -212,21 +269,9 @@ proptest! {
             .collect();
         prop_assert_eq!(given, expected);
 
-        for address in (0..=100).chain(65_440..=u16::MAX) {
-            let expected = |table: ReadTable| maps[index(table)].get(&address).copied();
-            prop_assert_eq!(values.coil(address).map(u16::from), expected(Coils));
-            prop_assert_eq!(values.discrete_input(address).map(u16::from), expected(DiscreteInputs));
-            prop_assert_eq!(values.holding_register(address), expected(HoldingRegisters));
-            prop_assert_eq!(values.input_register(address), expected(InputRegisters));
-
-            let three = |table: ReadTable| {
-                let [second, third] = [address.checked_add(1)?, address.checked_add(2)?];
-                let together = [second, third].iter().all(|x| joined.contains(&table.key(*x)));
-                together.then(|| [address, second, third].map(|x| held(table, x)))
-            };
-            prop_assert_eq!(values.holding_registers::<3>(address), three(HoldingRegisters));
-            prop_assert_eq!(values.input_registers::<3>(address), three(InputRegisters));
-        }
+        check_values(&values, &maps, &joined);
+        let zeros = maps.map(|map| map.into_keys().map(|address| (address, 0)).collect());
+        check_values(&ReadSetValues::new(&set), &zeros, &joined);
     }
 
     // Catches a group split or left out, an address read twice, a request past the largest count
