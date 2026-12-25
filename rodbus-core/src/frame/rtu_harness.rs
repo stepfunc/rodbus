@@ -16,7 +16,6 @@ use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
 use crate::frame::rtu::format_rtu;
-use crate::frame::timing::MIN_RTU_SILENCE;
 use crate::frame::{Frame, FrameHeader, FrameParser, FramedReader, FunctionField};
 use crate::test_support::read_frames;
 
@@ -27,7 +26,7 @@ pub(super) const UNIT_ID: u8 = 0x2A;
 pub(super) const BAUD_RATE: u32 = 9600;
 
 /// How long the line is silent before a reader at [`BAUD_RATE`] drops a partial frame
-pub(super) const SILENCE: Duration = MIN_RTU_SILENCE;
+pub(super) const SILENCE: Duration = Duration::from_millis(50);
 
 /// A read response that announces more bytes than ever arrive
 pub(super) const STALLED: [u8; 3] = [UNIT_ID, 0x03, 0xFB];
@@ -183,14 +182,11 @@ impl<'a> Serialize for MockMessage<'a> {
     }
 }
 
-/// Formats `frame`'s unit id, function and body after `offset` bytes, checks the bytes written
-/// and where the PDU is, and returns the bytes written
-pub(super) fn assert_frame_formatting(
-    function: FunctionField,
-    frame: &[u8],
-    offset: usize,
-) -> Vec<u8> {
-    let mut buffer: [u8; 300] = [0; 300];
+/// Formats `frame`'s unit id, function and body after `offset` bytes, and checks the bytes written
+/// and where the PDU is
+pub(super) fn assert_frame_formatting(function: FunctionField, frame: &[u8], offset: usize) {
+    // whatever was there is overwritten
+    let mut buffer: [u8; 300] = [0xA5; 300];
     let mut cursor = WriteCursor::new(&mut buffer);
     cursor.skip(offset).unwrap();
     let msg = MockMessage { frame };
@@ -202,5 +198,4 @@ pub(super) fn assert_frame_formatting(
         pdu,
         offset.checked_add(1).unwrap()..end.checked_sub(2).unwrap()
     );
-    buffer[offset..end].to_vec()
 }

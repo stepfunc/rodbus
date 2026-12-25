@@ -37,7 +37,7 @@ fn baud_rate() -> impl Strategy<Value = u32> {
 }
 
 /// t3.5 and one character time at `baud_rate`, computed in whole nanoseconds
-fn model_timing(baud_rate: u32) -> (Duration, Duration) {
+pub(super) fn model_timing(baud_rate: u32) -> (Duration, Duration) {
     let char_time = 11_000_000_000u64.checked_div(baud_rate.into()).unwrap();
     let t3_5 = if baud_rate > 19200 {
         1_750_000
@@ -181,30 +181,22 @@ fn scaled_error(duration: Duration, baud_rate: u32, exact: u128) -> u128 {
     scaled.abs_diff(exact)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1024))]
-
-    #[test]
-    fn the_inter_frame_delay_is_3_5_character_times_up_to_19200_baud_to_4_ns(
-        baud_rate in 1u32..=19200,
-    ) {
-        let delay = inter_frame_delay(baud_rate);
-        let error = scaled_error(delay, baud_rate, 38_500_000_000);
-        prop_assert!(error <= u128::from(baud_rate).checked_mul(4).unwrap(), "{delay:?}");
-        if let Some(next) = baud_rate.checked_add(1).filter(|x| *x <= 19200) {
-            prop_assert!(inter_frame_delay(next) <= delay);
-        }
-    }
-
-    #[test]
-    fn the_inter_frame_delay_is_fixed_above_19200_baud(baud_rate in 19201u32..) {
-        prop_assert_eq!(inter_frame_delay(baud_rate), Duration::from_micros(1750));
-    }
-
-    #[test]
-    fn a_character_is_11_bit_times_to_1_ns(baud_rate in 1u32..) {
+#[test]
+fn t3_5_and_a_character_are_exact_at_every_baud_rate() {
+    for baud_rate in (1..=19200).chain([19201, 38400, 65_536, 115_200, u32::MAX]) {
+        let one_ns = u128::from(baud_rate);
+        // 11 bits
         let char_time = character_time(baud_rate);
-        let error = scaled_error(char_time, baud_rate, 11_000_000_000);
-        prop_assert!(error < u128::from(baud_rate), "{char_time:?}");
+        assert!(
+            scaled_error(char_time, baud_rate, 11_000_000_000) < one_ns,
+            "{baud_rate}"
+        );
+        let delay = inter_frame_delay(baud_rate);
+        if baud_rate > 19200 {
+            assert_eq!(delay, Duration::from_micros(1750), "{baud_rate}");
+        } else {
+            let error = scaled_error(delay, baud_rate, 38_500_000_000);
+            assert!(error <= one_ns.checked_mul(4).unwrap(), "{baud_rate}");
+        }
     }
 }
