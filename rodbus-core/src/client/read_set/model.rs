@@ -156,11 +156,11 @@ fn a_long_group_and_a_long_gap_are_walked_whole() {
     // the most coils that one request reads
     let set = ReadSet::planner(ReadPlanOptions::default().bit_gap(2000))
         .coils(63_536, 256)
-        .and_then(|x| x.coils(u16::MAX, 1))
+        .and_then(|x| x.coils(65_534, 2))
         .and_then(ReadSetPlanner::build)
         .unwrap();
     let (values, given) = run(&set);
-    let addresses: Vec<u16> = (63_536..63_792).chain([u16::MAX]).collect();
+    let addresses: Vec<u16> = (63_536..63_792).chain([65_534, 65_535]).collect();
     let expected = addresses.iter().map(|x| item(Coils, *x, held(Coils, *x)));
     assert_eq!(given, [expected.collect::<Vec<_>>()]);
     for address in addresses {
