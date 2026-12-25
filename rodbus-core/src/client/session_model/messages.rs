@@ -29,9 +29,7 @@ pub(super) fn words(function: u8, first: u16, second: u16) -> Vec<u8> {
 
 /// The function code of a request, and the two words after it
 fn parts(request: &[u8]) -> (u8, u16, u16) {
-    let &[function, a, b, c, d, ..] = request else {
-        panic!("a request has at least 5 bytes: {request:?}");
-    };
+    let [function, a, b, c, d] = *request.first_chunk().unwrap();
     let [first, second] = [[a, b], [c, d]].map(u16::from_be_bytes);
     (function, first, second)
 }
@@ -53,18 +51,27 @@ pub(super) fn answer(request: &[u8], seed: u16) -> Vec<u8> {
     [vec![function, data.len().try_into().unwrap()], data].concat()
 }
 
-/// The exception response to `request`
-pub(super) fn exception(request: &[u8]) -> Vec<u8> {
-    vec![request[0] | 0x80, 0x02]
+/// Exceptions, by the code the peer sends for them
+pub(super) const EXCEPTIONS: [(u8, ExceptionCode); 4] = [
+    (0x02, ExceptionCode::IllegalDataAddress),
+    (0x04, ExceptionCode::ServerDeviceFailure),
+    (0x0B, ExceptionCode::GatewayTargetDeviceFailedToRespond),
+    (0x7F, ExceptionCode::Unknown(0x7F)),
+];
+
+/// The exception response to `request` with `code`
+pub(super) fn exception(request: &[u8], code: u8) -> Vec<u8> {
+    vec![request[0] | 0x80, code]
 }
 
 /// What `request` gets from `pdu`, which over RTU may be the late answer to another one
 pub(super) fn outcome(request: &[u8], pdu: &[u8]) -> Event {
     let (function, start, count) = parts(request);
-    if pdu == exception(request) {
-        return Event::Failed(RequestErrorKind::Exception(
-            ExceptionCode::IllegalDataAddress,
-        ));
+    let thrown = EXCEPTIONS
+        .iter()
+        .find(|(code, _)| pdu == exception(request, *code));
+    if let Some((_, exception)) = thrown {
+        return Event::Failed(RequestErrorKind::Exception(*exception));
     }
     // whether it fits depends on the length of its values, and for a write on every byte
     let right = answer(request, 0);

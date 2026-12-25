@@ -11,6 +11,7 @@ use core::time::Duration;
 
 use proptest::prelude::*;
 
+use super::messages::EXCEPTIONS;
 use super::peer::{Say, What, When};
 use super::requests::{Ask, Block};
 use crate::app::types::strategies::{ranges, values};
@@ -34,13 +35,16 @@ pub(super) struct Case {
     /// over TCP, like `max_timeouts`
     pub(super) window: NonZeroUsize,
     pub(super) max_timeouts: Option<NonZeroUsize>,
-    pub(super) first_tx_id: u16,
+    /// the transaction id of the first frame, unless it's the one a new session starts with
+    pub(super) first_tx_id: Option<u16>,
     /// when the port opened, in ms
     pub(super) opened: u64,
     pub(super) asked: Vec<Asked>,
     /// what the peer sends for each frame, starting over when they run out
     pub(super) says: Vec<Vec<Say>>,
-    /// how many ms late every poll is that waited
+    /// a request comes in together with the next read, rather than as soon as there is room
+    pub(super) asks_with_reads: bool,
+    /// how many ms late every poll is that waited or read
     pub(super) late: u64,
     /// how many ms a write takes
     pub(super) writing: u64,
@@ -52,17 +56,19 @@ pub(super) fn case(link: Link) -> impl Strategy<Value = Case> {
     let session = (
         prop::sample::select(vec![1, 2, 3, 4, 128]),
         prop::option::of(1..=3usize),
-        prop::sample::select(vec![0, 0xFE, 0xFFFD]),
+        prop::sample::select(vec![None, Some(0xFE), Some(0xFFFD)]),
         0..20u64,
         prop::option::weighted(0.2, (0..40usize, end_reason())),
     );
     let pace = (
-        prop_oneof![Just(0), 0..10u64],
-        prop_oneof![Just(0), 0..150u64],
+        any::<bool>(),
+        prop_oneof![2 => Just(0), 1 => 0..10u64, 1 => 0..70u64],
+        prop_oneof![Just(0), 0..350u64],
     );
     let asked = prop::collection::vec(asked(), 1..=6);
-    let says = prop::collection::vec(says(), 1..=16);
-    (session, pace, asked, says).prop_map(move |(session, (late, writing), asked, says)| {
+    let says = prop::collection::vec(says(), 1..=12);
+    (session, pace, asked, says).prop_map(move |(session, pace, asked, says)| {
+        let (asks_with_reads, late, writing) = pace;
         let (window, max_timeouts, first_tx_id, opened, end) = session;
         Case {
             link,
@@ -71,7 +77,8 @@ pub(super) fn case(link: Link) -> impl Strategy<Value = Case> {
             first_tx_id,
             opened,
             asked,
-            says,
+            says: says.concat(),
+            asks_with_reads,
             late,
             writing,
             end,
@@ -92,7 +99,7 @@ fn asked() -> impl Strategy<Value = Asked> {
         prop::sample::select(vec![0, 1, 1, 1, 255]),
         prop::sample::select(vec![200, 1000]),
         ask(),
-        prop::option::weighted(0.25, 0..6usize),
+        prop::option::weighted(0.3, prop_oneof![Just(0), 1..6usize]),
     )
         .prop_map(|(unit, timeout, ask, abandon_after)| Asked {
             unit,
@@ -122,45 +129,59 @@ fn block() -> impl Strategy<Value = Block> {
     })
 }
 
-/// Blocks moved apart, so that none overlap and each is a request of its own
+/// Blocks moved apart, so that none overlap and each is a request of its own, in any order
 fn run() -> impl Strategy<Value = Ask> {
-    prop::collection::vec(block(), 1..=8).prop_map(|mut blocks| {
-        for (block, start) in blocks
-            .iter_mut()
-            .zip((0..8u16).map(|x| x.saturating_mul(2001)))
-        {
+    let slots = Just([0u16, 1, 2, 3, 4, 5, 6, 7]).prop_shuffle();
+    (prop::collection::vec(block(), 1..=8), slots).prop_map(|(mut blocks, slots)| {
+        for (block, slot) in blocks.iter_mut().zip(slots) {
+            let start = slot.saturating_mul(2001);
             block.range = AddressRange::try_new(start, block.range.count()).unwrap();
         }
         Ask::Run(blocks)
     })
 }
 
-/// An answer soon, or anything
-fn says() -> impl Strategy<Value = Vec<Say>> {
-    let answer = (0..10u64).prop_map(|ms| Say {
+/// What the peer sends for the next few frames
+fn says() -> impl Strategy<Value = Vec<Vec<Say>>> {
+    let soon = |what| {
+        (what, 0..10u64).prop_map(|(what, ms)| Say {
+            what,
+            when: When::After(ms),
+            split: None,
+        })
+    };
+    let at_once = Say {
         what: What::Answer,
-        when: When::After(ms),
+        when: When::After(0),
         split: None,
-    });
+    };
     prop_oneof![
-        answer.prop_map(|x| vec![x]),
-        prop::collection::vec(say(), 0..=2),
+        3 => soon(Just(What::Answer).boxed()).prop_map(|x| vec![vec![x]]),
+        3 => prop::collection::vec(say(), 0..=2).prop_map(|x| vec![x]),
+        // something that may be the wrong answer, and the right one with it
+        1 => say().prop_map(move |x| vec![vec![Say { split: None, ..x }, at_once]]),
+        // whether it ends a row of timeouts
+        1 => soon(what().boxed()).prop_map(|x| vec![vec![], vec![x], vec![]]),
+    ]
+}
+
+fn what() -> impl Strategy<Value = What> {
+    let codes = EXCEPTIONS.map(|(code, _)| code);
+    prop_oneof![
+        12 => Just(What::Answer),
+        4 => prop::sample::select(codes.to_vec()).prop_map(What::Exception),
+        2 => Just(What::OtherFunction),
+        2 => Just(What::OtherUnit),
+        2 => prop::sample::select(vec![1, 2, 0x100, u16::MAX]).prop_map(What::OtherTx),
+        2 => (1..=5usize).prop_map(What::Garbage),
     ]
 }
 
 fn say() -> impl Strategy<Value = Say> {
-    let what = prop_oneof![
-        12 => Just(What::Answer),
-        3 => Just(What::Exception),
-        1 => Just(What::OtherFunction),
-        2 => Just(What::OtherUnit),
-        2 => prop::sample::select(vec![1, 2, 0x100, u16::MAX]).prop_map(What::OtherTx),
-        2 => (1..=5usize).prop_map(What::Garbage),
-    ];
     let when = prop_oneof![
         3 => (0..20u64).prop_map(When::After),
         2 => (0..=90u64).prop_map(When::AroundDeadline),
     ];
     let split = prop::option::weighted(0.3, (1..=12usize, 0..=60u64));
-    (what, when, split).prop_map(|(what, when, split)| Say { what, when, split })
+    (what(), when, split).prop_map(|(what, when, split)| Say { what, when, split })
 }

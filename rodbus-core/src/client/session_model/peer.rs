@@ -32,12 +32,13 @@ const NOISE: u8 = 0x7F;
 #[derive(Copy, Clone, Debug)]
 pub(super) enum What {
     Answer,
-    Exception,
+    /// An exception response with this code
+    Exception(u8),
     /// The answer to a request with another function
     OtherFunction,
-    /// The answer, but from another unit
+    /// An answer with other values from another unit
     OtherUnit,
-    /// The answer, but with a transaction id this far from the request's
+    /// An answer with other values and a transaction id this far from the request's
     OtherTx(u16),
     /// Bytes that are no frame: over TCP a bad header, which ends the session, over RTU this much noise
     Garbage(usize),
@@ -110,15 +111,16 @@ impl<'a> Peer<'a> {
     fn say(&mut self, say: &Say, time: MonotonicTime, sent: &Sent) {
         // no two answers have the same values
         let right = answer(&sent.pdu, self.frames);
+        let wrong = answer(&sent.pdu, !self.frames);
         let (tx_id, unit, pdu) = match say.what {
             What::Answer => (sent.tx_id, sent.unit, right),
-            What::Exception => (sent.tx_id, sent.unit, exception(&sent.pdu)),
+            What::Exception(code) => (sent.tx_id, sent.unit, exception(&sent.pdu, code)),
             What::OtherFunction => {
                 let other = if sent.pdu[0] == 6 { 5 } else { 6 };
                 (sent.tx_id, sent.unit, words(other, 0, 0))
             }
-            What::OtherUnit => (sent.tx_id, sent.unit ^ 2, right),
-            What::OtherTx(by) => (sent.tx_id.wrapping_add(by), sent.unit, right),
+            What::OtherUnit => (sent.tx_id, sent.unit ^ 2, wrong),
+            What::OtherTx(by) => (sent.tx_id.wrapping_add(by), sent.unit, wrong),
             What::Garbage(count) => {
                 return match self.link {
                     Link::Tcp => self.push(time, &BAD_HEADER, false, Some(Arrival::BadHeader)),

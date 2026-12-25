@@ -57,7 +57,10 @@ impl<'a> Session<'a> {
             Link::Tcp => Client::tcp(self.case.max_timeouts, self.case.window),
             Link::Rtu => Client::rtu(9600, self.now),
         };
-        let mut client = client.numbered_from(self.case.first_tx_id);
+        let mut client = match self.case.first_tx_id {
+            Some(tx_id) => client.numbered_from(tx_id),
+            None => client,
+        };
         for polls in 0..5000 {
             if let Some((_, reason)) = self.case.end.filter(|(after, _)| *after == polls) {
                 return self.end(client, reason);
@@ -102,16 +105,25 @@ impl<'a> Session<'a> {
                 assert!(self.model.staged.is_none(), "a frame is to be sent");
                 assert_eq!(deadline, self.model.waits_until());
                 assert_eq!(read.has_room(), self.model.is_idle());
-                match self.next_request() {
+                let request = self.next_request();
+                // a request may come in together with what is read
+                let waited = if request.is_none() || self.case.asks_with_reads {
+                    self.wait(read)
+                } else {
+                    ControlFlow::Continue(())
+                };
+                match request {
                     Some(request) => client.send(request).unwrap(),
-                    None => return self.wait(read),
+                    None => return waited,
                 }
             }
         }
         ControlFlow::Continue(())
     }
 
-    /// Check what the sinks got, which doesn't matter once nothing waits for it
+    /// Check what the sinks got, which doesn't matter once nothing waits for it. A run that had as many
+    /// events as it's to have is abandoned while no frame of it is staged, since it doesn't matter
+    /// whether one that is still goes out
     fn check_events(&mut self, expected: &[Event]) {
         let Some(sinks) = &self.sinks else {
             return assert_eq!(expected, []);
@@ -120,13 +132,8 @@ impl<'a> Session<'a> {
         if let Some(after) = &mut self.abandon_after {
             *after = after.saturating_sub(expected.len());
         }
-        self.abandon_if_due();
-    }
-
-    /// Abandon a run in progress if it had as many events as it's to have. No more of its frames are
-    /// staged then
-    fn abandon_if_due(&mut self) {
-        if self.abandon_after == Some(0) && self.model.active.is_some() {
+        let staged = self.model.staged.is_some();
+        if self.abandon_after == Some(0) && self.model.active.is_some() && !staged {
             self.model.active = None;
             self.sinks.take().unwrap().abandon();
         }
@@ -160,7 +167,6 @@ impl<'a> Session<'a> {
         tx.written(self.now);
         let (sent, sent_at) = self.model.written(self.now, expected.len());
         self.peer.reply(&sent, sent_at);
-        self.abandon_if_due();
     }
 
     /// The application's next request, once there is room for it
@@ -205,6 +211,8 @@ impl<'a> Session<'a> {
             if !bytes.is_empty() {
                 assert_eq!(fill(read, &bytes, self.now), bytes.len());
                 self.model.quiet = self.model.quiet.max(self.now);
+                // the next poll may be later than the read
+                self.sleep_until(self.now);
             }
         }
         ControlFlow::Continue(())

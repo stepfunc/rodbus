@@ -93,7 +93,7 @@ impl Model {
             link: case.link,
             window,
             max_timeouts,
-            next_tx_id: case.first_tx_id,
+            next_tx_id: case.first_tx_id.unwrap_or(0),
             timeouts: 0,
             active: None,
             staged: None,
