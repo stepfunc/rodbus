@@ -317,27 +317,25 @@ mod tests {
         );
     }
 
-    /// A start, often near the last address, and a few values, or about `limit` of them, or many more
+    /// A start, often near the last address or about `limit` before the end, and a few values, or about
+    /// `limit` of them, or many more
     fn starts_and_values<T: Arbitrary>(limit: u16) -> impl Strategy<Value = (u16, Vec<T>)> {
         let most = usize::from(limit);
         let around = most..=most.saturating_add(2);
         let count = prop_oneof![1..=20usize, around, Just(most.saturating_add(100))];
         let values = count.prop_flat_map(|count| prop::collection::vec(any::<T>(), count));
-        (prop_oneof![any::<u16>(), 0xFFF0..=u16::MAX], values)
+        let last = 0u16.wrapping_sub(limit);
+        let near = last.saturating_sub(1)..=last.saturating_add(1);
+        (prop_oneof![any::<u16>(), 0xFFF0..=u16::MAX, near], values)
     }
 
-    /// Why a write from `start` with `room` values has none for another: it's full, or at the last address,
-    /// or both
-    fn refusals(start: u16, room: usize, limit: u16) -> Vec<InvalidRange> {
+    /// Whether `err` is why a write from `start` with `room` values has none for another: it's full, or at
+    /// the last address, or both
+    fn is_refusal(err: InvalidRange, start: u16, room: usize, limit: u16) -> bool {
         let next = u16::try_from(room).unwrap().saturating_add(1);
-        let full = InvalidRange::CountTooLargeForType(next.into(), limit);
-        let past = InvalidRange::AddressOverflow(start, next);
         let at_the_end = start.checked_add(next.saturating_sub(1)).is_none();
-        let refusals = [(full, next > limit), (past, at_the_end)];
-        refusals
-            .into_iter()
-            .filter_map(|(x, is)| is.then_some(x))
-            .collect()
+        next > limit && err == InvalidRange::CountTooLargeForType(next.into(), limit)
+            || at_the_end && err == InvalidRange::AddressOverflow(start, next)
     }
 
     /// What a builder answered to each value, and what it built then
@@ -357,8 +355,8 @@ mod tests {
         let (added, refused) = answers.split_at_checked(room).unwrap();
         assert!(added.iter().all(Result::is_ok));
         // a refused value changes nothing, so the next is refused as well
-        let refusals = refusals(start, room, limit);
-        assert!(refused.iter().all(|x| refusals.contains(&x.unwrap_err())));
+        let is_refusal = |err| is_refusal(err, start, room, limit);
+        assert!(refused.iter().all(|x| is_refusal(x.unwrap_err())));
 
         let count = u16::try_from(room).unwrap();
         assert_eq!(
@@ -369,8 +367,12 @@ mod tests {
 
         assert_eq!(left, refused.len().saturating_sub(1));
         match made {
-            Ok(made) => assert_eq!((made.values(), refused.len()), (built.values(), 0)),
-            Err(err) => assert!(!refused.is_empty() && refusals.contains(&err)),
+            Ok(made) => {
+                assert!(refused.is_empty());
+                assert_eq!(made.range.get(), built.range.get());
+                assert_eq!(made.values(), built.values());
+            }
+            Err(err) => assert!(is_refusal(err)),
         }
     }
 

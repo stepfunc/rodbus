@@ -49,19 +49,14 @@ macro_rules! add {
     };
 }
 
-/// The set `adds` give through the planner with the largest `gap`, or through the builder without
-fn build(gap: Option<u16>, adds: &[(ReadTable, u16, u16)]) -> ReadSet {
-    let Some(gap) = gap else {
-        let add =
-            |set: ReadSetBuilder, x: &(ReadTable, u16, u16)| add!(set, x.0, x.1, x.2).unwrap();
-        return adds.iter().fold(ReadSet::builder(), add).build().unwrap();
-    };
+/// The set that a planner makes of `reads` with `gap`
+fn plan(gap: u16, reads: &[(ReadTable, AddressRange)]) -> ReadSet {
     let options = ReadPlanOptions::default().bit_gap(gap).register_gap(gap);
-    let add = |set: ReadSetPlanner, x: &(ReadTable, u16, u16)| add!(set, x.0, x.1, x.2).unwrap();
-    adds.iter()
-        .fold(ReadSet::planner(options), add)
-        .build()
-        .unwrap()
+    let add = |set: ReadSetPlanner, (table, range): &(ReadTable, AddressRange)| {
+        add!(set, table, range.start(), range.count()).unwrap()
+    };
+    let planner = reads.iter().fold(ReadSet::planner(options), add);
+    planner.build().unwrap()
 }
 
 /// `value` at `address` of `table`, as a response gives it
@@ -233,31 +228,38 @@ proptest! {
         let mut builder = ReadSet::builder();
         for (table, start, count) in adds {
             let addresses = (start..=u16::MAX).take(count.into());
+            let read = (table, AddressRange::try_new(start, count).unwrap());
             let map = &mut maps[index(table)];
-            // the builder refuses an overlap
-            if gap.is_none() && addresses.clone().any(|x| map.contains_key(&x)) {
-                let refused = add!(builder.clone(), table, start, count).unwrap_err();
-                prop_assert!(matches!(refused, InvalidReadSet::Overlap(..)));
-                continue;
-            }
             if gap.is_none() {
-                builder = add!(builder, table, start, count).unwrap();
+                let overlaps = addresses.clone().any(|x| map.contains_key(&x));
+                match add!(builder.clone(), table, start, count) {
+                    Ok(next) => builder = next,
+                    Err(InvalidReadSet::Overlap(earlier, new)) => {
+                        prop_assert!(overlaps && accepted.contains(&(table, earlier)));
+                        prop_assert!(earlier.iter().any(|x| addresses.clone().any(|y| x == y)));
+                        prop_assert_eq!(new, read.1);
+                        continue;
+                    }
+                    Err(err) => panic!("{err}"),
+                }
+                prop_assert!(!overlaps);
             }
             map.extend(addresses.clone().map(|x| (x, held(table, x))));
             joined.extend(addresses.skip(1).map(|x| table.key(x)));
-            accepted.push((table, start, count));
+            accepted.push(read);
         }
 
-        let set = build(gap, &accepted);
+        let set = match gap {
+            Some(gap) => plan(gap, &accepted),
+            None => {
+                let set = builder.build().unwrap();
+                // each add is a request, in that order
+                prop_assert!(set.requests().eq(accepted));
+                set
+            }
+        };
         // there is no room for values that weren't added
         prop_assert_eq!(set.size(), maps.iter().flatten().count());
-        if gap.is_none() {
-            // each add is a request, in that order
-            let requests = accepted
-                .iter()
-                .map(|(table, start, count)| (*table, AddressRange::try_new(*start, *count).unwrap()));
-            prop_assert!(set.requests().eq(requests));
-        }
         let (values, given) = run(&set);
         let expected: Vec<Vec<_>> = set
             .requests()
