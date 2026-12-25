@@ -138,36 +138,36 @@ impl ReadRegistersRange {
 /// The validated range of a read, which tells the reads of bits and of registers apart
 pub(crate) trait ReadRange: Copy {
     /// The values of a response, borrowed from its frame
-    type Iter<'a>: Iterator<Item: Display> + Copy;
+    type Values<'a>: IntoIterator<Item: Display> + Copy;
 
     /// The addresses to read
     fn addresses(self) -> AddressRange;
 
     /// The values from a response's byte count and the bytes that follow it
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError>;
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Values<'a>, AduParseError>;
 }
 
 impl ReadRange for ReadBitsRange {
-    type Iter<'a> = BitIterator<'a>;
+    type Values<'a> = Bits<'a>;
 
     fn addresses(self) -> AddressRange {
         self.get()
     }
 
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
-        BitIterator::parse_counted(self.get(), cursor)
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Values<'a>, AduParseError> {
+        Bits::parse_counted(self.get(), cursor)
     }
 }
 
 impl ReadRange for ReadRegistersRange {
-    type Iter<'a> = RegisterIterator<'a>;
+    type Values<'a> = Registers<'a>;
 
     fn addresses(self) -> AddressRange {
         self.get()
     }
 
-    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Iter<'a>, AduParseError> {
-        RegisterIterator::parse_counted(self.get(), cursor)
+    fn parse<'a>(self, cursor: &'a mut ReadCursor) -> Result<Self::Values<'a>, AduParseError> {
+        Registers::parse_counted(self.get(), cursor)
     }
 }
 
@@ -227,10 +227,30 @@ pub struct Indexed<T> {
     pub value: T,
 }
 
-/// Zero-copy type used to iterate over a collection of bits
+/// The values of consecutive coils or discrete inputs, borrowed from the message that holds them
 ///
-/// Values are yielded in ascending address order. See [`Indexed`] for details.
+/// A client's read gives them to its sink, and a write of several coils to a server's handler. Each
+/// is decoded as it is iterated over.
 #[derive(Debug, Copy, Clone)]
+pub struct Bits<'a> {
+    range: AddressRange,
+    /// eight bits to a byte, the first in the lowest bit: exactly the bytes the range needs
+    bytes: &'a [u8],
+}
+
+/// The values of consecutive holding or input registers, borrowed from the message that holds them
+///
+/// A client's read gives them to its sink, and a write of several registers to a server's handler.
+/// Each is decoded as it is iterated over.
+#[derive(Debug, Copy, Clone)]
+pub struct Registers<'a> {
+    range: AddressRange,
+    /// two bytes to a register, the high one first: exactly the bytes the range needs
+    bytes: &'a [u8],
+}
+
+/// Iterates over [`Bits`] in ascending address order
+#[derive(Debug, Clone)]
 pub struct BitIterator<'a> {
     bytes: &'a [u8],
     addresses: AddressIterator,
@@ -238,10 +258,8 @@ pub struct BitIterator<'a> {
     pos: u16,
 }
 
-/// Zero-copy type used to iterate over a collection of registers
-///
-/// Values are yielded in ascending address order. See [`Indexed`] for details.
-#[derive(Debug, Copy, Clone)]
+/// Iterates over [`Registers`] in ascending address order
+#[derive(Debug, Clone)]
 pub struct RegisterIterator<'a> {
     /// the values not yet yielded
     bytes: &'a [u8],
@@ -276,14 +294,10 @@ pub(crate) fn read_counted<'a>(
     Ok(bytes)
 }
 
-impl<'a> BitIterator<'a> {
+impl<'a> Bits<'a> {
     /// The bits of `range` from `bytes`, which are exactly the ones they need
     pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            addresses: range.iter(),
-            pos: 0,
-        }
+        Self { range, bytes }
     }
 
     /// The bits of `range` from a block preceded by its byte count, as [`read_counted`] checks it
@@ -294,15 +308,35 @@ impl<'a> BitIterator<'a> {
         let bytes = read_counted(cursor, num_bytes_for_bits(range.count))?;
         Ok(Self::new(range, bytes))
     }
+
+    /// The addresses of the values
+    pub fn range(&self) -> AddressRange {
+        self.range
+    }
+
+    /// Each value with its address, from the first
+    pub fn iter(&self) -> BitIterator<'a> {
+        BitIterator {
+            bytes: self.bytes,
+            addresses: self.range.iter(),
+            pos: 0,
+        }
+    }
 }
 
-impl<'a> RegisterIterator<'a> {
+impl<'a> IntoIterator for Bits<'a> {
+    type Item = Indexed<bool>;
+    type IntoIter = BitIterator<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> Registers<'a> {
     /// The registers of `range` from `bytes`, which are exactly the ones they need
     pub(crate) fn new(range: AddressRange, bytes: &'a [u8]) -> Self {
-        Self {
-            bytes,
-            addresses: range.iter(),
-        }
+        Self { range, bytes }
     }
 
     /// The registers of `range` from a block preceded by its byte count, as [`read_counted`]
@@ -314,6 +348,28 @@ impl<'a> RegisterIterator<'a> {
         let bytes = read_counted(cursor, num_bytes_for_registers(range.count))?;
         Ok(Self::new(range, bytes))
     }
+
+    /// The addresses of the values
+    pub fn range(&self) -> AddressRange {
+        self.range
+    }
+
+    /// Each value with its address, from the first
+    pub fn iter(&self) -> RegisterIterator<'a> {
+        RegisterIterator {
+            bytes: self.bytes,
+            addresses: self.range.iter(),
+        }
+    }
+}
+
+impl<'a> IntoIterator for Registers<'a> {
+    type Item = Indexed<u16>;
+    type IntoIter = RegisterIterator<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 /// `range`, and each of its `values` on a line of its own if `level` shows them
@@ -323,7 +379,7 @@ pub(crate) fn display_block<I>(
     values: I,
 ) -> impl Display
 where
-    I: Iterator<Item: Display> + Clone,
+    I: IntoIterator<Item: Display> + Clone,
 {
     core::fmt::from_fn(move |f| {
         write!(f, "{range}")?;
@@ -343,7 +399,9 @@ impl<'a> Iterator for BitIterator<'a> {
         let address = self.addresses.next()?;
         let byte = self.bytes.get(usize::from(self.pos / 8))?;
         let value = (*byte & (1 << (self.pos % 8))) != 0;
-        self.pos = self.pos.checked_add(1)?;
+        // never wraps, since there are at most 65535 addresses, and a check here slows down the
+        // loops that copy bits
+        self.pos = self.pos.wrapping_add(1);
         Some(Indexed::new(address, value))
     }
 
@@ -907,11 +965,11 @@ mod tests {
         let block = counted(bytes);
         let mut cursor = ReadCursor::new(&block);
         check_iteration(
-            BitIterator::parse_counted(range, &mut cursor).unwrap(),
+            Bits::parse_counted(range, &mut cursor).unwrap().iter(),
             expected,
         );
         check_length_errors(bytes, |cursor| {
-            BitIterator::parse_counted(range, cursor).map(|_| ())
+            Bits::parse_counted(range, cursor).map(|_| ())
         });
     }
 
@@ -920,11 +978,11 @@ mod tests {
         let block = counted(bytes);
         let mut cursor = ReadCursor::new(&block);
         check_iteration(
-            RegisterIterator::parse_counted(range, &mut cursor).unwrap(),
+            Registers::parse_counted(range, &mut cursor).unwrap().iter(),
             expected,
         );
         check_length_errors(bytes, |cursor| {
-            RegisterIterator::parse_counted(range, cursor).map(|_| ())
+            Registers::parse_counted(range, cursor).map(|_| ())
         });
     }
 
@@ -932,7 +990,7 @@ mod tests {
     fn a_full_read_up_to_the_last_address_is_collected() {
         let range = AddressRange::try_new(0xFFFF - 124, 125).unwrap();
         let bytes: Vec<u8> = (0..125u16).flat_map(u16::to_be_bytes).collect();
-        let registers: Vec<_> = RegisterIterator::new(range, &bytes).collect();
+        let registers: Vec<_> = Registers::new(range, &bytes).iter().collect();
         let expected: Vec<_> = (0xFFFF - 124..=0xFFFF)
             .zip(0..)
             .map(Indexed::from)
@@ -1039,7 +1097,7 @@ mod tests {
                 (range, bytes) in ranges_and_bytes(1..=125, 16),
                 yielded in 0..=126usize,
             ) {
-                let mut registers = RegisterIterator::new(range, &bytes);
+                let mut registers = Registers::new(range, &bytes).iter();
                 registers.by_ref().take(yielded).for_each(drop);
                 let expected: Vec<_> = model_registers(range, &bytes)
                     .into_iter()

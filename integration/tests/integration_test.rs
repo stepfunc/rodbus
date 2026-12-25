@@ -92,8 +92,8 @@ impl RequestHandler for Handler {
         }
     }
 
-    fn write_multiple_coils(&mut self, values: WriteCoils) -> Result<(), ExceptionCode> {
-        for x in values.iterator {
+    fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
+        for x in values.iter() {
             match self.coils.get_mut(x.index as usize) {
                 Some(c) => *c = x.value,
                 None => return Err(ExceptionCode::IllegalDataAddress),
@@ -102,8 +102,8 @@ impl RequestHandler for Handler {
         Ok(())
     }
 
-    fn write_multiple_registers(&mut self, values: WriteRegisters) -> Result<(), ExceptionCode> {
-        for x in values.iterator {
+    fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
+        for x in values.iter() {
             match self.holding_registers.get_mut(x.index as usize) {
                 Some(c) => *c = x.value,
                 None => return Err(ExceptionCode::IllegalDataAddress),

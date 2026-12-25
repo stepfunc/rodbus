@@ -8,7 +8,7 @@
 //! they wait for it
 
 use crate::app::error::RequestError;
-use crate::app::types::{BitIterator, RegisterIterator};
+use crate::app::types::{Bits, Registers};
 
 /// Where the result of one request goes
 ///
@@ -35,7 +35,7 @@ pub trait Completions {
     /// The sink of a write's result
     type Sink<T: 'static>: Complete<Result<T, RequestError>>;
     /// The sink of a read of coils or discrete inputs
-    type Bits: for<'a> Complete<Result<BitIterator<'a>, RequestError>>;
+    type Bits: for<'a> Complete<Result<Bits<'a>, RequestError>>;
     /// The sink of a read of holding or input registers
-    type Registers: for<'a> Complete<Result<RegisterIterator<'a>, RequestError>>;
+    type Registers: for<'a> Complete<Result<Registers<'a>, RequestError>>;
 }

@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use std::vec;
 
 use rodbus_core::app::{
-    AddressRange, BitIterator, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange,
-    RegisterIterator, RequestError, UnitId,
+    AddressRange, Bits, Indexed, InvalidRange, Period, ReadBitsRange, ReadRegistersRange,
+    Registers, RequestError, UnitId,
 };
 use rodbus_core::client::{
     Action, Client, Complete, Completions, LimitedWrite, Request, WriteMultiple,
@@ -247,7 +247,7 @@ impl Values {
     fn print<T, I>(self, result: Result<I, RequestError>)
     where
         T: Display,
-        I: Iterator<Item = Indexed<T>>,
+        I: IntoIterator<Item = Indexed<T>>,
     {
         match result {
             Ok(values) => {
@@ -261,14 +261,14 @@ impl Values {
     }
 }
 
-impl Complete<Result<BitIterator<'_>, RequestError>> for Values {
-    fn complete(self, result: Result<BitIterator<'_>, RequestError>) {
+impl Complete<Result<Bits<'_>, RequestError>> for Values {
+    fn complete(self, result: Result<Bits<'_>, RequestError>) {
         self.print(result);
     }
 }
 
-impl Complete<Result<RegisterIterator<'_>, RequestError>> for Values {
-    fn complete(self, result: Result<RegisterIterator<'_>, RequestError>) {
+impl Complete<Result<Registers<'_>, RequestError>> for Values {
+    fn complete(self, result: Result<Registers<'_>, RequestError>) {
         self.print(result);
     }
 }

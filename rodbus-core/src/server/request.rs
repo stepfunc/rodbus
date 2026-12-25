@@ -15,7 +15,7 @@ use crate::app::types::*;
 use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::frame::{FrameHeader, FrameWriter, FunctionField};
 use crate::server::response::ReadReply;
-use crate::server::{RequestHandler, RequestKind, WriteCoils, WriteRegisters};
+use crate::server::{RequestHandler, RequestKind};
 
 use scursor::ReadCursor;
 use thiserror::Error;
@@ -34,8 +34,8 @@ pub(crate) enum Request<'a> {
 pub(crate) enum WriteRequest<'a> {
     SingleCoil(Indexed<bool>),
     SingleRegister(Indexed<u16>),
-    MultipleCoils(WriteCoils<'a>),
-    MultipleRegisters(WriteRegisters<'a>),
+    MultipleCoils(Bits<'a>),
+    MultipleRegisters(Registers<'a>),
 }
 
 impl WriteRequest<'_> {
@@ -70,10 +70,10 @@ impl<'a> Request<'a> {
                 RequestKind::WriteSingleRegister(x.index)
             }
             Request::Write(WriteRequest::MultipleCoils(x)) => {
-                RequestKind::WriteMultipleCoils(x.range)
+                RequestKind::WriteMultipleCoils(x.range())
             }
             Request::Write(WriteRequest::MultipleRegisters(x)) => {
-                RequestKind::WriteMultipleRegisters(x.range)
+                RequestKind::WriteMultipleRegisters(x.range())
             }
         }
     }
@@ -111,9 +111,11 @@ impl<'a> Request<'a> {
                 match write {
                     WriteRequest::SingleCoil(x) => writer.format(header, function, x, level),
                     WriteRequest::SingleRegister(x) => writer.format(header, function, x, level),
-                    WriteRequest::MultipleCoils(WriteCoils { range, .. })
-                    | WriteRequest::MultipleRegisters(WriteRegisters { range, .. }) => {
-                        writer.format(header, function, range, level)
+                    WriteRequest::MultipleCoils(x) => {
+                        writer.format(header, function, &x.range(), level)
+                    }
+                    WriteRequest::MultipleRegisters(x) => {
+                        writer.format(header, function, &x.range(), level)
                     }
                 }
             }
@@ -163,20 +165,16 @@ impl<'a> Request<'a> {
                 // the byte count and the length of the values, then their quantity
                 let bytes = read_counted(cursor, num_bytes_for_bits(count))?;
                 let range = LimitedRange::received(start, count, write_coils_byte_count)?.get();
-                let values = BitIterator::new(range, bytes);
-                Ok(Request::Write(WriteRequest::MultipleCoils(
-                    WriteCoils::new(range, values),
-                )))
+                let values = Bits::new(range, bytes);
+                Ok(Request::Write(WriteRequest::MultipleCoils(values)))
             }
             FunctionCode::WriteMultipleRegisters => {
                 let (start, count) = decode_range(cursor)?;
                 // the byte count and the length of the values, then their quantity
                 let bytes = read_counted(cursor, num_bytes_for_registers(count))?;
                 let range = LimitedRange::received(start, count, write_registers_byte_count)?.get();
-                let values = RegisterIterator::new(range, bytes);
-                Ok(Request::Write(WriteRequest::MultipleRegisters(
-                    WriteRegisters::new(range, values),
-                )))
+                let values = Registers::new(range, bytes);
+                Ok(Request::Write(WriteRequest::MultipleRegisters(values)))
             }
         }
     }
@@ -259,10 +257,10 @@ pub(crate) fn display_request<'a>(
             Request::Write(WriteRequest::SingleCoil(request)) => write!(f, "{request}"),
             Request::Write(WriteRequest::SingleRegister(request)) => write!(f, "{request}"),
             Request::Write(WriteRequest::MultipleCoils(items)) => {
-                write!(f, "{}", display_block(level, items.range, items.iterator))
+                write!(f, "{}", display_block(level, items.range(), *items))
             }
             Request::Write(WriteRequest::MultipleRegisters(items)) => {
-                write!(f, "{}", display_block(level, items.range, items.iterator))
+                write!(f, "{}", display_block(level, items.range(), *items))
             }
         }
     })

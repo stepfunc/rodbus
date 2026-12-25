@@ -30,7 +30,7 @@ impl<R: ReadRange, P> ReadRequest<R, P> {
 impl<R, P> ReadRequest<R, P>
 where
     R: ReadRange,
-    P: for<'a> Complete<Result<R::Iter<'a>, RequestError>>,
+    P: for<'a> Complete<Result<R::Values<'a>, RequestError>>,
 {
     pub(crate) fn serialize(&self, cursor: &mut WriteCursor) -> Result<(), FormatError> {
         self.range.addresses().serialize(cursor)
@@ -66,7 +66,7 @@ pub(super) fn log_response<I>(
     range: AddressRange,
     values: I,
 ) where
-    I: Iterator<Item: Display> + Clone,
+    I: IntoIterator<Item: Display> + Clone,
 {
     if decode.enabled() {
         let block = display_block(decode, range, values);

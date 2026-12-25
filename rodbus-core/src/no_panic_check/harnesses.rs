@@ -57,7 +57,9 @@ use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::period::Period;
 use crate::app::traits::Serialize;
-use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
+use crate::app::types::{
+    AddressRange, Bits, Indexed, ReadBitsRange, ReadRegistersRange, Registers, UnitId,
+};
 use crate::client::requests::write_multiple::{LimitedWrite, WriteMultiple};
 use crate::client::{self, Client, Complete, Completions, ReadSet, ReadSetValues};
 use crate::decode::DecodeLevel;
@@ -65,10 +67,7 @@ use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
 use crate::frame::{format, FrameHeader, FunctionField, TxId};
 use crate::server::response::ReadReply;
-use crate::server::{
-    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
-    WriteRegisters,
-};
+use crate::server::{Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units};
 
 fn input() -> Vec<u8> {
     match std::env::var_os("RODBUS_NO_PANIC_INPUT") {
@@ -164,15 +163,15 @@ impl RequestHandler for InputHandler {
         self.register(value.index).map(drop)
     }
 
-    fn write_multiple_coils(&mut self, values: WriteCoils) -> Result<(), ExceptionCode> {
-        for value in values.iterator {
+    fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
+        for value in values {
             self.bit(value.index)?;
         }
         Ok(())
     }
 
-    fn write_multiple_registers(&mut self, values: WriteRegisters) -> Result<(), ExceptionCode> {
-        for value in values.iterator {
+    fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
+        for value in values {
             self.register(value.index)?;
         }
         Ok(())
@@ -204,10 +203,11 @@ impl<T> Complete<Result<T, RequestError>> for InputSink {
 /// takes a read's result, and each value in it
 struct ValuesSink;
 
-impl<T, I: Iterator<Item = Indexed<T>>> Complete<Result<I, RequestError>> for ValuesSink {
+impl<T, I: IntoIterator<Item = Indexed<T>>> Complete<Result<I, RequestError>> for ValuesSink {
     fn complete(self, result: Result<I, RequestError>) {
         match result {
             Ok(values) => {
+                let values = values.into_iter();
                 // `collect` asks for it
                 black_box(values.size_hint());
                 for value in values {

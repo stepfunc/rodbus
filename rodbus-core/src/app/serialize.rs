@@ -264,7 +264,7 @@ mod tests {
         fn multiple_written(request: Request) -> Option<(AddressRange, Vec<Indexed<bool>>)> {
             match request {
                 Request::Write(request::WriteRequest::MultipleCoils(write)) => {
-                    Some((write.range, write.iterator.collect()))
+                    Some((write.range(), write.iter().collect()))
                 }
                 _ => None,
             }
@@ -302,7 +302,7 @@ mod tests {
         fn multiple_written(request: Request) -> Option<(AddressRange, Vec<Indexed<u16>>)> {
             match request {
                 Request::Write(request::WriteRequest::MultipleRegisters(write)) => {
-                    Some((write.range, write.iterator.collect()))
+                    Some((write.range(), write.iter().collect()))
                 }
                 _ => None,
             }

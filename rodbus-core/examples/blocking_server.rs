@@ -21,11 +21,10 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rodbus_core::app::{ExceptionCode, Indexed, UnitId};
+use rodbus_core::app::{Bits, ExceptionCode, Indexed, Registers, UnitId};
 use rodbus_core::driver::{MonotonicTime, Wait};
 use rodbus_core::server::{
-    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units, WriteCoils,
-    WriteRegisters,
+    Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units,
 };
 
 /// Where the server listens
@@ -170,23 +169,20 @@ impl RequestHandler for Device {
     }
 
     // looks the whole range up first, so a write that is refused changes nothing
-    fn write_multiple_coils(&mut self, values: WriteCoils<'_>) -> Result<(), ExceptionCode> {
-        let coils = self.coils.get_mut(values.range.to_std_range());
+    fn write_multiple_coils(&mut self, values: Bits<'_>) -> Result<(), ExceptionCode> {
+        let coils = self.coils.get_mut(values.range().to_std_range());
         let coils = coils.ok_or(ExceptionCode::IllegalDataAddress)?;
-        for (coil, value) in coils.iter_mut().zip(values.iterator) {
+        for (coil, value) in coils.iter_mut().zip(values.iter()) {
             *coil = value.value;
             println!("coil {} = {}", value.index, value.value);
         }
         Ok(())
     }
 
-    fn write_multiple_registers(
-        &mut self,
-        values: WriteRegisters<'_>,
-    ) -> Result<(), ExceptionCode> {
-        let registers = self.registers.get_mut(values.range.to_std_range());
+    fn write_multiple_registers(&mut self, values: Registers<'_>) -> Result<(), ExceptionCode> {
+        let registers = self.registers.get_mut(values.range().to_std_range());
         let registers = registers.ok_or(ExceptionCode::IllegalDataAddress)?;
-        for (register, value) in registers.iter_mut().zip(values.iterator) {
+        for (register, value) in registers.iter_mut().zip(values.iter()) {
             *register = value.value;
             println!("register {} = {}", value.index, value.value);
         }
