@@ -20,9 +20,9 @@ use crate::client::requests::read_set::ReadSetRequest;
 use crate::client::requests::write::WriteRequest;
 use crate::client::requests::write_multiple::LimitedWrite;
 use crate::client::Completions;
-use crate::decode::AppDecodeLevel;
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::driver::EndReason;
-use crate::frame::FunctionField;
+use crate::frame::{FrameHeader, FrameWriter, FunctionField};
 
 /// One request, and where its result goes
 ///
@@ -151,8 +151,8 @@ impl<S: Completions> Request<S> {
         Self::new(unit, timeout, details)
     }
 
-    /// A run of `reads`: its requests are sent in order, each with `timeout` for its response, and
-    /// the values of the whole set complete the sink together
+    /// A run of `reads`: its requests are sent in order, `timeout` is the time for the next response,
+    /// and the values of the whole set complete the sink together
     ///
     /// The first request that fails, fails the run with its error.
     pub fn read_set(
@@ -199,13 +199,28 @@ impl<S: Completions> Request<S> {
         }
     }
 
-    /// What a run of a set reads with the request after `in_flight` that wait for an answer, if there
-    /// is one. Any other request is a single frame, and has none
-    pub(super) fn block_after(&self, in_flight: u16) -> Option<Block> {
-        match &self.details {
-            RequestDetails::ReadSet(x) => x.block_after(in_flight),
-            _ => None,
+    /// Format the frame to send after `in_flight` that wait for an answer, and return its length, or
+    /// nothing if there is none: only a run of a set has more than one
+    pub(super) fn format(
+        &self,
+        in_flight: u16,
+        header: FrameHeader,
+        writer: &mut FrameWriter,
+        decode: DecodeLevel,
+    ) -> Result<Option<usize>, FormatError> {
+        let details = &self.details;
+        if in_flight == 0 {
+            let function = FunctionField::Valid(details.function());
+            return writer.format(header, function, details, decode).map(Some);
         }
+        let RequestDetails::ReadSet(run) = details else {
+            return Ok(None);
+        };
+        let Some(Block { table, range }) = run.block_after(in_flight) else {
+            return Ok(None);
+        };
+        let function = FunctionField::Valid(table.function());
+        writer.format(header, function, &range, decode).map(Some)
     }
 
     /// Whether this is a run of a set whose values nothing waits for any more. Every other request

@@ -1150,19 +1150,23 @@ mod tests {
     }
 
     // catches a set that reaches the session as another request, to another unit or with another
-    // timeout, and values that aren't the answers'
+    // timeout, values that aren't the answers', and a setting for requests in flight that is lost
     #[tokio::test(start_paused = true)]
     async fn a_set_sends_each_of_its_reads_and_returns_what_was_answered() {
         watchdog(async {
-            let (channel, mut session) = Setup::tcp().decode(decode_every_layer()).spawn();
+            let framing = ClientFraming::Tcp {
+                max_timeouts: None,
+                max_in_flight: NonZeroUsize::new(2).unwrap(),
+            };
+            let (channel, mut session) = Setup::new(framing).decode(decode_every_layer()).spawn();
             let reads = coils_then_a_register();
             let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));
             let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
                 session
                     .expect(&mbap(0, 9, &[0x01, 0x01, 0x07, 0x00, 0x02]))
                     .await;
-                session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
                 session.expect(&mbap(1, 9, &READ_REGISTER)).await;
+                session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
                 session.send(&mbap(1, 9, &register_value(0x1234))).await;
             });
             let values = result.unwrap();
@@ -1171,7 +1175,7 @@ mod tests {
             assert_eq!(values.holding_register(0x10), Some(0x1234));
             assert_eq!(values.input_register(0x10), None);
 
-            // the timeout is each read's, counted from when it was written
+            // the timeout is for the next response, counted from the one before
             let started = Instant::now();
             let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
                 session.read::<12>().await;
@@ -1183,27 +1187,6 @@ mod tests {
                 Some(RequestErrorKind::ResponseTimeout)
             );
             assert_eq!(started.elapsed(), Duration::from_millis(750 + 1500));
-        })
-        .await;
-    }
-
-    // catches a setting that doesn't reach the session
-    #[tokio::test(start_paused = true)]
-    async fn a_set_has_several_requests_in_flight_if_the_client_allows_it() {
-        watchdog(async {
-            let (channel, mut session) = Setup::new(ClientFraming::Tcp {
-                max_timeouts: None,
-                max_in_flight: NonZeroUsize::new(2).unwrap(),
-            })
-            .spawn();
-            let reads = coils_then_a_register();
-            let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));
-            let (result, ()) = tokio::join!(channel.read_set(param, &reads), async {
-                session.read::<24>().await;
-                session.send(&mbap(0, 9, &[0x01, 0x01, 0b01])).await;
-                session.send(&mbap(1, 9, &register_value(0x1234))).await;
-            });
-            assert_eq!(result.unwrap().holding_register(0x10), Some(0x1234));
         })
         .await;
     }

@@ -96,8 +96,8 @@ impl TcpClient {
 
     /// Set the maximum number of queued requests
     ///
-    /// The client sends one request at a time, and a request made while the queue is full waits
-    /// for room. Values above what the runtime supports
+    /// The client handles one request or read set at a time, and one made while the queue is full
+    /// waits for room. Values above what the runtime supports
     /// (`tokio::sync::Semaphore::MAX_PERMITS`) are treated as that maximum.
     ///
     /// Note: defaults to 16
@@ -132,8 +132,8 @@ impl TcpClient {
     /// If the server skips a request, the set fails with a response timeout. Values above 128 are
     /// treated as 128, whose responses fit in a TCP receive window of 64 KB.
     ///
-    /// When a set fails or is dropped before all its responses are in, the next request waits for
-    /// those that are still on their way.
+    /// When a set is dropped or fails, the next request waits for the responses that are still on
+    /// their way, or until one doesn't come in time. After a response timeout it goes at once.
     ///
     /// Note: defaults to 1
     #[must_use]

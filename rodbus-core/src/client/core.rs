@@ -10,14 +10,13 @@ use core::time::Duration;
 use crate::app::error::RequestErrorDetail;
 use crate::app::types::UnitId;
 use crate::client::action::{Action, Step};
-use crate::client::read_set::Block;
 use crate::client::{Completions, Request};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::fmt::Span;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::{Frame, FrameWriter, FramedReader, FunctionField, TxId};
+use crate::frame::{Frame, FrameWriter, FramedReader, TxId};
 
 /// One client session: a TCP connection, or a serial port from open to close
 ///
@@ -50,15 +49,33 @@ pub struct Client<S: Completions> {
 /// with TLS, fit in 65,535 bytes, the largest window without window scaling.
 const MAX_WINDOW: u16 = 128;
 
-/// Frames that were written and wait for an answer. They were written one after the other, so their
-/// transaction ids are the ones before the next
+/// Frames to one unit that were written and wait for an answer. They were written one after the
+/// other, so their transaction ids follow each other
 struct Sent {
     unit: UnitId,
+    /// the transaction id of the oldest, the only one an answer is accepted for
+    oldest: TxId,
     count: u16,
     timeout: Duration,
     /// when they're given up, or never when that's too far ahead to represent. It starts again at
     /// each write and each answer, so it's the time a device has for its next answer
     deadline: Option<MonotonicTime>,
+}
+
+impl Sent {
+    /// One more was written at `sent_at`
+    fn add(&mut self, sent_at: MonotonicTime) {
+        self.count = self.count.saturating_add(1);
+        self.deadline = sent_at.checked_add(self.timeout);
+    }
+
+    /// Those that still wait after the oldest was answered at `now`, if any
+    fn answered(mut self, now: MonotonicTime) -> Option<Self> {
+        self.oldest.next();
+        self.count = self.count.saturating_sub(1);
+        self.deadline = now.checked_add(self.timeout);
+        (self.count > 0).then_some(self)
+    }
 }
 
 impl<S: Completions> core::fmt::Debug for Client<S> {
@@ -71,8 +88,8 @@ impl<S: Completions> Client<S> {
     /// A session over TCP or TLS, which frames requests with MBAP headers and ends after
     /// `max_timeouts` consecutive response timeouts, if there is a limit
     ///
-    /// A run of a read set has up to `max_in_flight` of its requests in flight. Values above 128
-    /// are treated as 128.
+    /// A run of a read set has up to `max_in_flight` of its requests in flight, for a server that
+    /// answers in the order of the requests. Values above 128 are treated as 128.
     pub fn tcp(max_timeouts: Option<NonZeroUsize>, max_in_flight: NonZeroUsize) -> Self {
         let window = u16::try_from(max_in_flight.get()).unwrap_or(MAX_WINDOW);
         Self {
@@ -131,8 +148,7 @@ impl<S: Completions> Client<S> {
             return;
         };
         let in_flight = self.sent.as_ref().map_or(0, |sent| sent.count);
-        let block = request.block_after(in_flight);
-        if in_flight >= self.window || (in_flight > 0 && block.is_none()) {
+        if in_flight >= self.window {
             return;
         }
         if request.is_abandoned() {
@@ -140,19 +156,10 @@ impl<S: Completions> Client<S> {
             return;
         }
         let header = self.line.request_header(request.id, self.tx_id);
-        let formatted = transaction(self.decode, self.tx_id).in_scope(|| match block {
-            Some(Block { table, range }) => {
-                let function = FunctionField::Valid(table.function());
-                self.writer.format(header, function, &range, self.decode)
-            }
-            None => {
-                let details = &request.details;
-                let function = FunctionField::Valid(details.function());
-                self.writer.format(header, function, details, self.decode)
-            }
-        });
+        let formatted = transaction(self.decode, self.tx_id)
+            .in_scope(|| request.format(in_flight, header, &mut self.writer, self.decode));
         match formatted {
-            Ok(length) => self.staged = Some(length),
+            Ok(length) => self.staged = length,
             Err(err) => {
                 if let Some(request) = self.active.take() {
                     request.fail_in_session(err.into());
@@ -220,7 +227,7 @@ impl<S: Completions> Client<S> {
     ///
     /// Any answer, one the request refuses included, ends a run of timeouts.
     fn receive(&mut self, frame: &Frame, now: MonotonicTime) {
-        let Some(sent) = &mut self.sent else {
+        let Some(sent) = &self.sent else {
             // such as a late answer to an earlier request, whose timeout was already reported
             debug!(
                 "ignoring a frame that answers no request: {:?}",
@@ -228,7 +235,7 @@ impl<S: Completions> Client<S> {
             );
             return;
         };
-        let tx_id = self.tx_id.before(sent.count);
+        let tx_id = sent.oldest;
         let expected = self.line.request_header(sent.unit, tx_id);
         if expected.is_broadcast() || frame.header != expected {
             debug!(
@@ -237,11 +244,7 @@ impl<S: Completions> Client<S> {
             );
             return;
         }
-        sent.count = sent.count.saturating_sub(1);
-        sent.deadline = now.checked_add(sent.timeout);
-        if sent.count == 0 {
-            self.sent = None;
-        }
+        self.sent = self.sent.take().and_then(|sent| sent.answered(now));
         self.timeouts.reset();
         // a run that ended early wants no more answers
         let Some(request) = self.active.take() else {
@@ -322,16 +325,15 @@ impl<S: Completions> CoreOps for Client<S> {
         // does the turnaround delay after a broadcast, for which the timeout stands in
         let sent_at = self.line.written(length, now);
         self.reader.request_sent();
-        self.tx_id.next();
-        let timeout = request.timeout();
-        let sent = self.sent.get_or_insert(Sent {
+        let tx_id = self.tx_id.next();
+        let first = || Sent {
             unit: request.id,
+            oldest: tx_id,
             count: 0,
-            timeout,
+            timeout: request.timeout(),
             deadline: None,
-        });
-        sent.count = sent.count.saturating_add(1);
-        sent.deadline = sent_at.checked_add(timeout);
+        };
+        self.sent.get_or_insert_with(first).add(sent_at);
     }
 
     fn space(&mut self) -> &mut [u8] {

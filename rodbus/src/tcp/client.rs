@@ -689,7 +689,7 @@ mod tests {
     }
 
     // catches another default of any option but the listener: a queue of another capacity, a limit
-    // on response timeouts, more requests in flight or on connecting, another decode level or logging mode, TLS, and other retry delays or a
+    // on response timeouts or on connecting, more requests in flight, another decode level or logging mode, TLS, and other retry delays or a
     // strategy already advanced
     #[test]
     fn a_client_built_with_no_options_has_the_documented_defaults() {

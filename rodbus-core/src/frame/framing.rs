@@ -90,11 +90,6 @@ impl TxId {
         self.value = self.value.wrapping_add(1);
         TxId::new(ret)
     }
-
-    /// The id `count` before this one, which wraps from 0 to 0xFFFF
-    pub(crate) fn before(self, count: u16) -> TxId {
-        TxId::new(self.value.wrapping_sub(count))
-    }
 }
 
 impl Default for TxId {

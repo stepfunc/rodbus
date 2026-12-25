@@ -15,7 +15,7 @@ use crate::app::error::{AduParseError, InvalidRange, RequestError, RequestErrorD
 use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, UnitId};
-use crate::client::harness::{read, Harness, Reads, INSTANT, TIMED_OUT, TIMEOUT};
+use crate::client::harness::{read, tcp_client, Harness, Reads, TIMED_OUT, TIMEOUT};
 use crate::client::{Client, Recorded, Request, Results};
 use crate::driver::EndReason;
 use crate::test_support::{mbap, register_value, READ_REGISTER};
@@ -41,7 +41,7 @@ fn at_the_second_of_three_requests(runs: &Runs) -> Harness {
         .and_then(|x| x.input_registers(5, 1))
         .and_then(ReadSetBuilder::build)
         .unwrap();
-    let mut harness = Harness::new(Client::tcp(None, NonZeroUsize::MIN));
+    let mut harness = Harness::new(tcp_client());
     harness.send(run(runs, &set));
     assert_eq!(harness.take_written(), mbap(0, 1, &READ_REGISTER));
     harness.receive(&mbap(0, 1, &register_value(0x1111)));
@@ -156,7 +156,7 @@ fn a_run_sends_each_request_after_the_answer_to_the_one_before_and_completes_wit
         .and_then(ReadSetPlanner::build)
         .unwrap();
     let runs = Runs::new();
-    let mut harness = Harness::new(Client::tcp(None, NonZeroUsize::MIN));
+    let mut harness = Harness::new(tcp_client());
     harness.send(run(&runs, &set));
 
     assert_eq!(harness.take_written(), mbap(0, 1, &[1, 0, 9, 0, 2]));
@@ -186,7 +186,7 @@ fn each_run_of_a_set_has_values_of_its_own() {
         .and_then(ReadSetBuilder::build)
         .unwrap();
     let runs = Runs::new();
-    let mut harness = Harness::new(Client::tcp(None, NonZeroUsize::MIN));
+    let mut harness = Harness::new(tcp_client());
     for (tx_id, value) in [(0, 0x1111), (1, 0x2222)] {
         harness.send(run(&runs, &set));
         harness.receive(&mbap(tx_id, 1, &register_value(value)));
@@ -292,7 +292,7 @@ fn response(index: u16, tx_id: u16) -> Vec<u8> {
     }
 }
 
-// catches a window that isn't kept full or is exceeded, a request sent twice or left out, a
+// catches a response taken out of turn, a window that isn't kept full or is exceeded, a request sent twice or left out, a
 // response checked against or kept for the request sent last, and a run that completes early
 #[test]
 fn a_run_keeps_its_window_full_until_every_request_is_sent() {
@@ -311,6 +311,10 @@ fn a_run_keeps_its_window_full_until_every_request_is_sent() {
                 "{window}: {answered}"
             );
             assert!(runs.take().is_empty());
+            if answered < 4 {
+                // sent or not, it isn't the next
+                harness.receive(&response(4, 4));
+            }
             harness.receive(&response(answered, answered));
         }
         let values = runs.take().pop().unwrap().unwrap();
@@ -344,20 +348,26 @@ fn the_timeout_of_a_run_is_for_its_next_response() {
     assert_eq!(harness.take_written(), mbap(5, 2, &READ_REGISTER));
 }
 
-// catches a request sent while the server is still busy with a run that failed, a wait whose
-// deadline a response doesn't start again, and one that never ends
+// catches a run that goes on after it was dropped, a request sent while the server is still busy
+// with a run that ended early, a wait whose deadline a response doesn't start again, and one that
+// never ends
 #[test]
-fn a_request_after_a_run_that_failed_waits_for_the_responses_on_their_way() {
+fn a_request_after_a_run_that_ended_early_waits_for_the_responses_on_their_way() {
     const ALMOST: Duration = Duration::from_millis(999);
-    for answered in [true, false] {
+    for (dropped, answered) in [(false, true), (false, false), (true, true)] {
         let (runs, reads) = (Runs::new(), Reads::new());
         let mut harness = windowed(3, None);
         harness.send(run(&runs, &five_requests()));
         harness.send(read(&reads, 2));
         harness.take_written();
 
-        harness.receive(&mbap(0, 1, &[0x81, 0x02]));
-        assert_eq!(runs.take().len(), 1);
+        if dropped {
+            runs.abandon();
+            harness.receive(&response(0, 0));
+        } else {
+            harness.receive(&mbap(0, 1, &[0x81, 0x02]));
+            assert_eq!(runs.take().len(), 1);
+        }
         harness.advance(ALMOST);
         harness.receive(&response(1, 1));
         harness.advance(ALMOST);
@@ -372,26 +382,18 @@ fn a_request_after_a_run_that_failed_waits_for_the_responses_on_their_way() {
     }
 }
 
-// catches ids compared or counted back without wrapping
+// catches a window without a limit, or with another than documented
 #[test]
-fn a_run_continues_across_the_last_transaction_id() {
-    let (runs, reads) = (Runs::new(), Reads::new());
-    let mut harness = windowed(4, None);
-    for tx_id in 0..0xFFFE {
-        harness.send(read(&reads, 1));
-        harness.receive(&mbap(tx_id, 1, &register_value(0)));
-        harness.advance(INSTANT);
+fn a_run_has_at_most_128_requests_in_flight() {
+    let builder = ReadSet::builder();
+    let set = (0..130)
+        .try_fold(builder, |set, address| set.coils(address, 1))
+        .and_then(ReadSetBuilder::build)
+        .unwrap();
+    let one = mbap(0, 1, &[1, 0, 0, 0, 1]).len();
+    for window in [129, usize::MAX] {
+        let mut harness = windowed(window, None);
+        harness.send(run(&Runs::new(), &set));
+        assert_eq!(harness.take_written().len(), one.saturating_mul(128));
     }
-    harness.take_written();
-    harness.send(run(&runs, &five_requests()));
-    let ids = [0xFFFE, 0xFFFF, 0, 1, 2];
-    for (index, tx_id) in (0..).zip(ids) {
-        harness.receive(&response(index, tx_id));
-    }
-    let expected: Vec<_> = (0..)
-        .zip(ids)
-        .map(|(index, tx_id)| request(index, tx_id))
-        .collect();
-    assert_eq!(harness.take_written(), expected.concat());
-    runs.take().pop().unwrap().unwrap();
 }

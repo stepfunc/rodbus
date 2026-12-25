@@ -9,6 +9,7 @@
 //! when a test advances it
 
 use alloc::collections::VecDeque;
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use crate::app::error::{RequestError, RequestErrorDetail};
@@ -49,6 +50,11 @@ pub(super) fn read_within(reads: &Reads, unit: u8, timeout: Period) -> Request<R
 /// [`read_within`] with [`TIMEOUT`]
 pub(super) fn read(reads: &Reads, unit: u8) -> Request<Recorded> {
     read_within(reads, unit, Period::saturating(TIMEOUT))
+}
+
+/// A session over TCP without a limit on timeouts, which has one request in flight
+pub(super) fn tcp_client() -> Client<Recorded> {
+    Client::tcp(None, NonZeroUsize::MIN)
 }
 
 /// A client core, the requests queued for it, the bytes it wrote, and the time
