@@ -43,7 +43,7 @@ impl<'a> Session<'a> {
         Self {
             case,
             model: Model::new(case),
-            peer: Peer::new(case.link, &case.says),
+            peer: Peer::new(case),
             now: at(case.opened),
             asked: case.asked.iter(),
             sinks: None,
@@ -169,9 +169,9 @@ impl<'a> Session<'a> {
         self.peer.reply(&sent, sent_at);
     }
 
-    /// The application's next request, once there is room for it
+    /// The application's next request, once there is room for it and what the peer sent first was read
     fn next_request(&mut self) -> Option<Request<Recorded>> {
-        if !self.model.is_idle() {
+        if !self.model.is_idle() || self.peer.speaks_first() {
             return None;
         }
         let Asked {
