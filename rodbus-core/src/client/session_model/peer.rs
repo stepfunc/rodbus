@@ -14,10 +14,11 @@ use core::time::Duration;
 
 use alloc::collections::VecDeque;
 
+use super::cases::Case;
 use super::messages::{answer, exception, words};
 use super::model::{Arrival, Partial, Sent};
 use crate::driver::MonotonicTime;
-use crate::test_support::{frame, plus, Link};
+use crate::test_support::{at, frame, plus, Link};
 
 /// How long before its deadline the earliest answer around it comes
 const BEFORE_DEADLINE: Duration = Duration::from_millis(45);
@@ -36,8 +37,8 @@ pub(super) enum What {
     Exception(u8),
     /// The answer to a request with another function
     OtherFunction,
-    /// An answer with other values from another unit
-    OtherUnit,
+    /// An answer with other values from this unit, which may be the request's
+    FromUnit(u8),
     /// An answer with other values and a transaction id this far from the request's
     OtherTx(u16),
     /// Bytes that are no frame: over TCP a bad header, which ends the session, over RTU this much noise
@@ -82,20 +83,36 @@ pub(super) struct Peer<'a> {
 }
 
 impl<'a> Peer<'a> {
-    pub(super) fn new(link: Link, says: &'a [Vec<Say>]) -> Self {
-        Self {
-            link,
-            says,
+    /// The peer of `case`, which may send something before it gets a frame
+    pub(super) fn new(case: &'a Case) -> Self {
+        let mut peer = Self {
+            link: case.link,
+            says: &case.says,
             frames: 0,
             wire: VecDeque::new(),
+        };
+        if let Some(say) = &case.first {
+            let request = Sent {
+                tx_id: 0,
+                unit: 1,
+                timeout: Duration::ZERO,
+                pdu: words(3, 0, 1),
+            };
+            peer.say(say, at(case.opened), &request);
         }
+        peer
+    }
+
+    /// Whether something is on its way that it sent before it got a frame
+    pub(super) fn speaks_first(&self) -> bool {
+        self.frames == 0 && !self.wire.is_empty()
     }
 
     /// Reply to the frame `sent` at `sent_at`
     pub(super) fn reply(&mut self, sent: &Sent, sent_at: MonotonicTime) {
         let says = self.says.iter().cycle().nth(self.frames.into()).unwrap();
         self.frames = self.frames.wrapping_add(1);
-        let around_deadline = sent.timeout.checked_sub(BEFORE_DEADLINE).unwrap();
+        let around_deadline = sent.timeout.saturating_sub(BEFORE_DEADLINE);
         let mut time = sent_at;
         for say in says {
             time = match say.when {
@@ -119,7 +136,7 @@ impl<'a> Peer<'a> {
                 let other = if sent.pdu[0] == 6 { 5 } else { 6 };
                 (sent.tx_id, sent.unit, words(other, 0, 0))
             }
-            What::OtherUnit => (sent.tx_id, sent.unit ^ 2, wrong),
+            What::FromUnit(unit) => (sent.tx_id, unit, wrong),
             What::OtherTx(by) => (sent.tx_id.wrapping_add(by), sent.unit, wrong),
             What::Garbage(count) => {
                 return match self.link {

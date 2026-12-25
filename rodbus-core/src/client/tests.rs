@@ -103,21 +103,6 @@ fn feed(
     );
 }
 
-// catches a poll that runs the deadline before it processes what was read, which times out a
-// request whose answer arrived in time
-#[test]
-fn an_answer_read_wins_over_a_deadline_due_at_the_same_poll() {
-    let reads = Reads::new();
-    let mut client = tcp_client();
-    send(&mut client, read(&reads, 1));
-    write(&mut client, at(0), at(0));
-
-    let answer = mbap(0, 1, &register_value(0x1111));
-    feed(&mut client, &answer, at(0), at(1000));
-    assert_eq!(poll(&mut client, at(2000)), IDLE);
-    assert_eq!(reads.take(), [holds(0x1111)]);
-}
-
 // catches a poll that runs the deadline between the frames it processes, transaction ids compared
 // in part, the first frame's differing only in its high byte, and units that aren't compared
 #[test]

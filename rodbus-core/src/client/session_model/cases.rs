@@ -39,6 +39,8 @@ pub(super) struct Case {
     pub(super) first_tx_id: Option<u16>,
     /// when the port opened, in ms
     pub(super) opened: u64,
+    /// what the peer sends before the first request is made
+    pub(super) first: Option<Say>,
     pub(super) asked: Vec<Asked>,
     /// what the peer sends for each frame, starting over when they run out
     pub(super) says: Vec<Vec<Say>>,
@@ -65,9 +67,12 @@ pub(super) fn case(link: Link) -> impl Strategy<Value = Case> {
         prop_oneof![2 => Just(0), 1 => 0..10u64, 1 => 0..70u64],
         prop_oneof![Just(0), 0..350u64],
     );
-    let asked = prop::collection::vec(asked(), 1..=6);
+    let asked = (
+        prop::option::weighted(0.3, say()),
+        prop::collection::vec(asked(), 1..=6),
+    );
     let says = prop::collection::vec(says(), 1..=12);
-    (session, pace, asked, says).prop_map(move |(session, pace, asked, says)| {
+    (session, pace, asked, says).prop_map(move |(session, pace, (first, asked), says)| {
         let (asks_with_reads, late, writing) = pace;
         let (window, max_timeouts, first_tx_id, opened, end) = session;
         Case {
@@ -76,6 +81,7 @@ pub(super) fn case(link: Link) -> impl Strategy<Value = Case> {
             max_timeouts: max_timeouts.and_then(NonZeroUsize::new),
             first_tx_id,
             opened,
+            first,
             asked,
             says: says.concat(),
             asks_with_reads,
@@ -97,7 +103,7 @@ fn end_reason() -> impl Strategy<Value = EndReason> {
 fn asked() -> impl Strategy<Value = Asked> {
     (
         prop::sample::select(vec![0, 1, 1, 1, 255]),
-        prop::sample::select(vec![200, 1000]),
+        prop::sample::select(vec![1, 200, 200, 1000]),
         ask(),
         prop::option::weighted(0.3, prop_oneof![Just(0), 1..6usize]),
     )
@@ -114,10 +120,15 @@ fn ask() -> impl Strategy<Value = Ask> {
         3 => block().prop_map(Ask::Read),
         1 => any::<(u16, bool)>().prop_map(|(index, on)| Ask::WriteCoil(index, on)),
         1 => any::<(u16, u16)>().prop_map(|(index, value)| Ask::WriteRegister(index, value)),
-        1 => values(1..=20).prop_map(|(start, coils)| Ask::WriteCoils(start, coils)),
-        1 => values(1..=20).prop_map(|(start, registers)| Ask::WriteRegisters(start, registers)),
+        1 => several().prop_map(|(start, coils)| Ask::WriteCoils(start, coils)),
+        1 => several().prop_map(|(start, registers)| Ask::WriteRegisters(start, registers)),
         5 => run(),
     ]
+}
+
+/// The values of a write of several, which may be one
+fn several<T: Arbitrary + Clone>() -> impl Strategy<Value = (u16, Vec<T>)> {
+    prop_oneof![values(1..=1), values(2..=20)]
 }
 
 /// A few addresses of a table, or as many as one request can read
@@ -171,7 +182,7 @@ fn what() -> impl Strategy<Value = What> {
         12 => Just(What::Answer),
         4 => prop::sample::select(codes.to_vec()).prop_map(What::Exception),
         2 => Just(What::OtherFunction),
-        2 => Just(What::OtherUnit),
+        3 => prop::sample::select(vec![0, 1, 3, 255]).prop_map(What::FromUnit),
         2 => prop::sample::select(vec![1, 2, 0x100, u16::MAX]).prop_map(What::OtherTx),
         2 => (1..=5usize).prop_map(What::Garbage),
     ]
