@@ -4,7 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! RTU parsers and readers against a model of the framing
+//! RTU frames written and read, against the tests' own encoder and a model of the reader
+//!
+//! The model holds the bytes that the reader hasn't used, and says after every read what they start with.
 
 use core::time::Duration;
 
@@ -13,14 +15,10 @@ use proptest::prelude::*;
 use crate::app::function::FunctionCode;
 use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
-use crate::frame::buffer::ReadBuffer;
-use crate::frame::rtu::RtuParser;
+use crate::driver::MonotonicTime;
 use crate::frame::rtu_harness::*;
 use crate::frame::{FrameHeader, FramedReader, FunctionField};
-use crate::test_support::{split, with_crc};
-
-/// The largest RTU frame: the address, the largest PDU and the CRC
-const MAX_RTU_FRAME_LENGTH: usize = 256;
+use crate::test_support::{copy_into, split, with_crc};
 
 #[derive(Clone, Copy, Debug)]
 enum Direction {
@@ -29,10 +27,10 @@ enum Direction {
 }
 
 impl Direction {
-    fn parser(self) -> RtuParser {
+    fn reader(self, baud_rate: u32) -> FramedReader {
         match self {
-            Direction::Request => RtuParser::new_request_parser(BAUD_RATE),
-            Direction::Response => RtuParser::new_response_parser(BAUD_RATE),
+            Direction::Request => FramedReader::rtu_request(baud_rate),
+            Direction::Response => FramedReader::rtu_response(baud_rate),
         }
     }
 }
@@ -81,152 +79,164 @@ fn frame_length(pdu_length: usize) -> usize {
     pdu_length.checked_add(3).unwrap()
 }
 
-/// The fields of a parsed frame
-#[derive(Debug, PartialEq)]
-struct ParsedFrame {
-    header: FrameHeader,
-    payload: Vec<u8>,
-}
-
-/// What a parse returns
-#[derive(Debug, PartialEq)]
-enum Parsed {
-    Incomplete,
-    Frame(ParsedFrame),
-}
-
 /// What the bytes at the start of a stream are
 enum Candidate {
     /// They don't tell yet
     Incomplete,
-    /// They can't start a frame, which the first `usize` of them tell
-    Bad(usize),
+    /// They can't start a frame
+    Bad,
     /// A frame this many bytes long
-    Frame(ParsedFrame, usize),
+    Frame(usize),
 }
 
 /// What `bytes` start with, following Serial Line V1.02 2.5.1 for the frame: the address,
 /// the PDU, a CRC sent low byte first, at most 256 bytes in all
 fn candidate(direction: Direction, bytes: &[u8]) -> Candidate {
-    let Some((address, pdu)) = bytes.split_first() else {
+    let Some((_, pdu)) = bytes.split_first() else {
         return Candidate::Incomplete;
     };
-    let pdu_length = match pdu_length(direction, pdu) {
-        PduLength::Unknown => {
-            // the address and the function code
-            return Candidate::Bad(2);
-        }
+    let length = match pdu_length(direction, pdu) {
         PduLength::NeedsByteCount => return Candidate::Incomplete,
-        PduLength::Known(length) => length,
+        // the largest PDU on a serial line (Application Protocol V1.1b3 4.1)
+        PduLength::Known(length) if length <= MAX_PDU_LENGTH => frame_length(length),
+        PduLength::Unknown | PduLength::Known(_) => return Candidate::Bad,
     };
-    // the largest PDU on a serial line (Application Protocol V1.1b3 4.1)
-    if pdu_length > MAX_PDU_LENGTH {
-        // only a byte count makes a PDU that long, which tells once it arrives: after
-        // the address, the function code, and for a request the address and quantity
-        let through_byte_count = match direction {
-            Direction::Request => 7,
-            Direction::Response => 3,
-        };
-        return Candidate::Bad(through_byte_count);
-    }
-    let length = frame_length(pdu_length);
-    if bytes.len() < length {
+    let Some(frame) = bytes.get(..length) else {
         return Candidate::Incomplete;
-    }
-    let (adu, received) = bytes[..length].split_last_chunk::<2>().unwrap();
-    let received = u16::from_le_bytes(*received);
-    let expected = u16::from_le_bytes(*with_crc(adu).last_chunk().unwrap());
-    if received != expected {
-        return Candidate::Bad(length);
-    }
-    let frame = ParsedFrame {
-        header: FrameHeader::Rtu(UnitId::new(*address)),
-        payload: adu[1..].to_vec(),
     };
-    Candidate::Frame(frame, length)
+    if frame == with_crc(&frame[..length.checked_sub(2).unwrap()]) {
+        Candidate::Frame(length)
+    } else {
+        Candidate::Bad
+    }
 }
 
-/// What a reader does with a stream while the line isn't silent: it reads each frame that
-/// starts where the last ended, and drops a byte that can't start one (Serial Line V1.02
-/// 2.5.1.1, 2.5.1.2)
+/// The address and the PDU of a frame
+type Read = (FrameHeader, Vec<u8>);
+
+/// What a reader does: it reads each frame that starts where the last ended, drops a byte that can't
+/// start one (Serial Line V1.02 2.5.1.1, 2.5.1.2), and drops a partial frame once the line is silent
 struct Model {
-    /// the frames, each with the index of the last byte the reader needs to return it: the frame's last, or a later one an earlier
-    /// candidate needed to be refused
-    frames: Vec<ModelFrame>,
-    /// how many bytes it consumed
-    consumed: usize,
-    /// how many it dropped since the last frame
+    direction: Direction,
+    /// how long the line is silent then
+    silence: Duration,
+    /// the bytes read and not used yet
+    held: Vec<u8>,
+    /// when the last of them was read
+    last_read: Duration,
+    /// how many bytes were dropped since the last frame
     dropped: usize,
 }
 
-struct ModelFrame {
-    frame: ParsedFrame,
-    returned_at: usize,
+impl Model {
+    /// When the silence ends what is held
+    fn silent_at(&self) -> Option<Duration> {
+        let silent_at = self.last_read.saturating_add(self.silence);
+        (!self.held.is_empty()).then_some(silent_at)
+    }
+
+    fn expire(&mut self, now: Duration) {
+        if self.silent_at().is_some_and(|at| at <= now) {
+            self.drop_first(self.held.len());
+        }
+    }
+
+    fn drop_first(&mut self, count: usize) {
+        self.held = self.held[count..].to_vec();
+        self.dropped = self.dropped.checked_add(count).unwrap();
+    }
+
+    /// `bytes` were read by `now`. Those read after the silence don't complete what it ended
+    fn received(&mut self, bytes: &[u8], now: Duration) {
+        if !bytes.is_empty() {
+            self.expire(now);
+            self.held.extend(bytes);
+            self.last_read = now;
+        }
+    }
+
+    /// The frames held, however late they are asked for. The silence ends only what is left
+    fn frames(&mut self, now: Duration) -> Vec<Read> {
+        let mut frames = vec![];
+        loop {
+            match candidate(self.direction, &self.held) {
+                Candidate::Incomplete => {
+                    self.expire(now);
+                    return frames;
+                }
+                Candidate::Bad => self.drop_first(1),
+                Candidate::Frame(length) => {
+                    let (frame, rest) = self.held.split_at_checked(length).unwrap();
+                    let pdu = 1..length.checked_sub(2).unwrap();
+                    let header = FrameHeader::Rtu(UnitId::new(frame[0]));
+                    frames.push((header, frame[pdu].to_vec()));
+                    self.held = rest.to_vec();
+                    self.dropped = 0;
+                }
+            }
+        }
+    }
 }
 
-/// The [`Model`] of reading up to `max_frames` frames from `bytes`
-fn model(direction: Direction, bytes: &[u8], max_frames: usize) -> Model {
+/// How long the line at `baud_rate` is silent before a partial frame is dropped: 3.5 characters of 11
+/// bits, but at least 50 ms
+fn silence(baud_rate: u32) -> Duration {
+    let character = 11_000_000_000u64.checked_div(baud_rate.into()).unwrap();
+    let t3_5 = character.checked_mul(35).unwrap() / 10;
+    Duration::from_nanos(t3_5).max(Duration::from_millis(50))
+}
+
+/// Bytes that arrive together
+#[derive(Clone, Debug)]
+struct Arrival {
+    bytes: Vec<u8>,
+    /// how long after the last read they do
+    pause: Duration,
+    /// how long after that the reader is asked for frames
+    late: Duration,
+}
+
+/// Check after each read what the reader returns, how much it dropped and when it's silent
+fn check(direction: Direction, baud_rate: u32, arrivals: &[Arrival]) {
+    let mut reader = direction.reader(baud_rate);
     let mut model = Model {
-        frames: Vec::new(),
-        consumed: 0,
+        direction,
+        silence: silence(baud_rate),
+        held: vec![],
+        last_read: Duration::ZERO,
         dropped: 0,
     };
-    // how many bytes the candidates so far needed
-    let mut needed: usize = 0;
-    while model.frames.len() < max_frames {
-        match candidate(direction, &bytes[model.consumed..]) {
-            Candidate::Incomplete => break,
-            Candidate::Bad(examined) => {
-                needed = needed.max(model.consumed.checked_add(examined).unwrap());
-                model.consumed = model.consumed.checked_add(1).unwrap();
-                model.dropped = model.dropped.checked_add(1).unwrap();
-            }
-            Candidate::Frame(frame, length) => {
-                model.consumed = model.consumed.checked_add(length).unwrap();
-                needed = needed.max(model.consumed);
-                model.dropped = 0;
-                model.frames.push(ModelFrame {
-                    frame,
-                    returned_at: needed.checked_sub(1).unwrap(),
-                });
+    let mut now = Duration::ZERO;
+    for arrival in arrivals {
+        now = now.max(model.last_read.checked_add(arrival.pause).unwrap());
+        let mut rest = &arrival.bytes[..];
+        loop {
+            // as many reads as it takes
+            let count = copy_into(reader.space(), rest);
+            assert!(count > 0 || rest.is_empty(), "no space to read into");
+            reader.received(count, MonotonicTime::from_elapsed(now));
+            model.received(&rest[..count], now);
+            rest = &rest[count..];
+
+            now = now.checked_add(arrival.late).unwrap();
+            assert_eq!(frames(&mut reader, now), model.frames(now));
+            assert_eq!(dropped(&reader), model.dropped);
+            let silent_at = model.silent_at().map(MonotonicTime::from_elapsed);
+            assert_eq!(reader.silent_at(), silent_at);
+            if rest.is_empty() {
+                break;
             }
         }
     }
-    model
 }
 
-/// Checks one parse of what of `bytes` fits in a fresh buffer against the [`Model`]
-fn check(bytes: &[u8]) -> Result<(), TestCaseError> {
-    for direction in [Direction::Request, Direction::Response] {
-        let mut parser = direction.parser();
-        let mut buffer = ReadBuffer::new();
-        let taken = buffer.fill(bytes);
-        let parsed = match parser.parse(&mut buffer) {
-            None => Parsed::Incomplete,
-            Some(frame) => Parsed::Frame(ParsedFrame {
-                header: frame.header,
-                payload: frame.payload().to_vec(),
-            }),
-        };
-        let consumed = taken.checked_sub(buffer.len()).unwrap();
-        // a full frame always fits, so a buffer that holds one never waits
-        if parsed == Parsed::Incomplete {
-            prop_assert!(buffer.len() < MAX_RTU_FRAME_LENGTH, "{:?}", direction);
-        }
-
-        let model = model(direction, &bytes[..taken], 1);
-        let expected = match model.frames.into_iter().next() {
-            Some(modelled) => Parsed::Frame(modelled.frame),
-            None => Parsed::Incomplete,
-        };
-        prop_assert_eq!(
-            (parsed, consumed, parser.discarded()),
-            (expected, model.consumed, model.dropped),
-            "{:?}",
-            direction
-        );
-    }
-    Ok(())
+/// The frames that `reader` returns when it's asked `now`; an RTU reader never fails
+fn frames(reader: &mut FramedReader, now: Duration) -> Vec<Read> {
+    let now = MonotonicTime::from_elapsed(now);
+    let next = || reader.next(now, DecodeLevel::nothing()).unwrap();
+    core::iter::from_fn(next)
+        .map(|frame| (frame.header, frame.payload().to_vec()))
+        .collect()
 }
 
 /// A byte that, at a byte count's position, is often at a length boundary
@@ -265,9 +275,8 @@ fn plant_crc(direction: Direction, bytes: &mut Vec<u8>) {
 /// bytes that cover the byte count of both directions, an arbitrary tail; with a valid CRC
 /// planted where the model says the frame for `direction` ends about half the time; then
 /// often cut short
-fn frame_like() -> impl Strategy<Value = Vec<u8>> {
+fn frame_like(direction: Direction) -> impl Strategy<Value = Vec<u8>> {
     (
-        prop_oneof![Just(Direction::Request), Just(Direction::Response)],
         prop_oneof![1 => Just(0u8), 4 => any::<u8>()],
         function_code(),
         prop::array::uniform5(byte_count()),
@@ -275,7 +284,7 @@ fn frame_like() -> impl Strategy<Value = Vec<u8>> {
         any::<bool>(),
         prop_oneof![2 => Just(usize::MAX), 2 => 0usize..=8, 1 => 0usize..=300],
     )
-        .prop_map(|(direction, address, function, fields, tail, plant, cut)| {
+        .prop_map(move |(address, function, fields, tail, plant, cut)| {
             let mut bytes = vec![address, function];
             bytes.extend(fields);
             bytes.extend(tail);
@@ -287,28 +296,6 @@ fn frame_like() -> impl Strategy<Value = Vec<u8>> {
         })
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1024))]
-
-    #[test]
-    fn rtu_parsers_frame_by_the_length_the_spec_gives(bytes in frame_like()) {
-        check(&bytes)?;
-    }
-}
-
-impl Direction {
-    fn reader(self) -> FramedReader {
-        match self {
-            Direction::Request => request_reader(),
-            Direction::Response => response_reader(),
-        }
-    }
-}
-
-fn direction() -> impl Strategy<Value = Direction> {
-    prop_oneof![Just(Direction::Request), Just(Direction::Response)]
-}
-
 /// A frame to send, by its fields
 #[derive(Clone, Debug)]
 struct Record {
@@ -316,8 +303,6 @@ struct Record {
     function: u8,
     /// the PDU after the function code
     body: Vec<u8>,
-    /// where in the frame the byte count is, for a PDU whose length depends on one
-    byte_count_at: Option<usize>,
 }
 
 impl Record {
@@ -326,13 +311,6 @@ impl Record {
         let mut adu = vec![self.address, self.function];
         adu.extend(&self.body);
         with_crc(&adu)
-    }
-
-    /// The PDU: the function code and the body
-    fn pdu(&self) -> Vec<u8> {
-        let mut pdu = vec![self.function];
-        pdu.extend(&self.body);
-        pdu
     }
 
     /// How `format_rtu` is told the function code
@@ -371,7 +349,6 @@ fn request(address: u8) -> BoxedStrategy<Record> {
                 address,
                 function,
                 body: fields.to_vec(),
-                byte_count_at: None,
             }
         }),
         (
@@ -386,8 +363,6 @@ fn request(address: u8) -> BoxedStrategy<Record> {
                     address,
                     function,
                     body,
-                    // after the address, the function code, the address and quantity
-                    byte_count_at: Some(6),
                 }
             }),
     ]
@@ -403,8 +378,6 @@ fn response(address: u8) -> BoxedStrategy<Record> {
                 address,
                 function,
                 body,
-                // after the address and the function code
-                byte_count_at: Some(2),
             }
         ),
         (
@@ -415,13 +388,11 @@ fn response(address: u8) -> BoxedStrategy<Record> {
                 address,
                 function,
                 body: fields.to_vec(),
-                byte_count_at: None,
             }),
         (0x80u8..=u8::MAX, any::<u8>()).prop_map(move |(function, exception)| Record {
             address,
             function,
             body: vec![exception],
-            byte_count_at: None,
         }),
     ]
     .boxed()
@@ -434,235 +405,88 @@ fn record(direction: Direction) -> impl Strategy<Value = Record> {
     })
 }
 
-/// How a stream arrives
-#[derive(Clone, Debug)]
-enum Reads {
-    Whole,
-    ByteByByte,
-    /// in chunks of these lengths, repeated until the stream ends
-    Chunks(Vec<usize>),
-}
-
-impl Reads {
-    fn split<'a>(&self, stream: &'a [u8]) -> Vec<&'a [u8]> {
-        match self {
-            Reads::Whole => vec![stream],
-            Reads::ByteByByte => bytes_of(stream),
-            Reads::Chunks(lengths) => split(stream, lengths),
-        }
-    }
-}
-
-fn reads() -> impl Strategy<Value = Reads> {
+/// A frame, one that is cut short or has a byte changed, bytes that are none, or a read of nothing
+fn piece(direction: Direction) -> impl Strategy<Value = Vec<u8>> {
+    let frame = || record(direction).prop_map(|x| x.encode());
+    let index = any::<prop::sample::Index>;
     prop_oneof![
-        Just(Reads::Whole),
-        Just(Reads::ByteByByte),
-        prop::collection::vec(1usize..=300, 1..16).prop_map(Reads::Chunks),
+        4 => frame(),
+        1 => (frame(), index()).prop_map(|(mut frame, length)| {
+            frame.truncate(length.index(frame.len()));
+            frame
+        }),
+        1 => (frame(), index(), 1..=u8::MAX).prop_map(|(mut frame, byte, mask)| {
+            let byte = byte.index(frame.len());
+            frame[byte] ^= mask;
+            frame
+        }),
+        3 => frame_like(direction),
+        1 => prop::collection::vec(any::<u8>(), 1..=8),
+        1 => Just(vec![]),
     ]
 }
 
-/// The index of the chunk that holds the stream's byte at `index`
-fn chunk_holding(chunks: &[&[u8]], index: usize) -> usize {
-    let mut end: usize = 0;
-    chunks
-        .iter()
-        .position(|chunk| {
-            end = end.checked_add(chunk.len()).unwrap();
-            index < end
-        })
-        .unwrap()
-}
-
-/// A byte to change in one of the frames: the frame, the byte, and the bits to flip
-type Corruption = (prop::sample::Index, prop::sample::Index, u8);
-
-fn corruption() -> impl Strategy<Value = Corruption> {
-    (
-        any::<prop::sample::Index>(),
-        any::<prop::sample::Index>(),
-        1u8..=u8::MAX,
-    )
-}
-
-/// The frames of `records`, each formatted by `format_rtu`, with the corrupted one
-/// changed in a byte other than its function code and byte count, and its index
-fn formatted(records: &[Record], corruption: Option<Corruption>) -> (Vec<Vec<u8>>, Option<usize>) {
-    let mut frames: Vec<Vec<u8>> = records
-        .iter()
-        .map(|x| assert_frame_formatting(x.function_field(), &x.encode(), 0))
-        .collect();
-    let corrupted = corruption.map(|(frame, byte, mask)| {
-        let frame = frame.index(frames.len());
-        // the length doesn't depend on any of these
-        let positions: Vec<usize> = (0..frames[frame].len())
-            .filter(|x| *x != 1 && Some(*x) != records[frame].byte_count_at)
-            .collect();
-        frames[frame][*byte.get(&positions)] ^= mask;
-        frame
-    });
-    (frames, corrupted)
-}
-
-/// The payload of each frame the [`Model`] reads from `bytes`
-fn modelled_payloads(direction: Direction, bytes: &[u8]) -> Vec<Vec<u8>> {
-    model(direction, bytes, usize::MAX)
-        .frames
-        .into_iter()
-        .map(|x| x.frame.payload)
-        .collect()
-}
-
-/// Reads the [`formatted`] frames back to back, and checks the reader as
-/// [`check_stream`] does
-fn check_frames(
-    direction: Direction,
-    records: &[Record],
-    corruption: Option<Corruption>,
-    reads: &Reads,
-) -> Result<(), TestCaseError> {
-    let (frames, corrupted) = formatted(records, corruption);
-    let stream = frames.concat();
-    // the model reads every frame before the corrupted one, and with none, every frame
-    let payloads = modelled_payloads(direction, &stream);
-    let pdus: Vec<Vec<u8>> = records.iter().map(Record::pdu).collect();
-    match corrupted {
-        Some(index) => prop_assert_eq!(payloads.get(..index), pdus.get(..index)),
-        None => prop_assert_eq!(&payloads, &pdus),
-    }
-    check_stream(direction, &stream, reads)
-}
-
-/// Reads `stream` in `reads`, and checks the reader returns what the [`Model`] reads from
-/// it, each frame on the read that holds the last byte it needs, and drops as many bytes
-/// after the last
-fn check_stream(direction: Direction, stream: &[u8], reads: &Reads) -> Result<(), TestCaseError> {
-    let chunks = reads.split(stream);
-    let Model {
-        frames: modelled,
-        dropped: trailing,
-        ..
-    } = model(direction, stream, usize::MAX);
-    let expected: Vec<Outcome> = modelled
-        .into_iter()
-        .map(|x| Outcome {
-            chunk: chunk_holding(&chunks, x.returned_at),
-            header: x.frame.header,
-            payload: x.frame.payload,
-        })
-        .collect();
-    let mut reader = direction.reader();
-    let read = read_chunks_with(&mut reader, DecodeLevel::nothing(), &chunks);
-    prop_assert_eq!((read, dropped(&reader)), (expected, trailing));
-    Ok(())
-}
-
-/// Reads the [`formatted`] frames with the line silent after each, and checks the reader
-/// returns every frame but the corrupted one, and what the [`Model`] reads from that one
-/// alone, as the silence drops what is left of it
-fn check_silences(
-    direction: Direction,
-    records: &[Record],
-    corruption: Option<Corruption>,
-) -> Result<(), TestCaseError> {
-    let (frames, corrupted) = formatted(records, corruption);
-    let mut timed = Timed::new(direction.reader());
-    let mut now = Duration::ZERO;
-    let mut read = Vec::new();
-    let mut expected = Vec::new();
-    for (index, (record, frame)) in records.iter().zip(&frames).enumerate() {
-        read.extend(timed.receive(frame, now));
-        now = now.checked_add(SILENCE).unwrap();
-        if corrupted == Some(index) {
-            expected.extend(modelled_payloads(direction, frame));
-        } else {
-            expected.push(record.pdu());
-        }
-    }
-    prop_assert_eq!(read, expected);
-    Ok(())
-}
-
-fn frames() -> impl Strategy<Value = (Direction, Vec<Record>)> {
-    direction().prop_flat_map(|direction| {
-        (
-            Just(direction),
-            prop::collection::vec(record(direction), 1..=8),
-        )
+/// Pieces strung together, read one by one, a byte at a time or in any chunks
+fn chunks(direction: Direction) -> impl Strategy<Value = Vec<Vec<u8>>> {
+    let sizes = prop_oneof![
+        Just(None),
+        Just(Some(vec![1])),
+        prop::collection::vec(1..=300usize, 1..=16).prop_map(Some),
+    ];
+    (prop::collection::vec(piece(direction), 1..=6), sizes).prop_map(|(pieces, sizes)| {
+        let Some(sizes) = sizes else {
+            return pieces;
+        };
+        let stream = pieces.concat();
+        let chunks = split(&stream, &sizes);
+        chunks.into_iter().map(<[u8]>::to_vec).collect()
     })
 }
 
-/// The outcomes without the read each came on
-fn ignoring_reads(outcomes: Vec<Outcome>) -> Vec<Outcome> {
-    outcomes
-        .into_iter()
-        .map(|x| Outcome { chunk: 0, ..x })
-        .collect()
+/// Mostly nothing, or around the `silence`
+fn pause(silence: Duration) -> impl Strategy<Value = Duration> {
+    prop_oneof![
+        12 => Just(Duration::ZERO),
+        1 => Just(silence.checked_sub(TICK).unwrap()),
+        1 => Just(silence),
+        1 => Just(silence.checked_mul(2).unwrap()),
+    ]
 }
 
-/// Up to 600 bytes: arbitrary ones, or frames of either direction and arbitrary bytes
-/// strung together, often with a byte changed
-fn stream() -> impl Strategy<Value = Vec<u8>> {
-    let segment = prop_oneof![
-        record(Direction::Request).prop_map(|x| x.encode()),
-        record(Direction::Response).prop_map(|x| x.encode()),
-        prop::collection::vec(any::<u8>(), 0..=8),
-    ];
-    let strung = (
-        prop::collection::vec(segment, 0..=6),
-        prop::option::of((any::<prop::sample::Index>(), 1u8..=u8::MAX)),
-    )
-        .prop_map(|(segments, change)| {
-            let mut stream = segments.concat();
-            if let Some((byte, mask)) = change {
-                if !stream.is_empty() {
-                    let byte = byte.index(stream.len());
-                    stream[byte] ^= mask;
-                }
-            }
-            stream.truncate(600);
-            stream
-        });
-    prop_oneof![prop::collection::vec(any::<u8>(), 0..=600), strung]
-}
-
-/// Any chunking reads the same frames, and drops as many bytes after the last, as one read
-fn check_chunking(bytes: &[u8], reads: &Reads) -> Result<(), TestCaseError> {
-    for direction in [Direction::Request, Direction::Response] {
-        let read = |chunks: &[&[u8]]| {
-            let mut reader = direction.reader();
-            let outcomes = read_chunks_with(&mut reader, DecodeLevel::nothing(), chunks);
-            (ignoring_reads(outcomes), dropped(&reader))
-        };
-        prop_assert_eq!(read(&reads.split(bytes)), read(&[bytes]), "{:?}", direction);
-    }
-    Ok(())
+/// A direction, a baud rate, and what arrives
+fn streams() -> impl Strategy<Value = (Direction, u32, Vec<Arrival>)> {
+    let direction = prop_oneof![Just(Direction::Request), Just(Direction::Response)];
+    // t3.5 is more than 50 ms at the first two
+    let baud_rate = prop::sample::select(vec![300, 768, 9600, 115_200]);
+    (direction, baud_rate).prop_flat_map(|(direction, baud_rate)| {
+        let pauses = (pause(silence(baud_rate)), pause(silence(baud_rate)));
+        let pauses = prop::collection::vec(pauses, 1..=16);
+        (chunks(direction), pauses).prop_map(move |(chunks, pauses)| {
+            let arrivals = chunks.into_iter().zip(pauses.iter().cycle());
+            let arrivals = arrivals.map(|(bytes, (pause, late))| Arrival {
+                bytes,
+                pause: *pause,
+                late: *late,
+            });
+            (direction, baud_rate, arrivals.collect())
+        })
+    })
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig::with_cases(1024))]
 
+    // catches a frame read by another length than the specification gives, or lost, or read late, a byte
+    // dropped that could start one, and a silence that ends too early, too late or a whole frame
     #[test]
-    fn rtu_readers_read_generated_frames_however_they_arrive(
-        (direction, records) in frames(),
-        corruption in prop::option::of(corruption()),
-        reads in reads(),
-    ) {
-        check_frames(direction, &records, corruption, &reads)?;
+    fn any_stream_is_read_as_the_model_does((direction, baud_rate, arrivals) in streams()) {
+        check(direction, baud_rate, &arrivals);
     }
 
     #[test]
-    fn rtu_readers_recover_from_a_corrupted_frame_when_the_line_goes_silent(
-        (direction, records) in frames(),
-        corruption in prop::option::of(corruption()),
+    fn a_frame_is_written_as_its_fields_say(
+        frame in prop_oneof![record(Direction::Request), record(Direction::Response)],
     ) {
-        check_silences(direction, &records, corruption)?;
-    }
-
-    #[test]
-    fn rtu_readers_read_any_bytes_the_same_however_they_arrive(
-        bytes in stream(),
-        reads in reads(),
-    ) {
-        check_chunking(&bytes, &reads)?;
+        assert_frame_formatting(frame.function_field(), &frame.encode(), 0);
     }
 }

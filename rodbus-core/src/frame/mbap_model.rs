@@ -12,111 +12,99 @@ use scursor::WriteCursor;
 use crate::app::error::FrameParseError;
 use crate::app::function::FunctionCode;
 use crate::app::types::UnitId;
-use crate::frame::mbap::constants::{HEADER_LENGTH, MAX_FRAME_LENGTH};
 use crate::frame::mbap::format_mbap;
 use crate::frame::mbap_harness::{read_chunks, MockBody, Outcome};
 use crate::frame::{FrameHeader, FramedReader, FunctionField, TxId};
 use crate::test_support::{mbap, split};
 
+/// The transaction id, protocol id, length and unit id
+const HEADER_LENGTH: usize = 7;
+
 /// The length field of a frame carrying the largest PDU: the unit id and 253 bytes
 const LARGEST_LENGTH: u16 = 254;
 
-#[derive(Clone, Debug)]
-struct MbapFrame {
-    tx_id: u16,
-    unit: u8,
-    /// the function code and the rest of the PDU, if the frame has any
-    pdu: Option<(u8, Vec<u8>)>,
+/// Take what `held` starts with: a frame once all of it is there, or the error of a bad header
+///
+/// An unknown protocol id is refused first, then a length too big to be a frame, then a length of zero,
+/// which can't count the unit id
+fn next(held: &mut Vec<u8>) -> Option<Outcome> {
+    let [tx_high, tx_low, protocol_high, protocol_low, length_high, length_low, unit] =
+        *held.first_chunk::<HEADER_LENGTH>()?;
+    let protocol_id = u16::from_be_bytes([protocol_high, protocol_low]);
+    let length = u16::from_be_bytes([length_high, length_low]);
+    if protocol_id != 0 {
+        return Some(Outcome::Error(FrameParseError::UnknownProtocolId(
+            protocol_id,
+        )));
+    }
+    if length > LARGEST_LENGTH {
+        let error = FrameParseError::FrameLengthTooBig(length.into(), LARGEST_LENGTH.into());
+        return Some(Outcome::Error(error));
+    }
+    if length == 0 {
+        return Some(Outcome::Error(FrameParseError::MbapLengthZero));
+    }
+    // the length counts what follows it
+    let (frame, rest) = held.split_at_checked(usize::from(length).saturating_add(6))?;
+    let payload = frame[HEADER_LENGTH..].to_vec();
+    *held = rest.to_vec();
+    Some(Outcome::Frame {
+        header: FrameHeader::Tcp {
+            unit_id: UnitId::new(unit),
+            tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
+        },
+        payload,
+    })
 }
 
-impl MbapFrame {
-    fn pdu(&self) -> Vec<u8> {
-        match &self.pdu {
-            None => Vec::new(),
-            Some((function, body)) => core::iter::once(*function)
-                .chain(body.iter().copied())
-                .collect(),
+/// Check what the reader returns after each chunk, up to the first bad header, which ends the session
+fn check(stream: &[u8], sizes: &[usize]) {
+    let mut reader = FramedReader::tcp();
+    let mut held = vec![];
+    for chunk in split(stream, sizes) {
+        held.extend(chunk);
+        let mut expected = vec![];
+        while let Some(outcome) = next(&mut held) {
+            let ends = matches!(outcome, Outcome::Error(_));
+            expected.push((0, outcome));
+            if ends {
+                assert_eq!(read_chunks(&mut reader, &[chunk]), expected);
+                return;
+            }
         }
-    }
-
-    fn encode(&self) -> Vec<u8> {
-        mbap(self.tx_id, self.unit, &self.pdu())
-    }
-
-    fn read(&self) -> Outcome {
-        Outcome::Frame {
-            header: FrameHeader::Tcp {
-                unit_id: UnitId::new(self.unit),
-                tx_id: TxId::new(self.tx_id),
-            },
-            payload: self.pdu(),
-        }
+        assert_eq!(read_chunks(&mut reader, &[chunk]), expected);
     }
 }
 
-fn frame() -> impl Strategy<Value = MbapFrame> {
-    let body = prop_oneof![Just(0usize), Just(252), 0usize..=252]
-        .prop_flat_map(|len| prop::collection::vec(any::<u8>(), len));
-    (
-        any::<u16>(),
-        any::<u8>(),
-        prop::option::weighted(0.8, (any::<u8>(), body)),
-    )
-        .prop_map(|(tx_id, unit, pdu)| MbapFrame { tx_id, unit, pdu })
-}
-
-fn chunk_sizes() -> impl Strategy<Value = Vec<usize>> {
-    prop::collection::vec(prop_oneof![Just(1usize), 1usize..=300], 1..=8)
+/// The bytes after the unit id, often none or as many as there can be
+fn pdu() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![Just(0usize), Just(253), 0..=253usize]
+        .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length))
 }
 
 /// Modbus's id of zero, one whose low byte alone is zero, or any
 fn protocol_id() -> impl Strategy<Value = u16> {
-    prop_oneof![Just(0u16), Just(0x0100), any::<u16>()]
+    prop_oneof![4 => Just(0u16), 1 => Just(0x0100), 1 => any::<u16>()]
 }
 
 fn length_field() -> impl Strategy<Value = u16> {
-    prop_oneof![
-        Just(0u16),
-        Just(1),
-        Just(LARGEST_LENGTH),
-        Just(LARGEST_LENGTH.checked_add(1).unwrap()),
-        any::<u16>(),
-    ]
+    let around = LARGEST_LENGTH..=LARGEST_LENGTH.saturating_add(1);
+    prop_oneof![0..=1u16, around, any::<u16>()]
 }
 
-fn header(tx_id: u16, protocol_id: u16, length: u16, unit: u8) -> [u8; 7] {
-    let [tx_high, tx_low] = tx_id.to_be_bytes();
-    let [protocol_high, protocol_low] = protocol_id.to_be_bytes();
-    let [length_high, length_low] = length.to_be_bytes();
-    [
-        tx_high,
-        tx_low,
-        protocol_high,
-        protocol_low,
-        length_high,
-        length_low,
-        unit,
-    ]
-}
-
-/// A stream of valid frames, frame headers with any fields, and arbitrary bytes, or only
-/// arbitrary bytes
+/// A stream of frames, headers with any fields, and arbitrary bytes
 fn stream() -> impl Strategy<Value = Vec<u8>> {
     let piece = prop_oneof![
-        frame().prop_map(|frame| frame.encode()),
-        (any::<u16>(), protocol_id(), length_field(), any::<u8>()).prop_map(
-            |(tx_id, protocol, length, unit)| header(tx_id, protocol, length, unit).to_vec()
+        8 => (any::<u16>(), any::<u8>(), pdu()).prop_map(|(tx_id, unit, pdu)| mbap(tx_id, unit, &pdu)),
+        2 => (any::<u16>(), protocol_id(), length_field(), any::<u8>()).prop_map(
+            |(tx_id, protocol_id, length, unit)| {
+                let words = [tx_id, protocol_id, length].map(u16::to_be_bytes);
+                [&words.concat()[..], &[unit]].concat()
+            },
         ),
-        prop::collection::vec(any::<u8>(), 0..=16),
+        1 => prop::collection::vec(any::<u8>(), 0..=16),
     ];
-    prop_oneof![
-        prop::collection::vec(any::<u8>(), 0..=600),
-        prop::collection::vec(piece, 0..=8).prop_map(|pieces| {
-            let mut stream = pieces.concat();
-            stream.truncate(600);
-            stream
-        }),
-    ]
+    prop::collection::vec(piece, 1..=8).prop_map(|pieces| pieces.concat())
 }
 
 /// The function field that `format_mbap` writes as `function`, if there is one
@@ -128,173 +116,36 @@ fn function_field(function: u8) -> Option<FunctionField> {
     }
 }
 
-/// `format_mbap` writes the same bytes as the test's encoder, and returns where the PDU is
-fn check_format_mbap(frame: &MbapFrame) {
-    let Some((function, body)) = &frame.pdu else {
-        return;
-    };
-    let Some(function) = function_field(*function) else {
-        return;
-    };
-    let mut buffer = [0; MAX_FRAME_LENGTH];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let pdu = format_mbap(
-        &mut cursor,
-        UnitId::new(frame.unit),
-        TxId::new(frame.tx_id),
-        function,
-        &MockBody { body },
-    )
-    .unwrap();
-    let len = cursor.position();
-    assert_eq!(&buffer[..len], frame.encode());
-    assert_eq!(pdu, HEADER_LENGTH..len);
-}
-
-/// The index of the chunk holding the byte at `offset` of the stream the chunks split
-fn chunk_holding(chunks: &[&[u8]], offset: usize) -> usize {
-    let mut end: usize = 0;
-    chunks
-        .iter()
-        .position(|chunk| {
-            end = end.checked_add(chunk.len()).unwrap();
-            offset < end
-        })
-        .unwrap()
-}
-
-/// Reading the frames, written in chunks of the given sizes, gives each frame on the
-/// chunk holding its last byte
-fn check_reads_frames(reader: &mut FramedReader, frames: &[MbapFrame], sizes: &[usize]) {
-    let stream: Vec<u8> = frames.iter().flat_map(MbapFrame::encode).collect();
-    let chunks = split(&stream, sizes);
-    let mut end: usize = 0;
-    let expected: Vec<(usize, Outcome)> = frames
-        .iter()
-        .map(|frame| {
-            end = end.checked_add(frame.encode().len()).unwrap();
-            let last = end.checked_sub(1).unwrap();
-            (chunk_holding(&chunks, last), frame.read())
-        })
-        .collect();
-    assert_eq!(read_chunks(reader, &chunks), expected);
-}
-
-/// What the reader produces for the frame header, with this much of the body after it.
-///
-/// It refuses an unknown protocol id first, then a length too big to be a frame, then a
-/// length of zero, which can't count the unit id; otherwise it reads a frame whose PDU is
-/// the rest of the length, once all of it has arrived. A refused header ends the
-/// session, so how much of the stream it consumed isn't pinned.
-fn check_header(header: [u8; 7], split_at: usize, body: &[u8], next: &MbapFrame) {
-    let [_, _, protocol_high, protocol_low, length_high, length_low, _] = header;
-    let protocol_id = u16::from_be_bytes([protocol_high, protocol_low]);
-    let length = u16::from_be_bytes([length_high, length_low]);
-    let refused = if protocol_id != 0 {
-        Some(FrameParseError::UnknownProtocolId(protocol_id))
-    } else if length > LARGEST_LENGTH {
-        Some(FrameParseError::FrameLengthTooBig(
-            length.into(),
-            LARGEST_LENGTH.into(),
-        ))
-    } else if length == 0 {
-        Some(FrameParseError::MbapLengthZero)
-    } else {
-        None
-    };
-
-    let (first, second) = header.split_at_checked(split_at).unwrap();
-    let mut chunks = vec![first, second];
-    let mut reader = FramedReader::tcp();
-    match refused {
-        Some(error) => {
-            assert_eq!(
-                read_chunks(&mut reader, &chunks),
-                [(1, Outcome::Error(error))]
-            );
-        }
-        None => {
-            let pdu_length = usize::from(length).checked_sub(1).unwrap();
-            let pdu = &body[..pdu_length];
-            // all but the last byte of the PDU, then the last byte
-            if let Some((last, rest)) = pdu.split_last() {
-                chunks.push(rest);
-                chunks.push(core::slice::from_ref(last));
-            }
-            let [tx_high, tx_low, _, _, _, _, unit] = header;
-            let frame = Outcome::Frame {
-                header: FrameHeader::Tcp {
-                    unit_id: UnitId::new(unit),
-                    tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
-                },
-                payload: pdu.to_vec(),
-            };
-            let last = chunks.len().checked_sub(1).unwrap();
-            assert_eq!(read_chunks(&mut reader, &chunks), [(last, frame)]);
-        }
-    }
-
-    // the reader starts over after the frame
-    check_reads_frames(&mut reader, core::slice::from_ref(next), &[usize::MAX]);
-}
-
-/// Reading the stream in chunks gives what reading it at once does, each frame or error
-/// on the chunk holding its last byte
-fn check_chunking_doesnt_matter(stream: &[u8], sizes: &[usize]) {
-    let at_once = read_chunks(&mut FramedReader::tcp(), &[stream]);
-    let chunks = split(stream, sizes);
-    let mut end: usize = 0;
-    let expected: Vec<(usize, Outcome)> = at_once
-        .into_iter()
-        .map(|(chunk, outcome)| {
-            assert_eq!(chunk, 0);
-            let len = match &outcome {
-                Outcome::Frame { payload, .. } => payload.len(),
-                Outcome::Error(_) => 0,
-            };
-            end = end
-                .checked_add(HEADER_LENGTH)
-                .and_then(|end| end.checked_add(len))
-                .unwrap();
-            let last = end.checked_sub(1).unwrap();
-            (chunk_holding(&chunks, last), outcome)
-        })
-        .collect();
-    assert_eq!(read_chunks(&mut FramedReader::tcp(), &chunks), expected);
-}
-
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig::with_cases(1024))]
 
+    // catches a header that's refused too early, too late or for the wrong field, a length that's off by
+    // one, and a frame that's lost, or read before or after the read that completes it
     #[test]
-    fn reads_frames_however_the_stream_is_chunked(
-        frames in prop::collection::vec(frame(), 1..=8),
-        sizes in chunk_sizes(),
-    ) {
-        for frame in &frames {
-            check_format_mbap(frame);
-        }
-        check_reads_frames(&mut FramedReader::tcp(), &frames, &sizes);
-    }
-
-    #[test]
-    fn validates_the_header_before_reading_the_pdu(
-        tx_id in any::<u16>(),
-        protocol_id in protocol_id(),
-        length in length_field(),
-        unit in any::<u8>(),
-        split_at in 1usize..HEADER_LENGTH,
-        body in prop::collection::vec(any::<u8>(), 253),
-        next in frame(),
-    ) {
-        check_header(header(tx_id, protocol_id, length, unit), split_at, &body, &next);
-    }
-
-    #[test]
-    fn any_stream_reads_the_same_in_chunks_as_at_once(
+    fn any_stream_is_read_as_its_headers_say(
         stream in stream(),
-        sizes in chunk_sizes(),
+        sizes in prop::collection::vec(prop_oneof![Just(1), 1..=300usize], 1..=8),
     ) {
-        check_chunking_doesnt_matter(&stream, &sizes);
+        check(&stream, &sizes);
+    }
+
+    #[test]
+    fn a_frame_is_written_as_its_fields_say(
+        tx_id in any::<u16>(),
+        unit in any::<u8>(),
+        function in any::<u8>().prop_filter_map("no response has it", |x| Some((x, function_field(x)?))),
+        body in prop_oneof![Just(0), Just(252), 0..=252usize]
+            .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length)),
+    ) {
+        let (code, function) = function;
+        let mut buffer = [0; 260];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let body = &body[..];
+        let (unit_id, tx) = (UnitId::new(unit), TxId::new(tx_id));
+        let pdu = format_mbap(&mut cursor, unit_id, tx, function, &MockBody { body }).unwrap();
+        let length = cursor.position();
+        let frame = mbap(tx_id, unit, &[&[code], body].concat());
+        prop_assert_eq!(&buffer[..length], frame);
+        prop_assert_eq!(pdu, HEADER_LENGTH..length);
     }
 }

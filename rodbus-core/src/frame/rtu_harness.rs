@@ -16,7 +16,6 @@ use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
 use crate::frame::rtu::format_rtu;
-use crate::frame::timing::MIN_RTU_SILENCE;
 use crate::frame::{Frame, FrameHeader, FrameParser, FramedReader, FunctionField};
 use crate::test_support::read_frames;
 
@@ -27,7 +26,7 @@ pub(super) const UNIT_ID: u8 = 0x2A;
 pub(super) const BAUD_RATE: u32 = 9600;
 
 /// How long the line is silent before a reader at [`BAUD_RATE`] drops a partial frame
-pub(super) const SILENCE: Duration = MIN_RTU_SILENCE;
+pub(super) const SILENCE: Duration = Duration::from_millis(50);
 
 /// A read response that announces more bytes than ever arrive
 pub(super) const STALLED: [u8; 3] = [UNIT_ID, 0x03, 0xFB];
