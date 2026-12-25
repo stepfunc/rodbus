@@ -116,6 +116,13 @@ fn function_field(function: u8) -> Option<FunctionField> {
     }
 }
 
+/// Every function code that a frame is written with
+fn function_codes() -> Vec<u8> {
+    (0..=u8::MAX)
+        .filter(|code| function_field(*code).is_some())
+        .collect()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
@@ -133,11 +140,11 @@ proptest! {
     fn a_frame_is_written_as_its_fields_say(
         tx_id in any::<u16>(),
         unit in any::<u8>(),
-        function in any::<u8>().prop_filter_map("no response has it", |x| Some((x, function_field(x)?))),
+        code in prop::sample::select(function_codes()),
         body in prop_oneof![Just(0), Just(252), 0..=252usize]
             .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length)),
     ) {
-        let (code, function) = function;
+        let function = function_field(code).unwrap();
         let mut buffer = [0; 260];
         let mut cursor = WriteCursor::new(&mut buffer);
         let body = &body[..];
