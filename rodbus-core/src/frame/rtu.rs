@@ -826,32 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_frame_after_bytes_that_cant_start_one() {
-        // the unit id isn't a function code, so each byte before the frame is dropped on its own
-        let garbage = [UNIT_ID; 3];
-        let readers: [(NewReader, &[u8]); 2] = [
-            (request_reader, READ_COILS_REQUEST),
-            (response_reader, READ_COILS_RESPONSE),
-        ];
-        for (new_reader, frame) in readers {
-            let stream = [garbage.as_slice(), frame].concat();
-            // in one read, the parse that drops the bytes also finds the frame
-            let mut reader = new_reader();
-            assert_eq!(
-                read_chunks_with(&mut reader, DecodeLevel::nothing(), &[&stream]),
-                [frame_on(0, frame)]
-            );
-            assert_eq!(dropped(&reader), 0);
-            assert_eq!(
-                read_chunks(new_reader(), &bytes_of(&stream)),
-                [frame_on(last_index(&stream), frame)]
-            );
-
-            assert_eq!(dropped_from(new_reader, &[&garbage]), 2);
-        }
-    }
-
-    #[test]
     fn drops_a_byte_for_a_response_byte_count_past_the_largest_pdu() {
         let too_big = DiscardReason::TooLong(MAX_PDU_LENGTH + 1);
         for function in READ_FUNCTION_CODES {
@@ -904,33 +878,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_bytes_after_a_good_frame() {
-        let mut bad = READ_COILS_REQUEST.to_vec();
-        bad[6..].fill(0xFF);
-        let stream: Vec<u8> = WRITE_SINGLE_COIL_REQUEST
-            .iter()
-            .chain(&bad)
-            .copied()
-            .collect();
-        assert_eq!(
-            read_chunks(request_reader(), &[&stream]),
-            [frame_on(0, WRITE_SINGLE_COIL_REQUEST)]
-        );
-
-        let mut unknown = WRITE_SINGLE_COIL_REQUEST.to_vec();
-        unknown.extend([UNIT_ID, 0x07]);
-        let mut reader = request_reader();
-        assert_eq!(
-            read_chunks_with(&mut reader, DecodeLevel::nothing(), &bytes_of(&unknown)),
-            [frame_on(
-                WRITE_SINGLE_COIL_REQUEST.len() - 1,
-                WRITE_SINGLE_COIL_REQUEST
-            )]
-        );
-        assert_eq!(dropped(&reader), 1);
-    }
-
-    #[test]
     fn the_count_of_dropped_bytes_saturates() {
         let mut parser = RtuParser::new_request_parser(BAUD_RATE);
         let reason = DiscardReason::Silence;
@@ -953,17 +900,6 @@ mod tests {
         assert_eq!(
             timed.receive(rest, SILENCE * 2 - TICK),
             [pdu(READ_COILS_RESPONSE)]
-        );
-        assert_eq!(timed.dropped(), 0);
-    }
-
-    #[test]
-    fn bytes_that_arrive_before_the_silence_ends_join_the_partial_frame() {
-        let mut timed = Timed::stalled(response_reader());
-        // the stalled frame announces more bytes than this frame has, so it takes them all
-        assert_eq!(
-            timed.receive(READ_COILS_RESPONSE, SILENCE - TICK),
-            Vec::<Vec<u8>>::new()
         );
         assert_eq!(timed.dropped(), 0);
     }
@@ -1014,23 +950,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_read_and_the_partial_frame_after_it_is_kept() {
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(
-                &[READ_COILS_RESPONSE, &EXCEPTION_RESPONSE[..2]].concat(),
-                Duration::ZERO
-            ),
-            [pdu(READ_COILS_RESPONSE)]
-        );
-        assert_eq!(
-            timed.receive(&EXCEPTION_RESPONSE[2..], Duration::ZERO),
-            [pdu(EXCEPTION_RESPONSE)]
-        );
-        assert_eq!(timed.dropped(), 0);
-    }
-
-    #[test]
     fn the_silence_drops_everything_buffered_even_a_frame_inside_a_partial_one() {
         let mut timed = Timed::new(response_reader());
         // the frame arrives before the line goes silent, behind bytes that announce a longer one
@@ -1066,26 +985,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_at_a_low_baud_rate_waits_for_its_longer_silence() {
-        // t3.5 at 300 baud is longer than the shortest silence
-        let silence = Duration::from_nanos(128_333_331);
-        let mut timed = Timed::stalled(FramedReader::rtu_response(300));
-        timed.assert_dropped_at(silence, STALLED.len());
-    }
-
-    #[test]
-    fn an_empty_buffer_waits_without_a_deadline() {
-        let mut timed = Timed::new(response_reader());
-        assert_eq!(
-            timed.receive(READ_COILS_RESPONSE, Duration::ZERO),
-            [pdu(READ_COILS_RESPONSE)]
-        );
-        timed.assert_silent_at(None);
-        timed.wait(SILENCE * 100);
-        assert_eq!(timed.dropped(), 0);
-    }
-
-    #[test]
     fn decoding_does_not_change_what_is_read() {
         let decode_level = DecodeLevel::new(AppDecodeLevel::Values, FrameDecodeLevel::Payload);
         for frame in request_frames() {
@@ -1099,20 +998,6 @@ mod tests {
                 read_chunks_with(&mut response_reader(), decode_level, &[&frame]),
                 [frame_on(0, &frame)]
             );
-        }
-    }
-
-    #[test]
-    fn can_format_request_frames() {
-        for (fc, request) in ALL_REQUESTS {
-            assert_frame_formatting(FunctionField::Valid(*fc), request, 0);
-        }
-    }
-
-    #[test]
-    fn can_format_response_frames() {
-        for (fc, response) in ALL_RESPONSES {
-            assert_frame_formatting(FunctionField::Valid(*fc), response, 0);
         }
     }
 

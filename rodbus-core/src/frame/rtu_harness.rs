@@ -182,14 +182,11 @@ impl<'a> Serialize for MockMessage<'a> {
     }
 }
 
-/// Formats `frame`'s unit id, function and body after `offset` bytes, checks the bytes written
-/// and where the PDU is, and returns the bytes written
-pub(super) fn assert_frame_formatting(
-    function: FunctionField,
-    frame: &[u8],
-    offset: usize,
-) -> Vec<u8> {
-    let mut buffer: [u8; 300] = [0; 300];
+/// Formats `frame`'s unit id, function and body after `offset` bytes, and checks the bytes written
+/// and where the PDU is
+pub(super) fn assert_frame_formatting(function: FunctionField, frame: &[u8], offset: usize) {
+    // whatever was there is overwritten
+    let mut buffer: [u8; 300] = [0xA5; 300];
     let mut cursor = WriteCursor::new(&mut buffer);
     cursor.skip(offset).unwrap();
     let msg = MockMessage { frame };
@@ -201,5 +198,4 @@ pub(super) fn assert_frame_formatting(
         pdu,
         offset.checked_add(1).unwrap()..end.checked_sub(2).unwrap()
     );
-    buffer[offset..end].to_vec()
 }

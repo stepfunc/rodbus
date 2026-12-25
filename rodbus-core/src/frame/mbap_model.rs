@@ -23,68 +23,87 @@ const HEADER_LENGTH: usize = 7;
 /// The length field of a frame carrying the largest PDU: the unit id and 253 bytes
 const LARGEST_LENGTH: u16 = 254;
 
-/// Take what `held` starts with: a frame once all of it is there, or the error of a bad header
-///
-/// An unknown protocol id is refused first, then a length too big to be a frame, then a length of zero,
-/// which can't count the unit id
-fn next(held: &mut Vec<u8>) -> Option<Outcome> {
-    let [tx_high, tx_low, protocol_high, protocol_low, length_high, length_low, unit] =
-        *held.first_chunk::<HEADER_LENGTH>()?;
+/// What a stream starts with
+enum Next<'a> {
+    /// not all of a frame, or of its header
+    Incomplete,
+    /// a frame, and what follows it
+    Frame(Outcome, &'a [u8]),
+    /// a header that is refused, with an error for each thing wrong with it
+    Refused(Vec<FrameParseError>),
+}
+
+fn next(stream: &[u8]) -> Next<'_> {
+    let Some(header) = stream.first_chunk::<HEADER_LENGTH>() else {
+        return Next::Incomplete;
+    };
+    let [tx_high, tx_low, protocol_high, protocol_low, length_high, length_low, unit] = *header;
     let protocol_id = u16::from_be_bytes([protocol_high, protocol_low]);
     let length = u16::from_be_bytes([length_high, length_low]);
-    if protocol_id != 0 {
-        return Some(Outcome::Error(FrameParseError::UnknownProtocolId(
-            protocol_id,
-        )));
-    }
-    if length > LARGEST_LENGTH {
-        let error = FrameParseError::FrameLengthTooBig(length.into(), LARGEST_LENGTH.into());
-        return Some(Outcome::Error(error));
-    }
-    if length == 0 {
-        return Some(Outcome::Error(FrameParseError::MbapLengthZero));
+    let too_big = FrameParseError::FrameLengthTooBig(length.into(), LARGEST_LENGTH.into());
+    let errors = [
+        (
+            protocol_id != 0,
+            FrameParseError::UnknownProtocolId(protocol_id),
+        ),
+        (length > LARGEST_LENGTH, too_big),
+        // it can't count the unit id
+        (length == 0, FrameParseError::MbapLengthZero),
+    ];
+    let errors: Vec<_> = errors.into_iter().filter(|x| x.0).map(|x| x.1).collect();
+    if !errors.is_empty() {
+        return Next::Refused(errors);
     }
     // the length counts what follows it
-    let (frame, rest) = held.split_at_checked(usize::from(length).saturating_add(6))?;
+    let end = usize::from(length).saturating_add(6);
+    let Some((frame, rest)) = stream.split_at_checked(end) else {
+        return Next::Incomplete;
+    };
+    let header = FrameHeader::Tcp {
+        unit_id: UnitId::new(unit),
+        tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
+    };
     let payload = frame[HEADER_LENGTH..].to_vec();
-    *held = rest.to_vec();
-    Some(Outcome::Frame {
-        header: FrameHeader::Tcp {
-            unit_id: UnitId::new(unit),
-            tx_id: TxId::new(u16::from_be_bytes([tx_high, tx_low])),
-        },
-        payload,
-    })
+    Next::Frame(Outcome::Frame { header, payload }, rest)
 }
 
-/// Check what the reader returns after each chunk, up to the first bad header, which ends the session
+/// Check what the reader returns and after which chunk, up to the first bad header, which ends the
+/// session
 fn check(stream: &[u8], sizes: &[usize]) {
-    let mut reader = FramedReader::tcp();
+    let chunks = split(stream, sizes);
+    let (mut expected, mut errors) = (vec![], vec![]);
     let mut held = vec![];
-    for chunk in split(stream, sizes) {
-        held.extend(chunk);
-        let mut expected = vec![];
-        while let Some(outcome) = next(&mut held) {
-            let ends = matches!(outcome, Outcome::Error(_));
-            expected.push((0, outcome));
-            if ends {
-                assert_eq!(read_chunks(&mut reader, &[chunk]), expected);
-                return;
-            }
+    for (index, chunk) in chunks.iter().enumerate() {
+        held.extend(*chunk);
+        while let Next::Frame(frame, rest) = next(&held) {
+            expected.push((index, frame));
+            held = rest.to_vec();
         }
-        assert_eq!(read_chunks(&mut reader, &[chunk]), expected);
+        if let Next::Refused(refused) = next(&held) {
+            errors = refused
+                .into_iter()
+                .map(|x| (index, Outcome::Error(x)))
+                .collect();
+            break;
+        }
     }
+    let mut outcomes = read_chunks(&mut FramedReader::tcp(), &chunks);
+    if !errors.is_empty() {
+        // any of what is wrong with the header may be the reason
+        assert!(errors.contains(&outcomes.pop().unwrap()));
+    }
+    assert_eq!(outcomes, expected);
 }
 
-/// The bytes after the unit id, often none or as many as there can be
+/// The bytes after the unit id, often none, only a function code, or as many as there can be
 fn pdu() -> impl Strategy<Value = Vec<u8>> {
-    prop_oneof![Just(0usize), Just(253), 0..=253usize]
+    prop_oneof![Just(0usize), Just(1), Just(253), 0..=253usize]
         .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length))
 }
 
-/// Modbus's id of zero, one whose low byte alone is zero, or any
+/// Modbus's id of zero, one of whose bytes alone isn't zero, or any
 fn protocol_id() -> impl Strategy<Value = u16> {
-    prop_oneof![4 => Just(0u16), 1 => Just(0x0100), 1 => any::<u16>()]
+    prop_oneof![4 => Just(0u16), 1 => Just(1), 1 => Just(0x0100), 1 => any::<u16>()]
 }
 
 fn length_field() -> impl Strategy<Value = u16> {
@@ -107,20 +126,15 @@ fn stream() -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(piece, 1..=8).prop_map(|pieces| pieces.concat())
 }
 
-/// The function field that `format_mbap` writes as `function`, if there is one
-fn function_field(function: u8) -> Option<FunctionField> {
-    match FunctionCode::get(function) {
-        Some(code) => Some(FunctionField::Valid(code)),
-        None if function & 0x80 != 0 => Some(FunctionField::UnknownFunction(function & 0x7F)),
-        None => None,
-    }
-}
-
-/// Every function code that a frame is written with
-fn function_codes() -> Vec<u8> {
-    (0..=u8::MAX)
-        .filter(|code| function_field(*code).is_some())
-        .collect()
+/// Every function code that a frame is written with, and how `format_mbap` is told it
+fn functions() -> Vec<(u8, FunctionField)> {
+    let known = (0..0x80u8).filter_map(|code| Some((code, FunctionCode::get(code)?)));
+    let valid = known
+        .clone()
+        .map(|(code, x)| (code, FunctionField::Valid(x)));
+    let exceptions = known.map(|(code, x)| (code | 0x80, FunctionField::Exception(x)));
+    let unknown = (0..0x80u8).map(|code| (code | 0x80, FunctionField::UnknownFunction(code)));
+    valid.chain(exceptions).chain(unknown).collect()
 }
 
 proptest! {
@@ -140,12 +154,12 @@ proptest! {
     fn a_frame_is_written_as_its_fields_say(
         tx_id in any::<u16>(),
         unit in any::<u8>(),
-        code in prop::sample::select(function_codes()),
+        (code, function) in prop::sample::select(functions()),
         body in prop_oneof![Just(0), Just(252), 0..=252usize]
             .prop_flat_map(|length| prop::collection::vec(any::<u8>(), length)),
     ) {
-        let function = function_field(code).unwrap();
-        let mut buffer = [0; 260];
+        // whatever was there is overwritten
+        let mut buffer = [0xA5; 260];
         let mut cursor = WriteCursor::new(&mut buffer);
         let body = &body[..];
         let (unit_id, tx) = (UnitId::new(unit), TxId::new(tx_id));

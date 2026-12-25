@@ -17,6 +17,7 @@ use crate::app::types::UnitId;
 use crate::decode::DecodeLevel;
 use crate::driver::MonotonicTime;
 use crate::frame::rtu_harness::*;
+use crate::frame::timing_model::model_timing;
 use crate::frame::{FrameHeader, FramedReader, FunctionField};
 use crate::test_support::{copy_into, split, with_crc};
 
@@ -178,12 +179,10 @@ impl Model {
     }
 }
 
-/// How long the line at `baud_rate` is silent before a partial frame is dropped: 3.5 characters of 11
-/// bits, but at least 50 ms
+/// How long the line at `baud_rate` is silent before a partial frame is dropped: t3.5, but at least 50 ms
 fn silence(baud_rate: u32) -> Duration {
-    let character = 11_000_000_000u64.checked_div(baud_rate.into()).unwrap();
-    let t3_5 = character.checked_mul(35).unwrap() / 10;
-    Duration::from_nanos(t3_5).max(Duration::from_millis(50))
+    let (t3_5, _) = model_timing(baud_rate);
+    t3_5.max(SILENCE)
 }
 
 /// Bytes that arrive together
@@ -341,73 +340,58 @@ fn counted_bytes(max: usize, boundaries: Vec<usize>) -> impl Strategy<Value = Ve
         })
 }
 
+/// The function code of a PDU and what follows it
+type Fields = (u8, Vec<u8>);
+
 /// The requests of Application Protocol V1.1b3 6.1-6.6, 6.11 and 6.12
-fn request(address: u8) -> BoxedStrategy<Record> {
+fn request() -> impl Strategy<Value = Fields> {
     prop_oneof![
-        (0x01u8..=0x06, prop::array::uniform4(any::<u8>())).prop_map(move |(function, fields)| {
-            Record {
-                address,
-                function,
-                body: fields.to_vec(),
-            }
-        }),
+        (0x01u8..=0x06, any::<[u8; 4]>())
+            .prop_map(|(function, fields)| (function, fields.to_vec())),
         (
             prop::sample::select(vec![0x0Fu8, 0x10]),
-            prop::array::uniform4(any::<u8>()),
+            any::<[u8; 4]>(),
             counted_bytes(0xF7, vec![0, 0xF7]),
         )
-            .prop_map(move |(function, fields, counted)| {
-                let mut body = fields.to_vec();
-                body.extend(counted);
-                Record {
-                    address,
-                    function,
-                    body,
-                }
-            }),
+            .prop_map(|(function, fields, counted)| (function, [&fields[..], &counted].concat())),
     ]
-    .boxed()
 }
 
 /// The responses of Application Protocol V1.1b3 6.1-6.6, 6.11 and 6.12, and exception
 /// responses (7)
-fn response(address: u8) -> BoxedStrategy<Record> {
+fn response() -> impl Strategy<Value = Fields> {
     prop_oneof![
-        (0x01u8..=0x04, counted_bytes(0xFB, vec![0, 0xFA, 0xFB])).prop_map(
-            move |(function, body)| Record {
-                address,
-                function,
-                body,
-            }
-        ),
+        (0x01u8..=0x04, counted_bytes(0xFB, vec![0, 0xFA, 0xFB])),
         (
             prop::sample::select(vec![0x05u8, 0x06, 0x0F, 0x10]),
-            prop::array::uniform4(any::<u8>()),
+            any::<[u8; 4]>()
         )
-            .prop_map(move |(function, fields)| Record {
-                address,
-                function,
-                body: fields.to_vec(),
-            }),
-        (0x80u8..=u8::MAX, any::<u8>()).prop_map(move |(function, exception)| Record {
-            address,
-            function,
-            body: vec![exception],
-        }),
+            .prop_map(|(function, fields)| (function, fields.to_vec())),
+        (0x80u8..=u8::MAX, any::<u8>())
+            .prop_map(|(function, exception)| (function, vec![exception])),
     ]
-    .boxed()
 }
 
 fn record(direction: Direction) -> impl Strategy<Value = Record> {
-    address().prop_flat_map(move |address| match direction {
-        Direction::Request => request(address),
-        Direction::Response => response(address),
+    let fields = match direction {
+        Direction::Request => request().boxed(),
+        Direction::Response => response().boxed(),
+    };
+    (address(), fields).prop_map(|(address, (function, body))| Record {
+        address,
+        function,
+        body,
     })
 }
 
-/// A frame, one that is cut short or has a byte changed, bytes that are none, or a read of nothing
+/// A frame, one that is cut short, has a byte changed or goes the other way, bytes that are none, or a
+/// read of nothing
 fn piece(direction: Direction) -> impl Strategy<Value = Vec<u8>> {
     let frame = || record(direction).prop_map(|x| x.encode());
+    let other = match direction {
+        Direction::Request => Direction::Response,
+        Direction::Response => Direction::Request,
+    };
     let index = any::<prop::sample::Index>;
     prop_oneof![
         4 => frame(),
@@ -420,6 +404,7 @@ fn piece(direction: Direction) -> impl Strategy<Value = Vec<u8>> {
             frame[byte] ^= mask;
             frame
         }),
+        1 => record(other).prop_map(|x| x.encode()),
         3 => frame_like(direction),
         1 => prop::collection::vec(any::<u8>(), 1..=8),
         1 => Just(vec![]),

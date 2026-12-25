@@ -37,7 +37,7 @@ fn baud_rate() -> impl Strategy<Value = u32> {
 }
 
 /// t3.5 and one character time at `baud_rate`, computed in whole nanoseconds
-fn model_timing(baud_rate: u32) -> (Duration, Duration) {
+pub(super) fn model_timing(baud_rate: u32) -> (Duration, Duration) {
     let char_time = 11_000_000_000u64.checked_div(baud_rate.into()).unwrap();
     let t3_5 = if baud_rate > 19200 {
         1_750_000
@@ -183,7 +183,7 @@ fn scaled_error(duration: Duration, baud_rate: u32, exact: u128) -> u128 {
 
 #[test]
 fn t3_5_and_a_character_are_exact_at_every_baud_rate() {
-    for baud_rate in (1..=19200).chain([19201, 38400, 115_200, u32::MAX]) {
+    for baud_rate in (1..=19200).chain([19201, 38400, 65_536, 115_200, u32::MAX]) {
         let one_ns = u128::from(baud_rate);
         // 11 bits
         let char_time = character_time(baud_rate);
