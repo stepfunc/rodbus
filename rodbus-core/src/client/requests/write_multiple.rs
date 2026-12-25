@@ -317,11 +317,11 @@ mod tests {
         );
     }
 
-    /// A start with room for this many values before the end of the addresses, and `limit` values and up
-    /// to two more
+    /// A start, often near the last address, and a few values, or about `limit` of them, or many more
     fn starts_and_values<T: Arbitrary>(limit: u16) -> impl Strategy<Value = (u16, Vec<T>)> {
         let most = usize::from(limit);
-        let count = prop_oneof![1..=20usize, most..=most.saturating_add(2)];
+        let around = most..=most.saturating_add(2);
+        let count = prop_oneof![1..=20usize, around, Just(most.saturating_add(100))];
         let values = count.prop_flat_map(|count| prop::collection::vec(any::<T>(), count));
         (prop_oneof![any::<u16>(), 0xFFF0..=u16::MAX], values)
     }
