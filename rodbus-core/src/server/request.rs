@@ -82,39 +82,39 @@ impl<'a> Request<'a> {
     /// answered with
     ///
     /// This only formats: the handler is locked, and the log doesn't need it.
-    pub(crate) fn run<H: RequestHandler + ?Sized>(
+    pub(crate) fn run<'w, H: RequestHandler + ?Sized>(
         &self,
         header: FrameHeader,
         handler: &mut H,
-        writer: &mut FrameWriter,
-    ) -> Result<Formatted, FormatError> {
+        writer: &'w mut FrameWriter,
+    ) -> Result<Formatted<'w>, FormatError> {
         let function = FunctionField::Valid(self.get_function());
         match self {
             Request::ReadCoils(range) => {
                 let bits = ReadReply::new(*range, |i| handler.read_coil(i));
-                writer.write(header, function, &bits)
+                writer.format(header, function, &bits)
             }
             Request::ReadDiscreteInputs(range) => {
                 let bits = ReadReply::new(*range, |i| handler.read_discrete_input(i));
-                writer.write(header, function, &bits)
+                writer.format(header, function, &bits)
             }
             Request::ReadHoldingRegisters(range) => {
                 let registers = ReadReply::new(*range, |i| handler.read_holding_register(i));
-                writer.write(header, function, &registers)
+                writer.format(header, function, &registers)
             }
             Request::ReadInputRegisters(range) => {
                 let registers = ReadReply::new(*range, |i| handler.read_input_register(i));
-                writer.write(header, function, &registers)
+                writer.format(header, function, &registers)
             }
             // a successful write is answered with what it wrote
             Request::Write(write) => {
                 write.execute(handler)?;
                 match write {
-                    WriteRequest::SingleCoil(x) => writer.write(header, function, x),
-                    WriteRequest::SingleRegister(x) => writer.write(header, function, x),
-                    WriteRequest::MultipleCoils(x) => writer.write(header, function, &x.range()),
+                    WriteRequest::SingleCoil(x) => writer.format(header, function, x),
+                    WriteRequest::SingleRegister(x) => writer.format(header, function, x),
+                    WriteRequest::MultipleCoils(x) => writer.format(header, function, &x.range()),
                     WriteRequest::MultipleRegisters(x) => {
-                        writer.write(header, function, &x.range())
+                        writer.format(header, function, &x.range())
                     }
                 }
             }

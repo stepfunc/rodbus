@@ -237,9 +237,7 @@ fn reply<N: Unit>(
             let ex = match unit.authorize(request.kind()) {
                 Authorization::Allow => {
                     match unit.with_handler(|handler| request.run(header, handler, writer)) {
-                        Ok(frame) => {
-                            return Ok(Some(writer.log(frame, &ReplyTo(&request), decode)))
-                        }
+                        Ok(frame) => return Ok(Some(frame.log(&ReplyTo(&request), decode))),
                         Err(FormatError::Exception(ex)) => ex,
                         Err(err) => return Err(err),
                     }
@@ -252,7 +250,7 @@ fn reply<N: Unit>(
         Err(Refusal::Exception(function, ex)) => (function, ex),
     };
     writer
-        .format(header, function.into(), &ex, decode)
+        .format_and_log(header, function.into(), &ex, decode)
         .map(Some)
 }
 
