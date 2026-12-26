@@ -20,7 +20,7 @@ use crate::app::period::Period;
 use crate::app::types::UnitId;
 use crate::client::{Action, Client, Recorded, Request};
 use crate::driver::{EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
-use crate::test_support::{at, fill, frame, plus, Link};
+use crate::test_support::{Link, at, fill, frame, plus};
 
 /// A session next to its model, with its application, its peer and its I/O loop
 pub(super) struct Session<'a> {

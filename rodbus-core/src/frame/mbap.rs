@@ -9,7 +9,7 @@ use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::{format_bytes, Frame, FrameHeader, FunctionField, PduLength, TxId};
+use crate::frame::{Frame, FrameHeader, FunctionField, PduLength, TxId, format_bytes};
 
 use core::ops::Range;
 
@@ -48,7 +48,15 @@ impl MbapParser {
     fn parse_header(
         header: [u8; constants::HEADER_LENGTH],
     ) -> Result<(FrameHeader, PduLength), FrameParseError> {
-        let [tx_id_0, tx_id_1, protocol_id_0, protocol_id_1, length_0, length_1, unit_id] = header;
+        let [
+            tx_id_0,
+            tx_id_1,
+            protocol_id_0,
+            protocol_id_1,
+            length_0,
+            length_1,
+            unit_id,
+        ] = header;
         let protocol_id = u16::from_be_bytes([protocol_id_0, protocol_id_1]);
         let length = usize::from(u16::from_be_bytes([length_0, length_1]));
 

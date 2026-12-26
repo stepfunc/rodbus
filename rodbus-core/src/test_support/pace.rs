@@ -10,7 +10,7 @@
 use core::time::Duration;
 
 use crate::driver::{Core, MonotonicTime, Read};
-use crate::test_support::{arm, copy_into, Finished};
+use crate::test_support::{Finished, arm, copy_into};
 
 /// How many polls one instant may take before the harness fails the test as a core that makes no
 /// progress: every poll that reads, handles or sends a request or writes a frame counts, and so

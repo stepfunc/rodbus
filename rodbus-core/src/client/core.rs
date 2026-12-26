@@ -16,9 +16,9 @@ use crate::client::{Active, Completions, Request, RequestDetails};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::fmt::Span;
+use crate::frame::FunctionField;
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
-use crate::frame::FunctionField;
 use crate::frame::{Frame, FrameWriter, FramedReader, TxId};
 
 /// One client session: a TCP connection, or a serial port from open to close
@@ -313,10 +313,10 @@ impl<S: Completions> Client<S> {
         if !broadcast {
             self.timeouts.increment()?;
         }
-        if let Some(request) = self.active.take() {
-            if let Err(err) = request.expire(broadcast) {
-                warn!("request error: {err}");
-            }
+        if let Some(request) = self.active.take()
+            && let Err(err) = request.expire(broadcast)
+        {
+            warn!("request error: {err}");
         }
         Ok(())
     }

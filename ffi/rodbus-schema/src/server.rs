@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::common::{CommonDefinitions, CA_CERT_PATH, TLS_FACTORY_ERRORS};
+use crate::common::{CA_CERT_PATH, CommonDefinitions, TLS_FACTORY_ERRORS};
 
 use oo_bindgen::model::*;
 
@@ -121,8 +121,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
 const RUNTIME: &str = "Runtime on which to run the server";
 const CONFIG: &str = "Configuration of the server, which is copied";
 const TLS_CONFIG: &str = "TLS configuration of the server, which is copied";
-const MAP: &str =
-    "Devices of the server. A successful start uses the map up, and one that fails leaves it as it was.";
+const MAP: &str = "Devices of the server. A successful start uses the map up, and one that fails leaves it as it was.";
 
 const START_TCP_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it.";
 

@@ -10,8 +10,8 @@ use crate::app::constants::limits::{MAX_WRITE_COILS_COUNT, MAX_WRITE_REGISTERS_C
 use crate::app::error::InvalidRange;
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::{
-    display_block, write_coils_byte_count, write_registers_byte_count, AddressRange, Bits,
-    LimitedRange, Registers,
+    AddressRange, Bits, LimitedRange, Registers, display_block, write_coils_byte_count,
+    write_registers_byte_count,
 };
 use crate::decode::AppDecodeLevel;
 
@@ -256,8 +256,8 @@ mod tests {
 
     use super::*;
     use crate::app::traits::FormatError;
-    use crate::app::types::strategies::{packed_bits, packed_registers};
     use crate::app::types::UnitId;
+    use crate::app::types::strategies::{packed_bits, packed_registers};
     use crate::client::requests::write::WriteRequest;
     use crate::client::{Recorded, RequestDetails, Results};
     use crate::decode::DecodeLevel;

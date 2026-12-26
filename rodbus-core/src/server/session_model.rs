@@ -54,7 +54,7 @@ use crate::app::function::FunctionCode;
 use crate::app::types::strategies::{packed_bits, packed_registers};
 use crate::app::types::{AddressRange, Bits, Indexed, Registers, UnitId};
 use crate::server::{Authorization, RequestHandler};
-use crate::test_support::{frame, Link};
+use crate::test_support::{Link, frame};
 
 /// How the session authorizes requests
 #[derive(Copy, Clone, Debug)]

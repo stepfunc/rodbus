@@ -4,18 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::fmt::{from_fn, Write};
+use core::fmt::{Write, from_fn};
 use core::ops::Range;
 
 use crate::app::error::FrameParseError;
-use crate::app::function::{as_exception, FunctionCode};
+use crate::app::function::{FunctionCode, as_exception};
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::{DecodeLevel, FrameDecodeLevel};
 use crate::driver::MonotonicTime;
 use crate::frame::buffer::ReadBuffer;
-use crate::frame::mbap::{display_mbap, format_mbap, MbapParser};
-use crate::frame::rtu::{display_rtu, format_rtu, DiscardReason, RtuParser};
+use crate::frame::mbap::{MbapParser, display_mbap, format_mbap};
+use crate::frame::rtu::{DiscardReason, RtuParser, display_rtu, format_rtu};
 
 use scursor::WriteCursor;
 

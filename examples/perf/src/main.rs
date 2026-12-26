@@ -10,10 +10,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 
+use rodbus::RequestError;
 use rodbus::client::*;
 use rodbus::constants::limits::MAX_READ_REGISTERS_COUNT;
 use rodbus::server::*;
-use rodbus::RequestError;
 use rodbus::*;
 
 use clap::Parser;

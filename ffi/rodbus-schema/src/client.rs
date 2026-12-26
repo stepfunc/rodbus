@@ -6,7 +6,7 @@
 
 use oo_bindgen::model::*;
 
-use crate::common::{CommonDefinitions, CA_CERT_PATH, TLS_FACTORY_ERRORS};
+use crate::common::{CA_CERT_PATH, CommonDefinitions, TLS_FACTORY_ERRORS};
 
 /// What each function that creates a client says about the state it starts in
 const CREATED_DISABLED: &str = "The client is disabled until {class:client.enable()} is called. Requests made before that fail with {enum:request_error.no_connection}, but one that is still queued at that call can be sent instead.";

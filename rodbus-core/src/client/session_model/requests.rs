@@ -8,7 +8,7 @@
 
 use alloc::collections::VecDeque;
 
-use super::messages::{words, Event};
+use super::messages::{Event, words};
 use crate::app::period::Period;
 use crate::app::types::strategies::{packed_bits, packed_registers};
 use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, UnitId};
@@ -41,11 +41,7 @@ impl Block {
 
 /// What a single coil is written as
 fn coil(on: bool) -> u16 {
-    if on {
-        0xFF00
-    } else {
-        0
-    }
+    if on { 0xFF00 } else { 0 }
 }
 
 impl Ask {

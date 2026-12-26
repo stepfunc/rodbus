@@ -159,7 +159,7 @@ mod rtu {
     use super::*;
     use crate::frame::timing::MIN_RTU_SILENCE;
     use crate::test_support::{
-        plus, rtu, CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5,
+        CHAR_TIME_AT_9600 as CHAR_TIME, READ_REGISTER, T3_5_AT_9600 as T3_5, plus, rtu,
     };
 
     /// The baud rate, at which the silence is [`MIN_RTU_SILENCE`] and t3.5 and the character time

@@ -6,7 +6,7 @@
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
-use crate::app::types::{coil_to_u16, AddressRange, Indexed, ReadBitsRange, ReadRegistersRange};
+use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, coil_to_u16};
 use crate::server::response::ReadReply;
 
 use scursor::WriteCursor;
@@ -70,10 +70,10 @@ fn write_packed_bits(
     let mut mask: u8 = 1;
     // each bit position of the bytes counted
     for _ in 0..u16::from(byte_count).saturating_mul(8) {
-        if let Some(bit) = bits.next() {
-            if bit? {
-                byte |= mask;
-            }
+        if let Some(bit) = bits.next()
+            && bit?
+        {
+            byte |= mask;
         }
         mask = mask.rotate_left(1);
         if mask == 1 {
@@ -184,11 +184,7 @@ mod tests {
 
         // MODBUS Application Protocol Specification V1.1b3 6.5
         fn value_field(value: bool) -> [u8; 2] {
-            if value {
-                [0xFF, 0x00]
-            } else {
-                [0x00, 0x00]
-            }
+            if value { [0xFF, 0x00] } else { [0x00, 0x00] }
         }
 
         fn packed(values: &[bool]) -> Vec<u8> {

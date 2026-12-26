@@ -6,7 +6,7 @@
 
 use crate::app::error::*;
 use crate::app::traits::Parse;
-use crate::app::types::{coil_from_u16, AddressRange, Indexed};
+use crate::app::types::{AddressRange, Indexed, coil_from_u16};
 
 use scursor::ReadCursor;
 

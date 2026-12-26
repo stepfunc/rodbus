@@ -12,10 +12,13 @@ use std::io::ErrorKind;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::harness::*;
+#[cfg(feature = "tls")]
+use crate::AddressRange;
+use crate::UnitId;
 use crate::common::phys::PhysLayer;
-use crate::common::test_support::{mbap, watchdog, Stop, READ_REGISTER};
+use crate::common::test_support::{READ_REGISTER, Stop, mbap, watchdog};
 use crate::decode::DecodeLevel;
-use crate::server::control::{pair, ServerObserver};
+use crate::server::control::{ServerObserver, pair};
 use crate::server::task::SessionEnd;
 #[cfg(feature = "tls")]
 use crate::server::task::{AuthorizationType, SessionTask};
@@ -24,9 +27,6 @@ use crate::server::{Authorization, AuthorizationHandler, ServerHandlerType};
 use crate::server::{RequestHandler, ServerHandlerMap};
 #[cfg(feature = "tls")]
 use crate::tcp::tls::server::RoleAuthorizer;
-#[cfg(feature = "tls")]
-use crate::AddressRange;
-use crate::UnitId;
 
 // catches a failed reply write that ends the session as anything but a write error, or that
 // lets the next pipelined request run

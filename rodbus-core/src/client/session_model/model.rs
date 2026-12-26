@@ -12,10 +12,10 @@ use core::time::Duration;
 use alloc::collections::VecDeque;
 
 use super::cases::Case;
-use super::messages::{is_write, outcome, wrote, Event};
+use super::messages::{Event, is_write, outcome, wrote};
 use crate::app::error::{FrameParseError, RequestErrorKind};
 use crate::driver::{Fault, MonotonicTime};
-use crate::test_support::{at, plus, Link, CHAR_TIME_AT_9600, T3_5_AT_9600};
+use crate::test_support::{CHAR_TIME_AT_9600, Link, T3_5_AT_9600, at, plus};
 
 /// How long the line is silent before an RTU reader at 9600 baud drops a partial frame
 const SILENCE: Duration = Duration::from_millis(50);

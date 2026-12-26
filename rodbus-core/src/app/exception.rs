@@ -20,7 +20,9 @@ pub enum ExceptionCode {
     IllegalDataValue,
     /// An unrecoverable error occurred while the server was attempting to perform the requested
     /// action
-    #[error("unrecoverable error occurred while the server was attempting to perform the requested action")]
+    #[error(
+        "unrecoverable error occurred while the server was attempting to perform the requested action"
+    )]
     ServerDeviceFailure,
     /// Specialized use in conjunction with programming commands
     ///
@@ -43,7 +45,9 @@ pub enum ExceptionCode {
     /// Indicates that the gateway was unable to allocate an internal communication path from
     /// the input port to the output port for processing the request. Usually means that the
     /// gateway is mis-configured or overloaded
-    #[error("gateway was unable to allocate an internal communication path from the input port to the output port for processing the request")]
+    #[error(
+        "gateway was unable to allocate an internal communication path from the input port to the output port for processing the request"
+    )]
     GatewayPathUnavailable,
     /// Specialized use in conjunction with gateways.
     ///

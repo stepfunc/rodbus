@@ -24,7 +24,7 @@ members = [
 [workspace.dependencies]
 log = { version = "0.4", default-features = false }
 oo-bindgen = { git = "https://github.com/stepfunc/oo_bindgen", branch = "0.9" }
-sfio-tokio-ffi = { git = "https://github.com/stepfunc/tokio-ffi", rev = "82be8939ad501e9ce8eb10518d8557b75831d92b" }
+sfio-tokio-ffi = { git = "https://github.com/stepfunc/tokio-ffi", rev = "e2e325ebfa642b2d3e406fe2a36eb9728c4f53d5" }
 sfio-tracing-ffi = { git = "https://github.com/stepfunc/tracing-ffi", rev = "ba04562e6f344f0249897f15ce4ebda9467c8492" }
 tokio = "1.44"
 tokio-util = "0.7.5"
@@ -35,7 +35,7 @@ tracing-subscriber = "0.3"
 [workspace.package]
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
 rust-version = "1.100"
-edition = "2021"
+edition = "2024"
 license-file = "LICENSE.txt"
 homepage = "https://stepfunc.io/products/libraries/modbus/"
 repository = "https://github.com/stepfunc/rodbus"

@@ -115,7 +115,7 @@ fn read(stream: &mut TcpStream, space: &mut [u8]) -> io::Result<usize> {
                 return Err(io::Error::new(
                     ErrorKind::UnexpectedEof,
                     "the client disconnected",
-                ))
+                ));
             }
             // a signal interrupted it, so wait for the rest of the time
             Err(err) if err.kind() == ErrorKind::Interrupted => {}
@@ -123,7 +123,7 @@ fn read(stream: &mut TcpStream, space: &mut [u8]) -> io::Result<usize> {
                 return Err(io::Error::new(
                     ErrorKind::TimedOut,
                     "the client sent nothing for too long",
-                ))
+                ));
             }
             result => return result,
         }

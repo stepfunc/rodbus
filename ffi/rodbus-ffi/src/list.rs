@@ -24,12 +24,12 @@ pub(crate) unsafe fn bit_list_create(size_hint: u32) -> *mut crate::BitList {
 
 pub(crate) unsafe fn bit_list_destroy(list: *mut crate::BitList) {
     if !list.is_null() {
-        drop(Box::from_raw(list));
+        drop(unsafe { Box::from_raw(list) });
     };
 }
 
 pub(crate) unsafe fn bit_list_add(list: *mut crate::BitList, item: bool) {
-    if let Some(list) = list.as_mut() {
+    if let Some(list) = unsafe { list.as_mut() } {
         list.inner.push(item)
     }
 }
@@ -46,12 +46,12 @@ pub(crate) unsafe fn register_list_create(size_hint: u32) -> *mut crate::Registe
 
 pub(crate) unsafe fn register_list_destroy(list: *mut crate::RegisterList) {
     if !list.is_null() {
-        drop(Box::from_raw(list));
+        drop(unsafe { Box::from_raw(list) });
     };
 }
 
 pub(crate) unsafe fn register_list_add(list: *mut crate::RegisterList, item: u16) {
-    if let Some(list) = list.as_mut() {
+    if let Some(list) = unsafe { list.as_mut() } {
         list.inner.push(item)
     }
 }

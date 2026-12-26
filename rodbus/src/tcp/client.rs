@@ -11,7 +11,7 @@ use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
 use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
 use crate::client::task::{ClientFraming, ClientLoop};
-use crate::retry::{default_retry_strategy, RetryStrategy};
+use crate::retry::{RetryStrategy, default_retry_strategy};
 use crate::tcp::connector::TcpConnector;
 use crate::{ChannelLoggingMode, DecodeLevel};
 
@@ -162,9 +162,9 @@ impl<C: Connect> Connection for TcpConnection<C> {
 #[cfg(test)]
 pub(crate) mod test_util {
     use super::*;
+    use crate::Period;
     use crate::client::{Listener, TcpClient};
     use crate::tcp::accept::test_util::{Fault, PIPE};
-    use crate::Period;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;
     use tokio::sync::mpsc;
@@ -301,7 +301,7 @@ pub(crate) mod test_util {
 mod tests {
     use super::*;
     use crate::client::message::{Promise, Request};
-    use crate::client::test_support::{read_coils, Completions};
+    use crate::client::test_support::{Completions, read_coils};
     use crate::client::{Listener, TcpClient};
     use crate::common::test_support::{assert_default_retry, decode_every_layer};
     use crate::tcp::accept::test_util::Fault;
@@ -309,7 +309,7 @@ mod tests {
     use proptest::prelude::*;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    use super::test_util::{host, in_memory, limits, Event, Recorder, DISCONNECT, FAILED};
+    use super::test_util::{DISCONNECT, Event, FAILED, Recorder, host, in_memory, limits};
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -1005,13 +1005,13 @@ mod tests {
 
     #[cfg(feature = "tls")]
     mod tls {
-        use super::super::test_util::{memory_channel, MemoryConnector};
+        use super::super::test_util::{MemoryConnector, memory_channel};
         use super::*;
+        use crate::ExceptionCode;
         use crate::common::test_support::{handlers, localhost_listener, watchdog};
         use crate::server::TcpServer;
         use crate::tcp::tls::test_util::{both_versions, cert, client_config, server_config};
         use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
-        use crate::ExceptionCode;
         use tokio::time::Instant;
 
         /// An enabled TLS channel whose peer reads the ClientHello and never answers

@@ -9,7 +9,7 @@ use core::fmt::Display;
 use crate::app::error::RequestError;
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
-use crate::app::types::{display_block, AddressRange, ReadRange};
+use crate::app::types::{AddressRange, ReadRange, display_block};
 use crate::client::Complete;
 use crate::decode::AppDecodeLevel;
 

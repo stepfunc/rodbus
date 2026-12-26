@@ -18,7 +18,7 @@ use tracing::Instrument;
 use crate::decode::DecodeLevel;
 
 use crate::common::phys::{PhysLayer, Socket};
-use crate::server::control::{pair, ServerObserver};
+use crate::server::control::{ServerObserver, pair};
 use crate::server::task::{AuthorizationType, SessionTask};
 use crate::server::{AddressFilter, RequestHandler, ServerHandle, ServerHandlerMap};
 use crate::tcp::accept::{Acceptor, Listen};
@@ -332,16 +332,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UnitId;
     use crate::common::test_support::{
-        assert_fits, decode_every_layer, handlers, localhost_listener, mbap, watchdog,
-        DefaultHandler, Stop,
+        DefaultHandler, Stop, assert_fits, decode_every_layer, handlers, localhost_listener, mbap,
+        watchdog,
     };
     use crate::server::TcpServer;
-    use crate::tcp::accept::test_util::{
-        expect_attempt_gaps, Fault, FaultyListener, RESET, UNKNOWN,
-    };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
-    use crate::UnitId;
+    use crate::tcp::accept::test_util::{
+        Fault, FaultyListener, RESET, UNKNOWN, expect_attempt_gaps,
+    };
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -548,8 +548,8 @@ mod tests {
     // catches a default maximum of fewer sessions, which evicts more than the oldest, and of
     // more, or none, which evicts no one, and a default filter that refuses a peer
     #[tokio::test(start_paused = true)]
-    async fn a_server_built_with_the_defaults_serves_sixteen_peers_from_any_address_and_the_next_evicts_the_oldest(
-    ) {
+    async fn a_server_built_with_the_defaults_serves_sixteen_peers_from_any_address_and_the_next_evicts_the_oldest()
+     {
         watchdog(async {
             let (listener, mut peers) = FaultyListener::new(&[]);
             let (_handle, _task) = spawn_server_for(in_memory(), listener, handlers());
@@ -1015,15 +1015,15 @@ mod tests {
         use rodbus_core::server::RequestKind;
 
         use super::*;
-        use crate::server::handler::test_util::{Check, Recorder};
-        use crate::server::AuthorizationHandler;
-        use crate::tcp::accept::test_util::Peers;
-        use crate::tcp::tls::test_util::{
-            authority_server, both_versions, handshake_as_client, handshake_with, operator,
-            server_config, without_a_role, ROLE,
-        };
-        use crate::tcp::tls::MinTlsVersion;
         use crate::AddressRange;
+        use crate::server::AuthorizationHandler;
+        use crate::server::handler::test_util::{Check, Recorder};
+        use crate::tcp::accept::test_util::Peers;
+        use crate::tcp::tls::MinTlsVersion;
+        use crate::tcp::tls::test_util::{
+            ROLE, authority_server, both_versions, handshake_as_client, handshake_with, operator,
+            server_config, without_a_role,
+        };
         use std::sync::Arc;
         use tokio::io::DuplexStream;
         use tokio::time::Instant;
@@ -1218,8 +1218,8 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn a_client_without_a_role_is_closed_after_its_handshake_and_doesnt_displace_a_session(
-        ) {
+        async fn a_client_without_a_role_is_closed_after_its_handshake_and_doesnt_displace_a_session()
+         {
             watchdog(async {
                 let (authorizer, checks) = Recorder::denying(|_| false);
                 let mut server = spawn_authorizing_server(authorizer);
@@ -1276,8 +1276,8 @@ mod tests {
         // is lost, a place too many, which would leave the refused peer to its own timeout, and a
         // place that the timed-out handshake doesn't free, which would refuse the newer client
         #[tokio::test(start_paused = true)]
-        async fn a_session_is_served_through_a_handshake_that_stalls_for_five_seconds_and_the_next_displaces_it(
-        ) {
+        async fn a_session_is_served_through_a_handshake_that_stalls_for_five_seconds_and_the_next_displaces_it()
+         {
             watchdog(async {
                 let mut server = spawn(
                     in_memory()
@@ -1393,8 +1393,8 @@ mod tests {
         // and the newest would displace it. The limit is set before TLS is selected, which keeps
         // it.
         #[tokio::test(start_paused = true)]
-        async fn a_peer_over_the_handshake_limit_is_closed_at_once_and_a_session_is_aged_from_its_handshake(
-        ) {
+        async fn a_peer_over_the_handshake_limit_is_closed_at_once_and_a_session_is_aged_from_its_handshake()
+         {
             watchdog(async {
                 let mut server = spawn(
                     in_memory()

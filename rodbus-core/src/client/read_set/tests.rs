@@ -14,9 +14,9 @@ use crate::app::error::{AduParseError, InvalidRange, RequestError, RequestErrorD
 use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, UnitId};
-use crate::client::harness::{read, tcp_client, Harness, Reads, TIMEOUT};
+use crate::client::harness::{Harness, Reads, TIMEOUT, read, tcp_client};
 use crate::client::{Client, Recorded, Request, Results, RunEvent};
-use crate::test_support::{mbap, register_value, READ_REGISTER};
+use crate::test_support::{READ_REGISTER, mbap, register_value};
 
 type Runs = Results<RunEvent>;
 

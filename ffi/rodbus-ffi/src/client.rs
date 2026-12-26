@@ -18,8 +18,8 @@ use rodbus::{AddressRange, ChannelLoggingMode, DecodeLevel, Period, UnitId};
 use crate::ffi::{self, ParamError};
 use crate::slot::Config;
 use crate::{
-    rtu_client, runtime_handle, serial_settings, with_tls, Runtime, RuntimeHandle, SerialSettings,
-    TlsClientConfig,
+    Runtime, RuntimeHandle, SerialSettings, TlsClientConfig, rtu_client, runtime_handle,
+    serial_settings, with_tls,
 };
 
 pub type TcpClientConfig = Config<TcpClientSettings>;
@@ -125,28 +125,28 @@ pub(crate) unsafe fn tcp_client_config_create(
 }
 
 pub(crate) unsafe fn tcp_client_config_destroy(config: *mut TcpClientConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_max_queued_requests(
     config: *mut TcpClientConfig,
     max: u16,
 ) {
-    Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max)))
+    unsafe { Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max))) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_retry_strategy(
     config: *mut TcpClientConfig,
     strategy: ffi::RetryStrategy,
 ) {
-    Config::update(config, |x| x.retry_strategy = Some(strategy))
+    unsafe { Config::update(config, |x| x.retry_strategy = Some(strategy)) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_decode_level(
     config: *mut TcpClientConfig,
     level: ffi::DecodeLevel,
 ) {
-    Config::update(config, |x| x.decode_level = Some(level.into()))
+    unsafe { Config::update(config, |x| x.decode_level = Some(level.into())) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_connect_timeout(
@@ -154,23 +154,25 @@ pub(crate) unsafe fn tcp_client_config_set_connect_timeout(
     timeout: Duration,
 ) {
     let timeout = (!timeout.is_zero()).then(|| Period::saturating(timeout));
-    Config::update(config, |x| x.connect_timeout = timeout)
+    unsafe { Config::update(config, |x| x.connect_timeout = timeout) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_max_response_timeouts(
     config: *mut TcpClientConfig,
     max: u16,
 ) {
-    Config::update(config, |x| {
-        x.max_response_timeouts = NonZeroUsize::new(max.into())
-    })
+    unsafe {
+        Config::update(config, |x| {
+            x.max_response_timeouts = NonZeroUsize::new(max.into())
+        })
+    }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_channel_logging(
     config: *mut TcpClientConfig,
     mode: ffi::ChannelLoggingMode,
 ) {
-    Config::update(config, |x| x.channel_logging = Some(mode.into()))
+    unsafe { Config::update(config, |x| x.channel_logging = Some(mode.into())) }
 }
 
 pub(crate) unsafe fn rtu_client_config_create(
@@ -183,32 +185,32 @@ pub(crate) unsafe fn rtu_client_config_create(
 }
 
 pub(crate) unsafe fn rtu_client_config_destroy(config: *mut RtuClientConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 pub(crate) unsafe fn rtu_client_config_set_max_queued_requests(
     config: *mut RtuClientConfig,
     max: u16,
 ) {
-    Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max)))
+    unsafe { Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max))) }
 }
 
 pub(crate) unsafe fn rtu_client_config_set_retry_strategy(
     config: *mut RtuClientConfig,
     strategy: ffi::RetryStrategy,
 ) {
-    Config::update(config, |x| x.retry_strategy = Some(strategy))
+    unsafe { Config::update(config, |x| x.retry_strategy = Some(strategy)) }
 }
 
 pub(crate) unsafe fn rtu_client_config_set_decode_level(
     config: *mut RtuClientConfig,
     level: ffi::DecodeLevel,
 ) {
-    Config::update(config, |x| x.decode_level = Some(level.into()))
+    unsafe { Config::update(config, |x| x.decode_level = Some(level.into())) }
 }
 
 pub(crate) unsafe fn tls_client_config_destroy(config: *mut TlsClientConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 pub struct Client {
@@ -239,8 +241,8 @@ pub(crate) unsafe fn client_create_tcp(
     config: *mut TcpClientConfig,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut Client, ParamError> {
-    let runtime = runtime_handle(runtime)?;
-    let client = Config::copy(config)?.client();
+    let runtime = unsafe { runtime_handle(runtime) }?;
+    let client = unsafe { Config::copy(config) }?.client();
     spawn_client(&runtime, client.listener(listener).task())
 }
 
@@ -250,9 +252,9 @@ pub(crate) unsafe fn client_create_tls(
     tls_config: *mut TlsClientConfig,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut Client, ParamError> {
-    let runtime = runtime_handle(runtime)?;
-    let client = Config::copy(config)?.client();
-    let client = with_tls(client, Config::copy(tls_config)?);
+    let runtime = unsafe { runtime_handle(runtime) }?;
+    let client = unsafe { Config::copy(config) }?.client();
+    let client = with_tls(client, unsafe { Config::copy(tls_config) }?);
     spawn_client(&runtime, client.listener(listener).task())
 }
 
@@ -261,18 +263,21 @@ pub(crate) unsafe fn client_create_rtu(
     config: *mut RtuClientConfig,
     listener: ffi::PortStateListener,
 ) -> Result<*mut Client, ParamError> {
-    let runtime = runtime_handle(runtime)?;
-    spawn_client(&runtime, rtu_client(Config::copy(config)?, listener))
+    let runtime = unsafe { runtime_handle(runtime) }?;
+    spawn_client(
+        &runtime,
+        rtu_client(unsafe { Config::copy(config) }?, listener),
+    )
 }
 
 pub(crate) unsafe fn client_destroy(client: *mut Client) {
     if !client.is_null() {
-        drop(Box::from_raw(client));
+        drop(unsafe { Box::from_raw(client) });
     };
 }
 
 pub(crate) unsafe fn client_shutdown(client: *mut Client) {
-    if let Some(client) = client.as_ref() {
+    if let Some(client) = unsafe { client.as_ref() } {
         client.inner.shutdown();
     }
 }
@@ -283,7 +288,7 @@ pub(crate) unsafe fn client_read_coils(
     range: ffi::AddressRange,
     callback: ffi::BitReadCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     client
         .inner
@@ -297,7 +302,7 @@ pub(crate) unsafe fn client_read_discrete_inputs(
     range: ffi::AddressRange,
     callback: ffi::BitReadCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     client
         .inner
@@ -311,7 +316,7 @@ pub(crate) unsafe fn client_read_holding_registers(
     range: ffi::AddressRange,
     callback: ffi::RegisterReadCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     client
         .inner
@@ -325,7 +330,7 @@ pub(crate) unsafe fn client_read_input_registers(
     range: ffi::AddressRange,
     callback: ffi::RegisterReadCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
     client
         .inner
@@ -339,7 +344,7 @@ pub(crate) unsafe fn client_write_single_coil(
     bit: ffi::BitValue,
     callback: ffi::WriteCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     client
         .inner
         .write_single_coil(param.into(), bit.into(), |res| callback.complete(res))?;
@@ -352,7 +357,7 @@ pub(crate) unsafe fn client_write_single_register(
     register: ffi::RegisterValue,
     callback: ffi::WriteCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
     client
         .inner
         .write_single_register(param.into(), register.into(), |res| callback.complete(res))?;
@@ -366,8 +371,8 @@ pub(crate) unsafe fn client_write_multiple_coils(
     items: *mut crate::BitList,
     callback: ffi::WriteCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
-    let items = items.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
+    let items = unsafe { items.as_ref() }.ok_or(ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
     client
         .inner
@@ -382,8 +387,8 @@ pub(crate) unsafe fn client_write_multiple_registers(
     items: *mut crate::RegisterList,
     callback: ffi::WriteCallback,
 ) -> Result<(), ParamError> {
-    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
-    let items = items.as_ref().ok_or(ParamError::NullParameter)?;
+    let client = unsafe { client.as_ref() }.ok_or(ParamError::NullParameter)?;
+    let items = unsafe { items.as_ref() }.ok_or(ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
     client
         .inner
@@ -392,19 +397,19 @@ pub(crate) unsafe fn client_write_multiple_registers(
 }
 
 pub(crate) unsafe fn client_enable(client: *mut Client) {
-    if let Some(client) = client.as_ref() {
+    if let Some(client) = unsafe { client.as_ref() } {
         client.inner.enable();
     }
 }
 
 pub(crate) unsafe fn client_disable(client: *mut Client) {
-    if let Some(client) = client.as_ref() {
+    if let Some(client) = unsafe { client.as_ref() } {
         client.inner.disable();
     }
 }
 
 pub(crate) unsafe fn client_set_decode_level(client: *mut Client, level: ffi::DecodeLevel) {
-    if let Some(client) = client.as_ref() {
+    if let Some(client) = unsafe { client.as_ref() } {
         client.inner.set_decode_level(level.into());
     }
 }

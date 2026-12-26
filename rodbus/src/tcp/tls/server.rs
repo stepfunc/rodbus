@@ -21,14 +21,14 @@ use tracing::Instrument;
 
 use rodbus_core::server::RequestKind;
 
+use crate::UnitId;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler, TcpServer};
 use crate::tcp::server::{Admission, TcpServerConnectionHandler};
 use crate::tcp::tls::{
-    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles,
+    HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles, handshake, handshake_deadline,
 };
-use crate::UnitId;
 
 /// TLS configuration of a server
 ///
@@ -513,8 +513,8 @@ mod tests {
     use crate::server::handler::test_util::Recorder;
     use crate::tcp::accept::test_util::PIPE;
     use crate::tcp::tls::test_util::{
-        authority_server, both_versions, handshake_as_client, handshake_with, operator,
-        server_config, without_a_role, ROLE,
+        ROLE, authority_server, both_versions, handshake_as_client, handshake_with, operator,
+        server_config, without_a_role,
     };
 
     /// The address of the peer of every connection these tests make

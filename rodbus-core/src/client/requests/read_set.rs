@@ -8,8 +8,8 @@ use crate::app::error::RequestError;
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::AddressRange;
-use crate::client::read_set::{Block, ReadSet, ReadSetResponse};
 use crate::client::ReadSetSink;
+use crate::client::read_set::{Block, ReadSet, ReadSetResponse};
 use crate::decode::AppDecodeLevel;
 
 use scursor::{ReadCursor, WriteCursor};

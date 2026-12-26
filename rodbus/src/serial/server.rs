@@ -12,7 +12,7 @@ use crate::common::phys::PhysLayer;
 use crate::server::control::pair;
 use crate::server::task::{SessionEnd, SessionTask};
 use crate::server::{RequestHandler, ServerHandle, ServerHandlerMap, ServerTask};
-use crate::{default_retry_strategy, DecodeLevel, RetryStrategy, SerialSettings, Shutdown};
+use crate::{DecodeLevel, RetryStrategy, SerialSettings, Shutdown, default_retry_strategy};
 
 /// A Modbus RTU server on a serial port
 ///
@@ -172,16 +172,16 @@ where
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::time::Instant;
 
     use crate::common::test_support::{
-        assert_default_retry, decode_every_layer, handlers, rtu, watchdog, DefaultHandler, Stop,
+        DefaultHandler, Stop, assert_default_retry, decode_every_layer, handlers, rtu, watchdog,
     };
     use crate::serial::test_util::{
-        assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, T3_5_AT_1200,
-        UNOPENABLE,
+        DELAY, PeerView, RecordingRetry, RetryCall, T3_5_AT_1200, UNOPENABLE, assert_waited,
+        other_settings,
     };
 
     use super::*;

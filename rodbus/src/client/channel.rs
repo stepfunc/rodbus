@@ -14,9 +14,9 @@ use rodbus_core::app::{
 };
 use rodbus_core::client::{ReadSet, ReadSetValues};
 
+use crate::client::WriteMultiple;
 use crate::client::message::{ReadSetPromise, Request};
 use crate::client::queue::Sender;
-use crate::client::WriteMultiple;
 use crate::{DecodeLevel, Period};
 
 /// How many requests a client built without `max_queued_requests` queues

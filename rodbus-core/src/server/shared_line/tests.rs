@@ -8,11 +8,11 @@ use core::time::Duration;
 
 use proptest::prelude::*;
 
-use super::line::{check, Reads, SILENCE, TIMEOUT};
+use super::line::{Reads, SILENCE, TIMEOUT, check};
 use super::turns::*;
 use crate::app::types::Indexed;
 use crate::server::{Harness, Registers, Server, UnitOne};
-use crate::test_support::{rtu, T3_5_AT_9600};
+use crate::test_support::{T3_5_AT_9600, rtu};
 
 /// How the bytes are read, and how far apart frames are: enough to end every frame on the line, but not
 /// one that the server read in part, or enough for that too if there is none

@@ -9,8 +9,8 @@
 
 use core::time::Duration;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::app::error::{FrameParseError, InternalError};
 use crate::app::traits::{FormatError, Loggable, Serialize};

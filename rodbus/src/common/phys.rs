@@ -157,10 +157,10 @@ impl PhysLayer {
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
         };
 
-        if logs_reads_and_writes(decode_level) {
-            if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", display_phys(decode_level, x))
-            }
+        if logs_reads_and_writes(decode_level)
+            && let Some(x) = buffer.get(0..length)
+        {
+            tracing::info!("PHYS RX - {}", display_phys(decode_level, x))
         }
 
         Ok(length)
@@ -304,7 +304,7 @@ mod tests {
         tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
     ) {
         use crate::tcp::tls::test_util::{handshake_as_client, server_config};
-        use crate::tcp::tls::{handshake_deadline, MinTlsVersion};
+        use crate::tcp::tls::{MinTlsVersion, handshake_deadline};
 
         let (local, peer) = tokio::io::duplex(64);
         let config = server_config(MinTlsVersion::V1_2);

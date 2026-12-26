@@ -34,8 +34,8 @@ use rodbus_core::server::{
 
 use crate::log::{self, Level};
 use crate::wire::{
-    coils, crc, frames, mbap, open_rtu, pack, padded, rtu, unpack, values, words, Address, Count,
-    Pace, Pipe, Stream,
+    Address, Count, Pace, Pipe, Stream, coils, crc, frames, mbap, open_rtu, pack, padded, rtu,
+    unpack, values, words,
 };
 
 /// What the harness does in one run

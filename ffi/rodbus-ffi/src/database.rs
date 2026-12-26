@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use crate::ffi;
 
@@ -52,7 +52,7 @@ fn update_entry<T>(map: &mut HashMap<u16, T>, index: u16, value: T) -> bool {
 }
 
 pub unsafe fn database_add_coil(database: *mut crate::Database, index: u16, value: bool) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => add_entry(&mut database.coils, index, value),
     }
@@ -63,7 +63,7 @@ pub unsafe fn database_add_discrete_input(
     index: u16,
     value: bool,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => add_entry(&mut database.discrete_input, index, value),
     }
@@ -74,7 +74,7 @@ pub unsafe fn database_add_holding_register(
     index: u16,
     value: u16,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => add_entry(&mut database.holding_registers, index, value),
     }
@@ -85,7 +85,7 @@ pub unsafe fn database_add_input_register(
     index: u16,
     value: u16,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => add_entry(&mut database.input_registers, index, value),
     }
@@ -95,7 +95,7 @@ pub unsafe fn database_get_coil(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<bool, ffi::ParamError> {
-    match database.as_ref() {
+    match unsafe { database.as_ref() } {
         None => Err(ffi::ParamError::NullParameter),
         Some(database) => get_entry(&database.coils, index),
     }
@@ -105,7 +105,7 @@ pub unsafe fn database_get_discrete_input(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<bool, ffi::ParamError> {
-    match database.as_ref() {
+    match unsafe { database.as_ref() } {
         None => Err(ffi::ParamError::NullParameter),
         Some(database) => get_entry(&database.discrete_input, index),
     }
@@ -115,7 +115,7 @@ pub unsafe fn database_get_holding_register(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<u16, ffi::ParamError> {
-    match database.as_ref() {
+    match unsafe { database.as_ref() } {
         None => Err(ffi::ParamError::NullParameter),
         Some(database) => get_entry(&database.holding_registers, index),
     }
@@ -125,7 +125,7 @@ pub unsafe fn database_get_input_register(
     database: *mut crate::Database,
     index: u16,
 ) -> Result<u16, ffi::ParamError> {
-    match database.as_ref() {
+    match unsafe { database.as_ref() } {
         None => Err(ffi::ParamError::NullParameter),
         Some(database) => get_entry(&database.input_registers, index),
     }
@@ -136,7 +136,7 @@ pub unsafe fn database_update_coil(
     index: u16,
     value: bool,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => update_entry(&mut database.coils, index, value),
     }
@@ -147,7 +147,7 @@ pub unsafe fn database_update_discrete_input(
     index: u16,
     value: bool,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => update_entry(&mut database.discrete_input, index, value),
     }
@@ -158,7 +158,7 @@ pub unsafe fn database_update_holding_register(
     index: u16,
     value: u16,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => update_entry(&mut database.holding_registers, index, value),
     }
@@ -169,35 +169,35 @@ pub unsafe fn database_update_input_register(
     index: u16,
     value: u16,
 ) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => update_entry(&mut database.input_registers, index, value),
     }
 }
 
 pub unsafe fn database_delete_coil(database: *mut crate::Database, index: u16) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.coils.remove(&index).is_some(),
     }
 }
 
 pub unsafe fn database_delete_discrete_input(database: *mut crate::Database, index: u16) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.discrete_input.remove(&index).is_some(),
     }
 }
 
 pub unsafe fn database_delete_holding_register(database: *mut crate::Database, index: u16) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.holding_registers.remove(&index).is_some(),
     }
 }
 
 pub unsafe fn database_delete_input_register(database: *mut crate::Database, index: u16) -> bool {
-    match database.as_mut() {
+    match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.input_registers.remove(&index).is_some(),
     }

@@ -13,7 +13,7 @@ use crate::app::error::FrameParseError;
 use crate::app::function::FunctionCode;
 use crate::app::types::UnitId;
 use crate::frame::mbap::format_mbap;
-use crate::frame::mbap_harness::{read_chunks, MockBody, Outcome};
+use crate::frame::mbap_harness::{MockBody, Outcome, read_chunks};
 use crate::frame::{FrameHeader, FramedReader, FunctionField, TxId};
 use crate::test_support::{mbap, split};
 
@@ -37,7 +37,15 @@ fn next(stream: &[u8]) -> Next<'_> {
     let Some(header) = stream.first_chunk::<HEADER_LENGTH>() else {
         return Next::Incomplete;
     };
-    let [tx_high, tx_low, protocol_high, protocol_low, length_high, length_low, unit] = *header;
+    let [
+        tx_high,
+        tx_low,
+        protocol_high,
+        protocol_low,
+        length_high,
+        length_low,
+        unit,
+    ] = *header;
     let protocol_id = u16::from_be_bytes([protocol_high, protocol_low]);
     let length = u16::from_be_bytes([length_high, length_low]);
     let too_big = FrameParseError::FrameLengthTooBig(length.into(), LARGEST_LENGTH.into());
