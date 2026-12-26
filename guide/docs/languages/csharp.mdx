@@ -45,8 +45,11 @@ C# is an object-oriented language that supports all the abstract patterns modele
 
 C API errors are transformed into exceptions that contain the error `enum`.
 
+A null argument throws an `ArgumentNullException`, and an enum value that isn't defined, such as one cast from a number in a configuration file, throws an
+`ArgumentOutOfRangeException`.
+
 :::warning
-If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library: a write handler answers with `ServerDeviceFailure`, and an authorization handler with `Deny`. Catch exceptions in your callbacks when your application needs to choose the outcome.
+If an exception escapes a callback, or a callback returns null or an enum value that isn't defined, the binding prints it to stderr and returns the callback's fallback value to the library: a write handler answers with `ServerDeviceFailure`, and an authorization handler with `Deny`. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators

@@ -16,8 +16,8 @@ The `WriteHandler` interface is how the server passes client writes to your code
 | Write a single coil or register | `write_single_coil` or `write_single_register`, with the index and value | Checks them, applies the write, and returns what the server does with the values |
 | Write multiple coils or registers | `write_multiple_coils` or `write_multiple_registers`, once per request, with the start index and an iterator over the values | The same, for every value |
 
-Callbacks run on the runtime's threads, so [don't block in them](../runtime.mdx#callbacks). Each one runs with the
-[device locked](./database.mdx#transactions), and receives its `Database`, which still has the old values.
+Keep callbacks short: they run on the runtime's threads, and [a slow one can hold up other clients and servers](../runtime.mdx#callbacks).
+Each one runs with the [device locked](./database.mdx#transactions), and receives its `Database`, which still has the old values.
 
 :::note
 In Rust, there is no `WriteHandler` or `Database`: the `RequestHandler` trait has a method for each read and write. A read
@@ -32,8 +32,8 @@ In the bindings, a callback returns a `WriteResult`, which says what the server 
 |--------|------------------------|--------|
 | `store` | All stored, after the callback returns | Success, or Illegal Data Address if a point doesn't exist, and then none is stored |
 | `handled` | Not stored | Success |
-| `exception_init` | Not stored | The standard Modbus exception you choose, such as `ILLEGAL_DATA_VALUE` |
-| `raw_exception_init` | Not stored | An exception that isn't standard, given as a number |
+| `reject` | Not stored | The standard Modbus exception you choose, such as `ILLEGAL_DATA_VALUE` |
+| `reject_raw` | Not stored | An exception that isn't standard, given as a number |
 
 `store` is what most devices need. Use `handled` if the callback did what the request asks for, for example to store another value than the
 client sent. Changes that a callback makes to the `Database` itself stay, whatever it returns.

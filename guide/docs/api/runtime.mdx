@@ -73,13 +73,10 @@ Set the number of runtime threads to `0` to default to the number of system core
 
 ## Callbacks
 
-The runtime's thread pool invokes callbacks from the library to user code. Blocking during a callback removes an entire thread from task execution. If all threads in a thread pool are blocked, no communication sessions execute until a thread unblocks.
+A callback runs on one of the runtime's threads. While a slow one runs, other clients and servers on the runtime can stop too, however many
+threads it has. In Rust, the same is true of a `RequestHandler`, which runs in the task of its session.
 
-For example, when you receive a log message via a callback, a synchronous call to write the message to a file will block a thread. If this frequently occurs on all your pool threads, it can cause poor throughput or even task starvation.
-
-Avoid blocking in callbacks. Defer blocking calls to dedicated worker threads, such as a user-managed thread that writes log messages to file.
-
-If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
+So return quickly. Hand slow work, such as writing to a file or a database, to a thread of your own.
 
 :::note
 Binding methods that wait for the runtime to complete an operation, such as starting a TCP or TLS server, can't be called from within

@@ -19,9 +19,11 @@ store in a `Vec` or `HashMap`.
 
 ## Transactions
 
-You read and change the database inside a transaction, which `Device.transaction` runs, so a client never sees part of your changes.
+You read and change the database inside a transaction, which `Device.transaction` runs. The device handles no request while it runs, so a
+request sees all of its changes or none. If the transaction throws an exception, though, the changes it made before stay, and clients see them.
 
 Each device has one mutex. A request holds it while it reads the values or runs the write handler. A transaction holds it while it runs.
+Keep transactions short: a request that waits for the device [can hold up other clients and servers](../runtime.mdx#callbacks) too.
 
 A transaction can't start inside another one, or in a write handler, even for another device. `transaction` then fails with the
 `NESTED_TRANSACTION` parameter error, and doesn't run it. If your code doesn't catch that error where it happens, in the outer
