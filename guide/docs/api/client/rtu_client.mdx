@@ -8,8 +8,8 @@ slug: /api/client/rtu_client
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create an RTU client channel using the `create_rtu` method. Like a [TCP client](./tcp_client.mdx), the channel is created
-disabled: it doesn't open the serial port until you call `enable`.
+An RTU client is created like a [TCP client](./tcp_client.mdx), from an `RtuClientConfig` that you pass to `Client.create_rtu`. It is
+created disabled: it doesn't open the serial port until you call `enable`.
 
 :::note
 In Rust, build an `RtuClient`, whose `task` method returns the `Channel` and the client's task, and spawn the `run()` future of
@@ -37,28 +37,28 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/client_example.c:create_rtu_channel}}
+{{#include ../ffi/bindings/c/client_example.c:create_rtu_client}}
 ```
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-{{#include ../ffi/bindings/c/client_example.cpp:create_rtu_channel}}
+{{#include ../ffi/bindings/c/client_example.cpp:create_rtu_client}}
 ```
 
 </TabItem>
 <TabItem value="Java">
 
 ```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_rtu_channel}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_rtu_client}}
 ```
 
 </TabItem>
 <TabItem value="C#">
 
 ```csharp
-{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_rtu_channel}}
+{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_rtu_client}}
 ```
 
 </TabItem>
@@ -70,8 +70,8 @@ Supply the path of the serial device, such as `COM3` on Windows or `/dev/ttyS3` 
 to open it. The serial port settings are the baud rate, data bits, stop bits, parity and flow control; the API docs describe
 each one. Modbus RTU uses 8 data bits.
 
-Once enabled, the channel keeps the port open. If the port can't be opened, or fails later, for example when a USB-to-serial
-adapter is unplugged, the channel reopens it, waiting as the `RetryStrategy` sets, the same way a TCP client reconnects.
+Once enabled, the client keeps the port open. If the port can't be opened, or fails later, for example when a USB-to-serial
+adapter is unplugged, the client reopens it, waiting as the `RetryStrategy` sets, the same way a TCP client reconnects.
 Requests made while the port isn't open fail with a `NoConnection` error, but one that is still queued when the port opens is
 sent. Call `disable` to close the port, which [fails outstanding requests](./tcp_client.mdx#enabling) as it does
 for a TCP client.

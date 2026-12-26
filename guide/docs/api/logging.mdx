@@ -20,7 +20,7 @@ The bindings provide a single callback method for logging messages. Configurable
 :::note
 The LogLevel defaults to Info, recording Info, Warn, and Error messages. Use Debug and Trace levels only when debugging runtime issues.
 
-Protocol decoding is always logged at the Info level and is configured separately for each client channel and server.
+Protocol decoding is always logged at the Info level and is configured separately for each client and server.
 :::
 
 ## Configuration
@@ -114,7 +114,7 @@ idx: 0x0004 value: 0
 
 ## Protocol decoding
 
-Set the `DecodeLevel` when you create a client channel or a server, and change it at runtime with `set_decode_level`. It
+Set the `DecodeLevel` when you create a client or a server, and change it at runtime with `set_decode_level`. It
 controls decoding for each layer of the protocol stack:
 
 * Application layer (PDU): the function code, the request or response header, and the data values
