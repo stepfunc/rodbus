@@ -79,21 +79,13 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
     ))
 }
 
-pub(crate) unsafe fn tls_client_config_destroy(config: *mut TlsClientConfig) {
-    Config::destroy(config)
-}
-
-pub(crate) unsafe fn tls_server_config_destroy(config: *mut TlsServerConfig) {
-    Config::destroy(config)
-}
-
 /// Connect `client` with TLS
 pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfig) -> TcpClient {
     client.tls(config)
 }
 
 /// A class instance holding a configuration, or the error that its files gave
-fn create<T: Clone>(config: Result<T, TlsError>) -> Result<*mut Config<T>, ParamError> {
+fn create<T>(config: Result<T, TlsError>) -> Result<*mut Config<T>, ParamError> {
     match config {
         Ok(config) => Ok(Config::create(config)),
         Err(err) => {

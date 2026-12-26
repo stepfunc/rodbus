@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::ffi;
+use crate::slot::Config;
 use crate::Database;
 use rodbus::server::ServerHandle;
 use rodbus::{Bits, ExceptionCode, Indexed, Registers, UnitId};
@@ -457,8 +458,6 @@ pub(crate) unsafe fn server_create_tls_impl(
     auth_handler: Option<ffi::AuthorizationHandler>,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    use crate::slot::Config;
-
     let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
@@ -475,6 +474,10 @@ pub(crate) unsafe fn server_create_tls_impl(
         None => server.tls(tls_config),
     };
     spawn_tcp_server(&runtime, server, max_sessions, endpoints)
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(config: *mut crate::TlsServerConfig) {
+    Config::destroy(config)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {

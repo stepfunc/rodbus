@@ -60,14 +60,6 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
     Err(ParamError::NoSupport)
 }
 
-pub(crate) unsafe fn tls_client_config_destroy(config: *mut TlsClientConfig) {
-    Config::destroy(config)
-}
-
-pub(crate) unsafe fn tls_server_config_destroy(config: *mut TlsServerConfig) {
-    Config::destroy(config)
-}
-
 /// Never called, since there is no configuration
 pub(crate) fn with_tls(_client: TcpClient, config: NoTls) -> TcpClient {
     config.0

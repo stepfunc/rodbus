@@ -13,7 +13,7 @@ use crate::ffi::ParamError;
 
 pub struct Config<T>(T);
 
-impl<T: Clone> Config<T> {
+impl<T> Config<T> {
     /// A class instance holding `value`
     pub(crate) fn create(value: T) -> *mut Self {
         Box::into_raw(Box::new(Self(value)))
@@ -34,7 +34,10 @@ impl<T: Clone> Config<T> {
     }
 
     /// A copy of the value, for whatever it configures
-    pub(crate) unsafe fn copy(instance: *const Self) -> Result<T, ParamError> {
+    pub(crate) unsafe fn copy(instance: *const Self) -> Result<T, ParamError>
+    where
+        T: Clone,
+    {
         let config = instance.as_ref().ok_or(ParamError::NullParameter)?;
         Ok(config.0.clone())
     }

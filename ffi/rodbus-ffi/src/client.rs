@@ -207,6 +207,10 @@ pub(crate) unsafe fn rtu_client_config_set_decode_level(
     Config::update(config, |x| x.decode_level = Some(level.into()))
 }
 
+pub(crate) unsafe fn tls_client_config_destroy(config: *mut TlsClientConfig) {
+    Config::destroy(config)
+}
+
 pub struct Client {
     inner: FfiChannel,
 }
