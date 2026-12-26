@@ -127,24 +127,24 @@ pub(crate) mod test_util {
             .join(name)
     }
 
+    /// The certificate and key of `name` in one of the directories of test certificates
+    pub(crate) fn identity(file: fn(&str) -> PathBuf, name: &str) -> TlsIdentityFiles {
+        TlsIdentityFiles::new(
+            &file(&format!("{name}_cert.pem")),
+            &file(&format!("{name}_key.pem")),
+        )
+    }
+
     /// The rodbus server under test presents entity1 and expects entity2
     pub(crate) fn server_config(min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::pin_certificate(
-            &cert("entity2_cert.pem"),
-            &TlsIdentityFiles::new(&cert("entity1_cert.pem"), &cert("entity1_key.pem")),
-            min,
-        )
-        .unwrap()
+        TlsServerConfig::pin_certificate(&cert("entity2_cert.pem"), &identity(cert, "entity1"), min)
+            .unwrap()
     }
 
     /// The rodbus client under test presents entity2 and expects entity1
     pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
-        TlsClientConfig::pin_certificate(
-            &cert("entity1_cert.pem"),
-            &TlsIdentityFiles::new(&cert("entity2_cert.pem"), &cert("entity2_key.pem")),
-            min,
-        )
-        .unwrap()
+        TlsClientConfig::pin_certificate(&cert("entity1_cert.pem"), &identity(cert, "entity2"), min)
+            .unwrap()
     }
 
     /// A client that the server under test accepts, configured directly with `versions` so that
@@ -191,12 +191,7 @@ pub(crate) mod test_util {
     /// A server presenting the test authority's server certificate and trusting
     /// `authority`
     pub(crate) fn ca_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::trust_ca(
-            authority,
-            &TlsIdentityFiles::new(&ca_chain("server_cert.pem"), &ca_chain("server_key.pem")),
-            min,
-        )
-        .unwrap()
+        TlsServerConfig::trust_ca(authority, &identity(ca_chain, "server"), min).unwrap()
     }
 
     /// A client of [`authority_server`] presenting the certificate `cert` with key `key`
@@ -240,7 +235,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::test_util::{ca_chain, cert};
+    use super::test_util::{ca_chain, cert, identity};
     use super::*;
 
     #[tokio::test(start_paused = true)]
@@ -356,22 +351,25 @@ mod tests {
         }
     }
 
-    // catches a constructor that drops the password: these keys aren't encrypted, and a password
-    // makes it look for one that is
+    // catches a password or a path that doesn't reach the files' reader as it was given
     #[test]
-    fn every_constructor_uses_its_password() {
-        for (constructor, files) in constructors() {
-            assert!(
-                build(constructor, &files, Some("password")).is_err(),
-                "{constructor:?}"
-            );
+    fn every_constructor_decrypts_the_key_with_its_password() {
+        for (constructor, [peer, _, _]) in constructors() {
+            let files = [
+                peer,
+                cert("entity2_cert.pem"),
+                cert("entity2_key_encrypted.pem"),
+            ];
+            let build = |password| build(constructor, &files, password);
+            assert!(build(Some("password")).is_ok(), "{constructor:?}");
+            assert!(build(Some("wrong")).is_err(), "{constructor:?}");
+            assert!(build(None).is_err(), "{constructor:?}");
         }
     }
 
     #[test]
     fn a_server_name_that_isnt_a_dns_name_is_rejected() {
-        let identity =
-            TlsIdentityFiles::new(&ca_chain("client_cert.pem"), &ca_chain("client_key.pem"));
+        let identity = identity(ca_chain, "client");
         let ca = ca_chain("ca_cert.pem");
         let result = TlsClientConfig::trust_ca("not a name", &ca, &identity, MinTlsVersion::V1_2);
         assert!(result.unwrap_err().is_invalid_dns_name());

@@ -78,14 +78,13 @@ impl TlsServerConfig {
     /// Accept only the exact client certificate in `client_cert_path`, commonly used with
     /// self-signed certificates
     ///
-    /// Every client must present this same certificate, which may be self-signed or not. The
-    /// server validates:
+    /// Every client must present this same certificate. The server validates:
     ///
     /// 1) That the client presents a single certificate
     /// 2) That the certificate is a byte-for-byte match with the one in `client_cert_path`
     /// 3) That the certificate's Validity (not before / not after) is currently valid
     ///
-    /// * `client_cert_path` - Path to the clients' certificate
+    /// * `client_cert_path` - Path to the clients' certificate, the only one in the file
     /// * `identity` - The server's certificate and private key
     /// * `min_tls_version` - Minimum TLS version the server accepts
     pub fn pin_certificate(

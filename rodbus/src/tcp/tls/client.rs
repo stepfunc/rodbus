@@ -61,9 +61,10 @@ impl TlsClientConfig {
     /// The server's certificate must chain to one of the certificates in `ca_cert_path`, directly
     /// or through intermediate certificates that the server presents.
     ///
-    /// `server_name` is a DNS name or an IP address, which must be present in the SAN extension of
-    /// the server's certificate. If the certificate has no SAN extension, a DNS name must match its
-    /// Common Name exactly, and an IP address is rejected.
+    /// `server_name` is a DNS name or an IP address, which must match an entry in the SAN extension
+    /// of the server's certificate. An entry for a DNS name can have a wildcard. If the certificate
+    /// has no SAN extension, a DNS name must match its Common Name exactly, and an IP address is
+    /// rejected.
     ///
     /// * `server_name` - Name of the server
     /// * `ca_cert_path` - Path to the certificate(s) of the trusted authorities
@@ -77,13 +78,7 @@ impl TlsClientConfig {
     ) -> Result<Self, TlsError> {
         let server_name = ServerName::try_from(server_name.to_string())
             .map_err(|_| TlsError::invalid_dns_name())?;
-        Self::authority(
-            server_name,
-            ServerNameVerification::SanOrCommonName,
-            ca_cert_path,
-            identity,
-            min_tls_version,
-        )
+        Self::authority(Some(server_name), ca_cert_path, identity, min_tls_version)
     }
 
     /// Trust any server whose certificate a certificate authority (CA) issued, whatever its name
@@ -100,13 +95,7 @@ impl TlsClientConfig {
         identity: &TlsIdentityFiles,
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
-        Self::authority(
-            no_server_name(),
-            ServerNameVerification::DisableNameVerification,
-            ca_cert_path,
-            identity,
-            min_tls_version,
-        )
+        Self::authority(None, ca_cert_path, identity, min_tls_version)
     }
 
     /// Accept only the exact server certificate in `server_cert_path`, commonly used with
@@ -120,7 +109,7 @@ impl TlsClientConfig {
     ///
     /// It doesn't check the server's name.
     ///
-    /// * `server_cert_path` - Path to the server's certificate
+    /// * `server_cert_path` - Path to the server's certificate, the only one in the file
     /// * `identity` - The client's certificate and private key
     /// * `min_tls_version` - Minimum TLS version the client accepts
     pub fn pin_certificate(
@@ -144,12 +133,15 @@ impl TlsClientConfig {
     }
 
     fn authority(
-        server_name: ServerName<'static>,
-        name_verification: ServerNameVerification,
+        server_name: Option<ServerName<'static>>,
         ca_cert_path: &Path,
         identity: &TlsIdentityFiles,
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
+        let name_verification = match server_name {
+            Some(_) => ServerNameVerification::SanOrCommonName,
+            None => ServerNameVerification::DisableNameVerification,
+        };
         let config = sfio_rustls_config::client::authority(
             min_tls_version.versions(),
             name_verification,
@@ -161,7 +153,7 @@ impl TlsClientConfig {
         .map_err(TlsError::config)?;
 
         Ok(Self {
-            server_name,
+            server_name: server_name.unwrap_or_else(no_server_name),
             config: Arc::new(config),
         })
     }

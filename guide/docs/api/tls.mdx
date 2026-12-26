@@ -75,11 +75,12 @@ In the bindings, pass an empty string, not `null`, as the password of a private 
 
 In `AuthorityBased` mode, a client checks that the server's certificate is valid for the name you configure. The name is
 matched against the certificate's Subject Alternative Name (SAN) entries, ignoring case, and wildcards are allowed. An IP
-address is matched against the SAN's IP entries. If the certificate has no SAN, its Common Name must match exactly.
+address is matched against the SAN's IP entries. If the certificate has no SAN, a DNS name must match its Common Name
+exactly, and an IP address is rejected.
 
-A client configured without a name (`trust_ca_any_name` in Rust, or `*` with `allow_server_name_wildcard` in the bindings) skips the
-name check, but the server's certificate must still chain to a configured authority. The server doesn't check the
-client's name.
+A client configured without a name (`trust_ca_any_name` in Rust, or `*` with `allow_server_name_wildcard` in the
+bindings) skips the name check, but the server's certificate must still chain to a configured authority. The server
+doesn't check the client's name.
 
 :::tip
 New certificates should always include the SAN extension. Performing name verification using the `Common Name`
@@ -108,7 +109,8 @@ chain of certificates and verify that it leads to one of the certificates you tr
 
 ### Self-signed
 
-The `SelfSigned` mode accepts only one exact certificate, which may be self-signed or not. It validates that:
+The `SelfSigned` mode accepts only one exact certificate. Your certificate file and the peer's must each hold a single
+certificate. The mode validates that:
 
 * Only a single certificate is presented
 * It is a byte-for-byte match of the one you configured
