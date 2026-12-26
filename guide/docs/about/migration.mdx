@@ -1,0 +1,937 @@
+---
+id: migration
+title: Migrating from 1.x
+sidebar_label: Migrating from 1.x
+slug: /migration
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Version 2.0 changes how you create clients, servers and TLS configurations, and in the bindings how you reach a server's database.
+Most of what a 1.x program must change shows up as build errors. Start with the two sections below, then read the
+[changes in every language](#every-language) and the section for yours. The [example programs](../examples/summary.mdx) show
+complete 2.0 code in each language.
+
+The page describes the changes from 1.6. If you use an older release, also read its later entries in the
+[changelog](versioning.mdx#changelog).
+
+## Where to start
+
+Nearly every program changes these, in this order:
+
+1. **The toolchain.** 2.0 needs Rust 1.100, .NET 8 or Java 17. Check that your [platform](#platforms) still has a prebuilt library.
+2. **Creating a client or a server.** You set options on a builder or a configuration object, instead of passing every one as
+   an argument. A client still starts disabled, so call `enable`. See [Rust](#rust-clients) or [the bindings](#bindings-clients).
+3. **TLS configurations**, which are named after [what they trust](#tls).
+4. **Error handling.** Rust matches on a request error's [`kind()`](#rust-requests), and the bindings have fewer
+   [error codes](#error-codes).
+5. **Servers in the bindings.** You get a `Device` for each unit ID and run [transactions](#bindings-servers) on it, and a write
+   handler tells the server [whether to store the values](#write-handlers).
+6. **The decode level**, if you set one. Its levels have [new names](#decode-levels).
+
+## What the build won't tell you
+
+Your program can build without these changes and behave differently. The [Rust](#rust-behavior) and
+[bindings](#bindings-behavior) sections list a few more.
+
+**Clients**
+
+* **The response timeout starts once the request is sent.** It used to include the time to send it, which matters on a slow serial
+  line. If you added time for that, you can lower the timeout.
+* **Writing a request has its own limit of 30 seconds.** If the server stops reading, the request fails with an I/O error after that
+  time, instead of after the response timeout, and the client reconnects.
+* **Disabling a client takes effect at once.** Requests that are queued or waiting for a response fail with `NoConnection`, and the
+  server may still execute one that was sent. They used to finish first. To let them finish, wait for their results before you call `disable`.
+* **Changing a client's decode level takes effect at its next step**, instead of after the requests queued before it.
+
+**Servers**
+
+* **A server has 30 seconds to write a reply.** It then closes the connection or serial port. There was no limit.
+* **A TLS server runs up to 16 handshakes at once**, and closes new connections while it's at that limit. It used to run one at a time and
+  let the others wait. Raise `max_handshakes` if many clients connect at the same moment.
+
+**Logs**
+
+* **Some lines have a new text or level.** For example, a client logs its endpoint as `host:port`, and a server logs a client that
+  closes its connection as `session ended`, at the Info level. Check anything that searches the log.
+
+## Every language
+
+### TLS
+
+A TLS configuration is created by a method that says which peers it trusts. The certificate and private key of your own
+side go in a `TlsIdentityFiles`, with the key's password if it has one.
+
+| 1.x | 2.0 |
+|-----|-----|
+| `full_pki`, or the certificate mode `AuthorityBased` (`authority_based`) | `trust_ca` |
+| A client's `full_pki` with `None` as the name, or `allow_server_name_wildcard` with the name `*` | `trust_ca_any_name` |
+| `self_signed`, or the certificate mode `SelfSigned` (`self_signed`) | `pin_certificate` |
+| `peer_cert_path` | The path that these methods take |
+| `local_cert_path`, `private_key_path`, `password` | `TlsIdentityFiles` |
+
+See [Configuration](../api/tls.mdx#configuration) for what each method checks.
+
+### Decode levels
+
+| 1.x | 2.0 |
+|-----|-----|
+| `DecodeLevel.app` | `DecodeLevel.application` |
+| `AppDecodeLevel` `FunctionCode` | `Header`, which also logs the addresses |
+| `AppDecodeLevel` `DataHeaders` | `Header` |
+| `AppDecodeLevel` `DataValues` | `Values` |
+
+`set_decode_level` of a client or a server returns nothing and can't fail.
+
+## Rust
+
+### Not a build error {#rust-behavior}
+
+* **`default_retry_strategy` waits at most 10 seconds** between attempts. The maximum was 60. Use `doubling_retry_strategy` for another one.
+* **A TCP server needs a runtime with timers enabled**, as everything else already did. Without them it panics at its first reply.
+  `#[tokio::main]` and `Builder::enable_all` enable them. `Builder::enable_io` alone doesn't.
+* **Tasks have their own tracing span.** If you instrumented `run` with a span of your own, call `task`, or await `bind`, inside that span instead.
+* **Log targets changed.** Some now start with `rodbus_core`, so update filters that name a module of `rodbus`.
+* **Shutting down a client waits for a listener's `update`** that is running. One that never finishes keeps the task alive.
+* **A retry delay or response timeout under 1 millisecond** is raised to 1 millisecond.
+
+### Clients {#rust-clients}
+
+`TcpClient` and `RtuClient` replace the functions that created clients. Their `task` method returns the `Channel`, and a task that
+you spawn. Only set the options you need: the queue still holds 16 requests by default, as with `ClientOptions`.
+
+```rust title="1.x"
+let channel = spawn_tcp_client_task(
+    HostAddr::ip("127.0.0.1".parse()?, 502),
+    16,
+    doubling_retry_strategy(Duration::from_secs(1), Duration::from_secs(30)),
+    DecodeLevel::nothing(),
+    Some(Box::new(StateListener)),
+);
+channel.enable().await?;
+```
+
+```rust title="2.0"
+let (channel, task) = TcpClient::new(HostAddr::ip("127.0.0.1".parse()?, 502))
+    .retry(doubling_retry_strategy(Period::from_secs(1), Period::from_secs(30)))
+    .listener(StateListener)
+    .task();
+tokio::spawn(task.run());
+channel.enable();
+```
+
+| 1.x | 2.0 |
+|-----|-----|
+| `spawn_tcp_client_task`, `spawn_tcp_client_task_with_options`, `create_tcp_client_task_with_options` | `TcpClient::new`, then `task` |
+| `spawn_tls_client_task`, `create_tls_client_task_with_options` | The same, with `tls` |
+| `spawn_rtu_client_task`, `create_rtu_client_task` | `RtuClient::new`, then `task` |
+| `ClientOptions` | Methods of `TcpClient` and `RtuClient` |
+| `max_queued_requests`, `max_response_timeouts` | Take a `NonZeroUsize` |
+
+`Channel::enable` and `Channel::disable` return nothing and aren't `async`.
+
+You write a listener's `update` as an `async fn`, and pass the listener without a `Box`. `MaybeAsync` is gone. `dyn Listener` no longer
+compiles: to choose a listener at run time, call `listener` in each branch.
+
+```rust title="1.x"
+impl Listener<ClientState> for StateListener {
+    fn update(&mut self, state: ClientState) -> MaybeAsync<()> {
+        println!("{state:?}");
+        MaybeAsync::ready(())
+    }
+}
+```
+
+```rust title="2.0"
+impl Listener<ClientState> for StateListener {
+    async fn update(&mut self, state: ClientState) {
+        println!("{state:?}");
+    }
+}
+```
+
+### Servers {#rust-servers}
+
+`TcpServer` and `RtuServer` replace the functions that created servers. A `TcpServer` binds its port when you await `bind`, and then you spawn
+its task. As before, the server stops when you drop its handle.
+
+```rust title="1.x"
+let map = ServerHandlerMap::single(UnitId::new(1), handler.wrap());
+let server = spawn_tcp_server_task(
+    16,
+    "0.0.0.0:502".parse()?,
+    map,
+    AddressFilter::Any,
+    DecodeLevel::nothing(),
+)
+.await?;
+```
+
+```rust title="2.0"
+let map = ServerHandlerMap::single(UnitId::new(1), handler.wrap());
+let (server, task) = TcpServer::new("0.0.0.0:502".parse()?).bind(map).await?;
+tokio::spawn(task.run());
+```
+
+| 1.x | 2.0 |
+|-----|-----|
+| `spawn_tcp_server_task` | `TcpServer::new`, then `bind` |
+| `spawn_tls_server_task` | The same, with `tls` |
+| `spawn_tls_server_task_with_authz` | The same, with `tls_with_authorization` |
+| `create_tcp_server_task`, `create_tls_server_task`, `create_tls_server_task_with_authz` | `TcpServer::from_listener`, then `bind` |
+| `spawn_rtu_server_task`, `create_rtu_server_task` | `RtuServer::new`, then `task` |
+| `max_sessions` | Takes a `NonZeroUsize`, 16 by default |
+
+`bind` returns a `TcpServerHandle`. If you store it as a `ServerHandle`, convert it with `into()`. `set_decode_level` of either isn't
+`async`, and takes `&self`.
+
+### Request handlers
+
+`write_multiple_coils` and `write_multiple_registers` take `Bits` and `Registers`. You can loop over them, or call `iter`.
+
+```rust title="1.x"
+fn write_multiple_registers(
+    &mut self,
+    values: WriteRegisters,
+) -> Result<(), ExceptionCode> {
+    let registers = self
+        .registers
+        .get_mut(values.range.to_std_range())
+        .ok_or(ExceptionCode::IllegalDataAddress)?;
+    for (register, value) in registers.iter_mut().zip(values.iterator) {
+        *register = value.value;
+    }
+    Ok(())
+}
+```
+
+```rust title="2.0"
+fn write_multiple_registers(
+    &mut self,
+    values: Registers,
+) -> Result<(), ExceptionCode> {
+    let registers = self
+        .registers
+        .get_mut(values.range().to_std_range())
+        .ok_or(ExceptionCode::IllegalDataAddress)?;
+    for (register, value) in registers.iter_mut().zip(values) {
+        *register = value.value;
+    }
+    Ok(())
+}
+```
+
+| 1.x | 2.0 |
+|-----|-----|
+| `WriteCoils`, `WriteRegisters` | `Bits`, `Registers` |
+| `values.range` | `values.range()` |
+| `values.iterator` | `values`, or `values.iter()` |
+| `BitIterator` and `RegisterIterator` are `Copy` | They are only `Clone` |
+| `ServerHandlerType<T>` is `Arc<Mutex<Box<T>>>` | `Arc<Mutex<T>>` |
+| `ServerHandlerMap::get` returns a `&mut` reference | It returns a `&` reference. Use `add` to replace a handler |
+
+`RequestHandler` no longer requires `Send + 'static`. If your own code is generic over a handler and runs a server, add those bounds there. A
+`dyn RequestHandler` that you hold in a handler becomes `dyn RequestHandler + Send`.
+
+### Requests and errors {#rust-requests}
+
+```rust title="1.x"
+let param = RequestParam::new(UnitId::new(1), Duration::from_secs(1));
+match channel.read_coils(param, AddressRange::try_from(0, 5).unwrap()).await {
+    Ok(values) => println!("{values:?}"),
+    Err(RequestError::Exception(code)) => println!("refused: {code}"),
+    Err(RequestError::ResponseTimeout) => println!("no response"),
+    Err(err) => println!("failed: {err}"),
+}
+channel
+    .write_multiple_registers(param, WriteMultiple::from(0, vec![1, 2])?)
+    .await?;
+```
+
+```rust title="2.0"
+let param = RequestParam::new(UnitId::new(1), Period::from_secs(1));
+match channel.read_coils(param, AddressRange::try_new(0, 5).unwrap()).await {
+    Ok(values) => println!("{values:?}"),
+    Err(err) => match err.kind() {
+        RequestErrorKind::Exception(code) => println!("refused: {code}"),
+        RequestErrorKind::ResponseTimeout => println!("no response"),
+        _ => println!("failed: {err}"),
+    },
+}
+channel
+    .write_multiple_registers(param, WriteMultiple::try_new(0, vec![1, 2])?)
+    .await?;
+```
+
+| 1.x | 2.0 |
+|-----|-----|
+| `RequestParam::new` with a `Duration` | With a `Period`, such as `Period::from_secs(1)` or `Period::saturating(duration)` |
+| The fields `id` and `response_timeout` of `RequestParam` | Private. Create it with `new` |
+| `doubling_retry_strategy` with `Duration`s | With `Period`s |
+| `RetryStrategy` returns a `Duration` | It returns a `Period` |
+| `AddressRange::try_from(start, count)`, or a struct literal | `AddressRange::try_new(start, count)` |
+| `range.start`, `range.count` | `range.start()`, `range.count()` |
+| `WriteMultiple::from` | `WriteMultiple::try_new` |
+| `CallbackSession` | `Channel` |
+
+`RequestError` is opaque. `kind()` returns a `RequestErrorKind`, and the error's text gives the cause:
+
+| 1.x | 2.0 |
+|-----|-----|
+| `RequestError::Exception(code)` | `RequestErrorKind::Exception(code)` |
+| `RequestError::Io(kind)` | `RequestErrorKind::Io`. The `std::io::ErrorKind` is only in the text |
+| `RequestError::BadRequest(err)`, `BadFrame(err)`, `BadResponse(err)`, `Internal(err)` | The same name in `RequestErrorKind`, without the cause |
+| `RequestError::ResponseTimeout`, `NoConnection`, `Shutdown` | The same name in `RequestErrorKind` |
+| `FrameParseError`, `AduParseError`, `InternalError` | No longer public |
+| `InvalidRequest` | `InvalidRange`, whose `CountTooLargeForType` holds the count as a `usize` |
+
+The conversions into `RequestError` and `Shutdown` from the errors of `std::io`, Tokio and scursor are gone.
+
+### TLS {#rust-tls}
+
+```rust title="1.x"
+let client_tls = TlsClientConfig::full_pki(
+    Some("test.com".to_string()),
+    Path::new("ca_cert.pem"),
+    Path::new("client_cert.pem"),
+    Path::new("client_key.pem"),
+    None,
+    MinTlsVersion::V1_2,
+)?;
+let server_tls = TlsServerConfig::new(
+    Path::new("ca_cert.pem"),
+    Path::new("server_cert.pem"),
+    Path::new("server_key.pem"),
+    None,
+    MinTlsVersion::V1_2,
+    CertificateMode::AuthorityBased,
+)?;
+```
+
+```rust title="2.0"
+let client_files = TlsIdentityFiles::new(
+    Path::new("client_cert.pem"),
+    Path::new("client_key.pem"),
+);
+let client_tls = TlsClientConfig::trust_ca(
+    "test.com",
+    Path::new("ca_cert.pem"),
+    &client_files,
+    MinTlsVersion::V1_2,
+)?;
+let server_files = TlsIdentityFiles::new(
+    Path::new("server_cert.pem"),
+    Path::new("server_key.pem"),
+);
+let server_tls = TlsServerConfig::trust_ca(
+    Path::new("ca_cert.pem"),
+    &server_files,
+    MinTlsVersion::V1_2,
+)?;
+```
+
+`TlsServerConfig::new`, `TlsClientConfig::new` and `CertificateMode` are gone. See the [table above](#tls) for what replaces each
+mode. Use `TlsIdentityFiles::with_password` for an encrypted key. `TlsError` is opaque, and its text gives the cause.
+
+### Serial settings
+
+`SerialSettings` has private fields, which you set with methods and can't read back.
+
+```rust title="1.x"
+let settings = SerialSettings {
+    baud_rate: 19200,
+    parity: Parity::Even,
+    ..Default::default()
+};
+```
+
+```rust title="2.0"
+let settings = SerialSettings::default()
+    .baud_rate(19200)
+    .parity(Parity::Even);
+```
+
+`DataBits`, `FlowControl`, `Parity` and `StopBits` are now types of `rodbus` instead of tokio-serial. They have the same variants, but not its
+`Display`, its serde support, or its conversions from and to numbers and text.
+
+### Features
+
+| 1.x | 2.0 |
+|-----|-----|
+| `tls-aws-lc`, `enable-tls` | `tls`, which uses aws-lc-rs in place of ring |
+| `serialization` | Gone. Load your configuration into types of your own and convert them |
+| `crc` | Gone. It did nothing |
+
+## Every binding
+
+This section is for C, C++, Java and C#. The section for your language follows. Names are written as in C++. C adds the prefix and the class,
+as in `rodbus_client_create_tcp`. Java and C# use their own case, as in `createTcp` and `CreateTcp`.
+
+### Not a build error {#bindings-behavior}
+
+* **A refused request doesn't call its callback.** Check the error that the request itself returns or throws, for example because the queue is
+  full. The callback also used to fail with `SHUTDOWN`, so code that waits only for the callback could now wait forever.
+* **A write handler can't run a transaction**, and neither can another transaction. It fails with `NESTED_TRANSACTION`, for any device. In 1.x,
+  updating another unit ID's database from there worked, and updating the same one waited forever. In a write handler, use the `Database` it receives.
+* **`shutdown` doesn't free a client or a server.** Later requests fail with the parameter error `SHUTDOWN`.
+* **RFC 3339 timestamps in the log have changed.** They have microseconds and end in `Z`, as in `2026-11-18T09:22:01.123456Z`. They had
+  nanoseconds and ended in `+00:00`.
+* **The numbers of the error codes changed.** Update any that you stored or compare as numbers.
+* **A duration that is out of range saturates**, instead of wrapping or throwing. A negative one is 0.
+
+### Clients {#bindings-clients}
+
+`ClientChannel` is now `Client`. You create one from a configuration object and a listener. The configuration's setters replace
+the arguments, and an option that you don't set has its default: 16 queued requests, a retry after 1 second that doubles up
+to 10, and no decoding.
+
+<Tabs
+groupId="language"
+defaultValue="C"
+values={[
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="C">
+
+```c title="1.x"
+rodbus_client_channel_t *channel = NULL;
+rodbus_param_error_t err = rodbus_client_channel_create_tcp(
+    runtime, "127.0.0.1", 502, 16, rodbus_retry_strategy_init(),
+    rodbus_decode_level_nothing(), listener, &channel);
+if (err) {
+    return err;
+}
+err = rodbus_client_channel_enable(channel);
+```
+
+```c title="2.0"
+rodbus_tcp_client_config_t *config = NULL;
+rodbus_param_error_t err = rodbus_tcp_client_config_create("127.0.0.1", 502, &config);
+if (err) {
+    return err;
+}
+rodbus_tcp_client_config_set_max_queued_requests(config, 16); // optional
+
+rodbus_client_t *client = NULL;
+err = rodbus_client_create_tcp(runtime, config, listener, &client);
+rodbus_tcp_client_config_destroy(config); // the client has its own copy
+if (err) {
+    return err;
+}
+rodbus_client_enable(client);
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp title="1.x"
+auto channel = rodbus::ClientChannel::create_tcp(
+    runtime, "127.0.0.1", 502, 16, rodbus::RetryStrategy(),
+    rodbus::DecodeLevel::nothing(), std::move(listener));
+channel.enable();
+```
+
+```cpp title="2.0"
+auto config = rodbus::TcpClientConfig("127.0.0.1", 502);
+config.set_max_queued_requests(16); // optional
+auto client = rodbus::Client::create_tcp(runtime, config, std::move(listener));
+client.enable();
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java title="1.x"
+ClientChannel channel = ClientChannel.createTcp(
+    runtime, "127.0.0.1", ushort(502), ushort(16), new RetryStrategy(),
+    DecodeLevel.nothing(), listener);
+channel.enable();
+```
+
+```java title="2.0"
+TcpClientConfig config = new TcpClientConfig("127.0.0.1", ushort(502));
+config.setMaxQueuedRequests(ushort(16)); // optional
+Client client = Client.createTcp(runtime, config, listener);
+client.enable();
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp title="1.x"
+var channel = ClientChannel.CreateTcp(
+    runtime, "127.0.0.1", 502, 16, new RetryStrategy(),
+    DecodeLevel.Nothing(), listener);
+channel.Enable();
+```
+
+```csharp title="2.0"
+var config = new TcpClientConfig("127.0.0.1", 502);
+config.SetMaxQueuedRequests(16); // optional
+var client = Client.CreateTcp(runtime, config, listener);
+client.Enable();
+```
+
+</TabItem>
+</Tabs>
+
+| 1.x | 2.0 |
+|-----|-----|
+| `ClientChannel` | `Client` |
+| `create_tcp(host, port, ...)` | `create_tcp` with a `TcpClientConfig` |
+| `create_tls(host, port, ..., tls_config, ...)` | `create_tls` with a `TcpClientConfig` and a `TlsClientConfig` |
+| `create_rtu(path, serial_params, ...)` | `create_rtu` with an `RtuClientConfig` |
+
+The requests keep their names and arguments. `enable`, `disable` and `set_decode_level` return nothing and can't fail.
+
+### TLS {#bindings-tls}
+
+`TlsClientConfig` and `TlsServerConfig` are classes. Creating one reads the files at once, and fails if there is a problem with them.
+You can use it for any number of clients or servers. The minimum TLS version is a required argument: it was 1.2 by default.
+See the [table above](#tls) for each certificate mode.
+
+<Tabs
+groupId="language"
+defaultValue="C"
+values={[
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="C">
+
+```c title="1.x"
+rodbus_tls_client_config_t tls = rodbus_tls_client_config_init(
+    "test.com", "ca_cert.pem", "client_cert.pem", "client_key.pem", "");
+```
+
+```c title="2.0"
+rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
+    "client_cert.pem", "client_key.pem");
+rodbus_tls_client_config_t *tls = NULL;
+rodbus_param_error_t err = rodbus_tls_client_config_trust_ca(
+    "test.com", "ca_cert.pem", identity, RODBUS_MIN_TLS_VERSION_V12, &tls);
+// destroy it with rodbus_tls_client_config_destroy once your clients are created
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp title="1.x"
+auto tls = rodbus::TlsClientConfig(
+    "test.com", "ca_cert.pem", "client_cert.pem", "client_key.pem", "");
+```
+
+```cpp title="2.0"
+auto tls = rodbus::TlsClientConfig::trust_ca(
+    "test.com", "ca_cert.pem",
+    rodbus::TlsIdentityFiles("client_cert.pem", "client_key.pem"),
+    rodbus::MinTlsVersion::v12);
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java title="1.x"
+TlsClientConfig tls = new TlsClientConfig(
+    "test.com", "ca_cert.pem", "client_cert.pem", "client_key.pem", "");
+```
+
+```java title="2.0"
+TlsClientConfig tls = TlsClientConfig.trustCa(
+    "test.com", "ca_cert.pem",
+    new TlsIdentityFiles("client_cert.pem", "client_key.pem"),
+    MinTlsVersion.V12);
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp title="1.x"
+var tls = new TlsClientConfig(
+    "test.com", "ca_cert.pem", "client_cert.pem", "client_key.pem", "");
+```
+
+```csharp title="2.0"
+var tls = TlsClientConfig.TrustCa(
+    "test.com", "ca_cert.pem",
+    new TlsIdentityFiles("client_cert.pem", "client_key.pem"),
+    MinTlsVersion.V12);
+```
+
+</TabItem>
+</Tabs>
+
+### Servers and databases {#bindings-servers}
+
+`add_device` returns a `Device`. Its `transaction` replaces both the callback that added the first points and `update_database`. It works
+before the server starts and after it stops.
+
+<Tabs
+groupId="language"
+defaultValue="C"
+values={[
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="C">
+
+```c title="1.x"
+rodbus_device_map_t *map = rodbus_device_map_create();
+rodbus_database_callback_t add_points = {.callback = &on_add_points};
+rodbus_device_map_add_endpoint(map, 1, handler, add_points);
+
+rodbus_address_filter_t *filter = rodbus_address_filter_any();
+rodbus_server_t *server = NULL;
+rodbus_param_error_t err = rodbus_server_create_tcp(
+    runtime, "0.0.0.0", 502, filter, 16, map, rodbus_decode_level_nothing(), &server);
+rodbus_address_filter_destroy(filter);
+rodbus_device_map_destroy(map);
+if (err) {
+    return err;
+}
+
+rodbus_database_callback_t update = {.callback = &on_update};
+err = rodbus_server_update_database(server, 1, update);
+```
+
+```c title="2.0"
+rodbus_device_map_t *map = rodbus_device_map_create();
+rodbus_device_t *device = NULL;
+rodbus_param_error_t err = rodbus_device_map_add_device(map, 1, handler, &device);
+if (err) {
+    rodbus_device_map_destroy(map);
+    return err;
+}
+rodbus_database_transaction_t add_points = {.execute = &on_add_points};
+rodbus_device_transaction(device, add_points);
+
+rodbus_server_t *server = NULL;
+rodbus_tcp_server_config_t *config = NULL;
+err = rodbus_tcp_server_config_create("0.0.0.0", 502, &config);
+if (!err) {
+    err = rodbus_server_start_tcp(runtime, config, map, &server);
+}
+rodbus_tcp_server_config_destroy(config);
+rodbus_device_map_destroy(map);
+if (err) {
+    rodbus_device_destroy(device);
+    return err;
+}
+
+rodbus_database_transaction_t update = {.execute = &on_update};
+err = rodbus_device_transaction(device, update);
+// destroy the device with rodbus_device_destroy when you no longer need it
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp title="1.x"
+auto map = rodbus::DeviceMap();
+auto add_points = rodbus::functional::database_callback([](rodbus::Database &db) {
+    db.add_holding_register(0, 0);
+});
+map.add_endpoint(1, std::move(handler), add_points);
+
+auto filter = rodbus::AddressFilter::any();
+auto server = rodbus::Server::create_tcp(
+    runtime, "0.0.0.0", 502, filter, 16, map, rodbus::DecodeLevel::nothing());
+
+auto update = rodbus::functional::database_callback([](rodbus::Database &db) {
+    db.update_holding_register(0, 42);
+});
+server.update_database(1, update);
+```
+
+```cpp title="2.0"
+auto map = rodbus::DeviceMap();
+auto device = map.add_device(1, std::move(handler));
+auto add_points = rodbus::functional::database_transaction([](rodbus::Database &db) {
+    db.add_holding_register(0, 0);
+});
+device.transaction(add_points);
+
+auto config = rodbus::TcpServerConfig("0.0.0.0", 502);
+auto server = rodbus::Server::start_tcp(runtime, config, map);
+
+auto update = rodbus::functional::database_transaction([](rodbus::Database &db) {
+    db.update_holding_register(0, 42);
+});
+device.transaction(update);
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java title="1.x"
+DeviceMap map = new DeviceMap();
+map.addEndpoint(ubyte(1), handler, db -> db.addHoldingRegister(ushort(0), ushort(0)));
+
+Server server = Server.createTcp(
+    runtime, "0.0.0.0", ushort(502), AddressFilter.any(), ushort(16), map,
+    DecodeLevel.nothing());
+
+server.updateDatabase(ubyte(1), db -> db.updateHoldingRegister(ushort(0), ushort(42)));
+```
+
+```java title="2.0"
+DeviceMap map = new DeviceMap();
+Device device = map.addDevice(ubyte(1), handler);
+device.transaction(db -> db.addHoldingRegister(ushort(0), ushort(0)));
+
+TcpServerConfig config = new TcpServerConfig("0.0.0.0", ushort(502));
+Server server = Server.startTcp(runtime, config, map); // keep a reference to it
+
+device.transaction(db -> db.updateHoldingRegister(ushort(0), ushort(42)));
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp title="1.x"
+var map = new DeviceMap();
+map.AddEndpoint(1, handler, db => db.AddHoldingRegister(0, 0));
+
+var server = Server.CreateTcp(
+    runtime, "0.0.0.0", 502, AddressFilter.Any(), 16, map, DecodeLevel.Nothing());
+
+server.UpdateDatabase(1, db => db.UpdateHoldingRegister(0, 42));
+```
+
+```csharp title="2.0"
+var map = new DeviceMap();
+var device = map.AddDevice(1, handler);
+device.Transaction(db => db.AddHoldingRegister(0, 0));
+
+var config = new TcpServerConfig("0.0.0.0", 502);
+var server = Server.StartTcp(runtime, config, map); // keep a reference to it
+
+device.Transaction(db => db.UpdateHoldingRegister(0, 42));
+```
+
+</TabItem>
+</Tabs>
+
+| 1.x | 2.0 |
+|-----|-----|
+| `DeviceMap.add_endpoint` | `DeviceMap.add_device`, then `Device.transaction` to add the points |
+| `add_endpoint` returns false for a unit ID that the map already has | `add_device` fails with `DUPLICATE_UNIT_ID` |
+| `Server.update_database` | `Device.transaction` |
+| `DatabaseCallback`, and its method `callback` | `DatabaseTransaction`, and its method `execute` |
+| `Server.create_tcp` | `Server.start_tcp` with a `TcpServerConfig` |
+| `Server.create_tls` | `Server.start_tls` with a `TcpServerConfig` and a `TlsServerConfig` |
+| `Server.create_tls_with_authz` | `Server.start_tls_with_authorization` |
+| `Server.create_rtu` | `Server.start_rtu` with an `RtuServerConfig` |
+| The arguments `filter`, `max_sessions`, `retry` and `decode_level` | Setters of the configuration |
+
+By default, a server accepts any address and up to 16 sessions. A server that starts uses its `DeviceMap` up: create a new map for another server.
+`set_decode_level` returns nothing and can't fail.
+
+### Write handlers
+
+A write handler can have the server store the values. The server then checks that every point exists, and answers with an Illegal Data Address
+exception if one doesn't, so your code no longer needs to.
+
+<Tabs
+groupId="language"
+defaultValue="C"
+values={[
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="C">
+
+```c title="1.x"
+rodbus_write_result_t on_write_register(
+    uint16_t index, uint16_t value, rodbus_database_t *db, void *ctx)
+{
+    if (value > 100) {
+        return rodbus_write_result_exception_init(
+            RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_VALUE);
+    }
+    if (!rodbus_database_update_holding_register(db, index, value)) {
+        return rodbus_write_result_exception_init(
+            RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
+    }
+    return rodbus_write_result_success_init();
+}
+```
+
+```c title="2.0"
+rodbus_write_result_t on_write_register(
+    uint16_t index, uint16_t value, rodbus_database_t *db, void *ctx)
+{
+    if (value > 100) {
+        return rodbus_write_result_reject(RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_VALUE);
+    }
+    return rodbus_write_result_store();
+}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp title="1.x"
+rodbus::WriteResult write_single_register(
+    uint16_t index, uint16_t value, rodbus::Database &db) override
+{
+    if (value > 100) {
+        return rodbus::WriteResult::exception_init(
+            rodbus::ModbusException::illegal_data_value);
+    }
+    if (!db.update_holding_register(index, value)) {
+        return rodbus::WriteResult::exception_init(
+            rodbus::ModbusException::illegal_data_address);
+    }
+    return rodbus::WriteResult::success_init();
+}
+```
+
+```cpp title="2.0"
+rodbus::WriteResult write_single_register(
+    uint16_t index, uint16_t value, rodbus::Database &db) override
+{
+    if (value > 100) {
+        return rodbus::WriteResult::reject(rodbus::ModbusException::illegal_data_value);
+    }
+    return rodbus::WriteResult::store();
+}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java title="1.x"
+public WriteResult writeSingleRegister(UShort index, UShort value, Database db) {
+    if (value.intValue() > 100) {
+        return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_VALUE);
+    }
+    if (!db.updateHoldingRegister(index, value)) {
+        return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
+    }
+    return WriteResult.successInit();
+}
+```
+
+```java title="2.0"
+public WriteResult writeSingleRegister(UShort index, UShort value, Database db) {
+    if (value.intValue() > 100) {
+        return WriteResult.reject(ModbusException.ILLEGAL_DATA_VALUE);
+    }
+    return WriteResult.store();
+}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp title="1.x"
+public WriteResult WriteSingleRegister(ushort index, ushort value, Database db)
+{
+    if (value > 100)
+    {
+        return WriteResult.ExceptionInit(ModbusException.IllegalDataValue);
+    }
+    if (!db.UpdateHoldingRegister(index, value))
+    {
+        return WriteResult.ExceptionInit(ModbusException.IllegalDataAddress);
+    }
+    return WriteResult.SuccessInit();
+}
+```
+
+```csharp title="2.0"
+public WriteResult WriteSingleRegister(ushort index, ushort value, Database db)
+{
+    if (value > 100)
+    {
+        return WriteResult.Reject(ModbusException.IllegalDataValue);
+    }
+    return WriteResult.Store();
+}
+```
+
+</TabItem>
+</Tabs>
+
+| 1.x | 2.0 |
+|-----|-----|
+| `WriteResult.success_init`, after you updated the database | `WriteResult.store`, without updating it yourself |
+| `WriteResult.success_init`, if the database should stay as it is | `WriteResult.handled` |
+| `WriteResult.exception_init` | `WriteResult.reject` |
+| `WriteResult.raw_exception_init` | `WriteResult.reject_raw` |
+| The field `success` | The field `outcome` |
+
+### Error codes
+
+| 1.x | 2.0 |
+|-----|-----|
+| `ParamError` `INVALID_REQUEST` | `INVALID_RANGE` |
+| `ParamError` `INVALID_DNS_NAME` | `INVALID_SERVER_NAME` |
+| `ParamError` `INVALID_PEER_CERTIFICATE`, `INVALID_LOCAL_CERTIFICATE`, `INVALID_PRIVATE_KEY` | `BAD_TLS_CONFIG`. The log has the cause |
+| `ParamError` `INVALID_UNIT_ID` | Gone. A `Device` always has its database |
+| `RequestError` `BAD_ARGUMENT` | Gone. Nothing returned it |
+
+### Platforms
+
+Prebuilt bindings are no longer shipped for Linux x86, Linux ARMv7hf, Linux ARMv6 soft float or macOS x64. On ARMv7, use the
+ARMv6hf library.
+
+## C and C++
+
+* **A string that isn't UTF-8 is refused** with `INVALID_UTF8`. See [Strings](../languages/c_lang.mdx#strings).
+
+In C:
+
+* **Destroy the new objects.** Configurations can be destroyed once the client or server is created, since it copies them. A
+  `rodbus_device_t` needs `rodbus_device_destroy`, which doesn't remove the device from its server.
+* **A null string or output pointer is refused** with `NULL_PARAMETER`. It used to crash.
+* **`rodbus_device_map_add_device` returns an error code**, where 0 is success. `rodbus_device_map_add_endpoint` returned true for success.
+
+In C++:
+
+* **`rodbus::functional::database_transaction`** replaces `rodbus::functional::database_callback`.
+* **`TlsClientConfig` and `TlsServerConfig` can be moved but not copied.**
+* **An exception in a callback** is handled as [described below](#java-and-c). A null interface throws `std::invalid_argument`.
+
+## Java and C\#
+
+* **Platforms:** Java 17 instead of Java 8, and .NET 8 instead of .NET Standard 2.0. Earlier runtimes, .NET Framework included, can't load the
+  bindings.
+* **Keep a reference to the `Server`** for as long as it should run, for example until you call `shutdown` on it. The garbage collector stops a server that
+  nothing refers to. In 1.x, updating the database through it kept it alive. A `Device` doesn't. The same goes for a `Client`.
+* **An exception in a callback no longer ends the process.** It's printed, and the library uses a fallback: a write fails with a Server
+  Device Failure exception, and an authorization is denied. A transaction keeps the changes it made before the exception, and
+  `transaction` doesn't throw. Catch the exception inside if you need to know.
+* **You can leave out methods of a write or authorization handler.** A write you leave out answers with an Illegal Function exception, and an
+  authorization is denied.
+
+In Java:
+
+* **A request returns a `CompletableFuture`** instead of a `CompletionStage`. It completes on the common pool by default, not on the library's own
+  thread, so a continuation no longer holds up the library. Code that relied on that thread to run continuations in order needs its own executor.
+
+```java title="1.x"
+CompletionStage<List<BitValue>> stage = channel.readCoils(param, range);
+List<BitValue> values = stage.toCompletableFuture().join();
+```
+
+```java title="2.0"
+CompletableFuture<List<BitValue>> future = client.readCoils(param, range);
+List<BitValue> values = future.join();
+```
+
+In C#:
+
+* **The API is annotated for nullable reference types**, so your build can show new warnings.
+* **A null argument throws an `ArgumentNullException`**, and an undefined enum value an `ArgumentOutOfRangeException`.

@@ -8,6 +8,7 @@ module.exports = {
   someSidebar: [
     {About: [
         'about/guide',
+        'about/migration',
         'about/modbus',
         'about/security',
     ]},
