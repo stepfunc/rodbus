@@ -30,16 +30,17 @@
 // size of the buffers for a console line and for the host of an endpoint
 #define LINE_SIZE 256
 
-rodbus_server_t *create_server(rodbus_runtime_t *runtime, const char *transport, const char *argument);
-rodbus_device_map_t *create_device_map(void);
-rodbus_server_t *create_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
-rodbus_server_t *create_rtu_server(rodbus_runtime_t *runtime, const char *path);
-rodbus_server_t *create_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
-rodbus_server_t *create_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
-rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config);
-void run_server(rodbus_server_t *server);
+int serve(rodbus_runtime_t *runtime, const char *transport, const char *argument);
+rodbus_device_t *add_device(rodbus_device_map_t *map);
+rodbus_server_t *start_server(rodbus_runtime_t *runtime, const char *transport, const char *argument, rodbus_device_map_t *map);
+rodbus_server_t *start_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map);
+rodbus_server_t *start_rtu_server(rodbus_runtime_t *runtime, const char *path, rodbus_device_map_t *map);
+rodbus_server_t *start_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map);
+rodbus_server_t *start_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map);
+rodbus_server_t *start_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config, rodbus_device_map_t *map);
+void run_server(rodbus_server_t *server, rodbus_device_t *device);
 void print_help(void);
-void run_command(rodbus_server_t *server, const char *cmd);
+void run_command(rodbus_server_t *server, rodbus_device_t *device, const char *cmd);
 rodbus_logger_t get_logger(void);
 void configure_db(rodbus_database_t *db, void *ctx);
 rodbus_write_handler_t get_write_handler(void);
@@ -48,7 +49,7 @@ void toggle_coils(rodbus_database_t *db, void *ctx);
 void toggle_discrete_inputs(rodbus_database_t *db, void *ctx);
 void increment_holding_registers(rodbus_database_t *db, void *ctx);
 void increment_input_registers(rodbus_database_t *db, void *ctx);
-void print_requested(const char *cmd, rodbus_param_error_t err);
+void print_requested(const char *cmd);
 void print_result(const char *cmd, rodbus_param_error_t err);
 bool read_line(char *line, size_t size);
 bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
@@ -84,24 +85,63 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    int result = EXIT_FAILURE;
-    rodbus_server_t *server = create_server(runtime, transport, argument);
-    if (server) {
-        run_server(server);
-        rodbus_server_destroy(server);
-        result = EXIT_SUCCESS;
-    }
+    const int result = serve(runtime, transport, argument);
 
     rodbus_runtime_destroy(runtime);
 
     return result;
 }
 
-// create the server for the transport, or print the error and return NULL
-rodbus_server_t *create_server(rodbus_runtime_t *runtime, const char *transport, const char *argument)
+// ANCHOR: serve
+// start a server with one device, and run the console
+int serve(rodbus_runtime_t *runtime, const char *transport, const char *argument)
+{
+    rodbus_device_map_t *map = rodbus_device_map_create();
+    rodbus_device_t *device = add_device(map);
+    rodbus_server_t *server = device ? start_server(runtime, transport, argument, map) : NULL;
+    rodbus_device_map_destroy(map); // a server that started has taken its devices
+    if (!server) {
+        rodbus_device_destroy(device);
+        return EXIT_FAILURE;
+    }
+
+    run_server(server, device);
+
+    rodbus_server_shutdown(server);
+    rodbus_server_destroy(server);
+    rodbus_device_destroy(device);
+    return EXIT_SUCCESS;
+}
+// ANCHOR_END: serve
+
+// ANCHOR: add_device
+// add a device with its points to the map, or print the error and return NULL
+rodbus_device_t *add_device(rodbus_device_map_t *map)
+{
+    rodbus_device_t *device = NULL;
+    rodbus_param_error_t err = rodbus_device_map_add_device(map, UNIT_ID, get_write_handler(), &device);
+    if (err) {
+        printf("unable to add device: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+
+    rodbus_database_transaction_t transaction = {.execute = &configure_db};
+    err = rodbus_device_transaction(device, transaction);
+    if (err) {
+        printf("unable to add points: %s\n", rodbus_param_error_to_string(err));
+        rodbus_device_destroy(device);
+        return NULL;
+    }
+
+    return device;
+}
+// ANCHOR_END: add_device
+
+// start the server for the transport with the devices of the map, or print the error and return NULL
+rodbus_server_t *start_server(rodbus_runtime_t *runtime, const char *transport, const char *argument, rodbus_device_map_t *map)
 {
     if (strcmp(transport, "rtu") == 0) {
-        return create_rtu_server(runtime, argument);
+        return start_rtu_server(runtime, argument, map);
     }
 
     // the other transports listen on an endpoint
@@ -113,71 +153,66 @@ rodbus_server_t *create_server(rodbus_runtime_t *runtime, const char *transport,
     }
 
     if (strcmp(transport, "tcp") == 0) {
-        return create_tcp_server(runtime, host, port);
+        return start_tcp_server(runtime, host, port, map);
     }
     else if (strcmp(transport, "tls-ca") == 0) {
-        return create_tls_ca_server(runtime, host, port);
+        return start_tls_ca_server(runtime, host, port, map);
     }
     else {
         // main only accepts known transports, so this is tls-self-signed
-        return create_tls_self_signed_server(runtime, host, port);
+        return start_tls_self_signed_server(runtime, host, port, map);
     }
 }
 
-rodbus_device_map_t *create_device_map(void)
+// ANCHOR: start_tcp_server
+rodbus_server_t *start_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map)
 {
-    // ANCHOR: device_map_init
-    rodbus_device_map_t *map = rodbus_device_map_create();
-    rodbus_device_map_add_endpoint(map,
-        UNIT_ID,                                                 // unit id
-        get_write_handler(),                                     // handler for write requests
-        (rodbus_database_callback_t){.callback = &configure_db} // callback for the initial state of the database
-    );
-    // ANCHOR_END: device_map_init
-
-    return map;
-}
-
-rodbus_server_t *create_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port)
-{
-    rodbus_device_map_t *map = create_device_map();
-
-    // ANCHOR: tcp_server_create
-    rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_address_filter_t *filter = rodbus_address_filter_any();
-    rodbus_param_error_t err = rodbus_server_create_tcp(runtime, host, port, filter, MAX_SESSIONS, map, decode_level, &server);
-    rodbus_address_filter_destroy(filter);
-    rodbus_device_map_destroy(map);
+    rodbus_tcp_server_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_tcp_server_config_create(host, port, &config);
     if (err) {
-        printf("unable to create server: %s\n", rodbus_param_error_to_string(err));
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: tcp_server_create
+    rodbus_tcp_server_config_set_max_sessions(config, MAX_SESSIONS);
+    rodbus_tcp_server_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
+
+    rodbus_server_t *server = NULL;
+    err = rodbus_server_start_tcp(runtime, config, map, &server);
+    rodbus_tcp_server_config_destroy(config); // the server has its own copy
+    if (err) {
+        printf("unable to start server: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
 
     return server;
 }
+// ANCHOR_END: start_tcp_server
 
-rodbus_server_t *create_rtu_server(rodbus_runtime_t *runtime, const char *path)
+// ANCHOR: start_rtu_server
+rodbus_server_t *start_rtu_server(rodbus_runtime_t *runtime, const char *path, rodbus_device_map_t *map)
 {
-    rodbus_device_map_t *map = create_device_map();
-
-    // ANCHOR: rtu_server_create
-    rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_param_error_t err = rodbus_server_create_rtu(runtime, path, rodbus_serial_port_settings_init(), rodbus_retry_strategy_init(), map, decode_level, &server);
-    rodbus_device_map_destroy(map);
+    rodbus_rtu_server_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_rtu_server_config_create(path, rodbus_serial_port_settings_init(), &config);
     if (err) {
-        printf("unable to create server: %s\n", rodbus_param_error_to_string(err));
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: rtu_server_create
+    rodbus_rtu_server_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
+
+    rodbus_server_t *server = NULL;
+    err = rodbus_server_start_rtu(runtime, config, map, &server);
+    rodbus_rtu_server_config_destroy(config); // the server has its own copy
+    if (err) {
+        printf("unable to start server: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
 
     return server;
 }
+// ANCHOR_END: start_rtu_server
 
-// ANCHOR: create_tls_ca_server
-rodbus_server_t *create_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port)
+// ANCHOR: start_tls_ca_server
+rodbus_server_t *start_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map)
 {
     rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
         "./certs/ca_chain/server_cert.pem", // server certificate
@@ -195,14 +230,14 @@ rodbus_server_t *create_tls_ca_server(rodbus_runtime_t *runtime, const char *hos
         return NULL;
     }
 
-    rodbus_server_t *server = create_tls_server(runtime, host, port, tls_config);
+    rodbus_server_t *server = start_tls_server(runtime, host, port, tls_config, map);
     rodbus_tls_server_config_destroy(tls_config); // the server has its own copy
     return server;
 }
-// ANCHOR_END: create_tls_ca_server
+// ANCHOR_END: start_tls_ca_server
 
-// ANCHOR: create_tls_self_signed_server
-rodbus_server_t *create_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port)
+// ANCHOR: start_tls_self_signed_server
+rodbus_server_t *start_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map)
 {
     rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
         "./certs/self_signed/entity2_cert.pem", // server certificate
@@ -220,34 +255,38 @@ rodbus_server_t *create_tls_self_signed_server(rodbus_runtime_t *runtime, const 
         return NULL;
     }
 
-    rodbus_server_t *server = create_tls_server(runtime, host, port, tls_config);
+    rodbus_server_t *server = start_tls_server(runtime, host, port, tls_config, map);
     rodbus_tls_server_config_destroy(tls_config); // the server has its own copy
     return server;
 }
-// ANCHOR_END: create_tls_self_signed_server
+// ANCHOR_END: start_tls_self_signed_server
 
-// ANCHOR: create_tls_server
-rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config)
+// ANCHOR: start_tls_server
+rodbus_server_t *start_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config, rodbus_device_map_t *map)
 {
-    rodbus_device_map_t *map = create_device_map();
+    rodbus_tcp_server_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_tcp_server_config_create(host, port, &config);
+    if (err) {
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    rodbus_tcp_server_config_set_max_sessions(config, MAX_SESSIONS);
+    rodbus_tcp_server_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
 
     rodbus_server_t *server = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_address_filter_t *filter = rodbus_address_filter_any();
-    rodbus_param_error_t err = rodbus_server_create_tls_with_authz(runtime, host, port, filter, MAX_SESSIONS, map, tls_config, get_auth_handler(), decode_level, &server);
-    rodbus_address_filter_destroy(filter);
-    rodbus_device_map_destroy(map);
+    err = rodbus_server_start_tls_with_authorization(runtime, config, tls_config, map, get_auth_handler(), &server);
+    rodbus_tcp_server_config_destroy(config); // the server has its own copy
     if (err) {
-        printf("unable to create server: %s\n", rodbus_param_error_to_string(err));
+        printf("unable to start server: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
 
     return server;
 }
-// ANCHOR_END: create_tls_server
+// ANCHOR_END: start_tls_server
 
 // run the console until "x" or the end of input
-void run_server(rodbus_server_t *server)
+void run_server(rodbus_server_t *server, rodbus_device_t *device)
 {
     print_help();
 
@@ -260,7 +299,7 @@ void run_server(rodbus_server_t *server)
             print_help();
         }
         else {
-            run_command(server, line);
+            run_command(server, device, line);
         }
     }
 }
@@ -278,34 +317,36 @@ void print_help(void)
     printf("  uir - increment every input register\n");
 }
 
-void run_command(rodbus_server_t *server, const char *cmd)
+void run_command(rodbus_server_t *server, rodbus_device_t *device, const char *cmd)
 {
     // the decode level commands only queue the change
     if (strcmp(cmd, "ed") == 0) {
         rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
-        print_requested(cmd, rodbus_server_set_decode_level(server, level));
+        rodbus_server_set_decode_level(server, level);
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "dd") == 0) {
-        print_requested(cmd, rodbus_server_set_decode_level(server, rodbus_decode_level_nothing()));
+        rodbus_server_set_decode_level(server, rodbus_decode_level_nothing());
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "uc") == 0) {
         // ANCHOR: update_coil
-        rodbus_database_callback_t transaction = {.callback = &toggle_coils};
-        rodbus_param_error_t err = rodbus_server_update_database(server, UNIT_ID, transaction);
+        rodbus_database_transaction_t transaction = {.execute = &toggle_coils};
+        rodbus_param_error_t err = rodbus_device_transaction(device, transaction);
         // ANCHOR_END: update_coil
         print_result(cmd, err);
     }
     else if (strcmp(cmd, "udi") == 0) {
-        rodbus_database_callback_t transaction = {.callback = &toggle_discrete_inputs};
-        print_result(cmd, rodbus_server_update_database(server, UNIT_ID, transaction));
+        rodbus_database_transaction_t transaction = {.execute = &toggle_discrete_inputs};
+        print_result(cmd, rodbus_device_transaction(device, transaction));
     }
     else if (strcmp(cmd, "uhr") == 0) {
-        rodbus_database_callback_t transaction = {.callback = &increment_holding_registers};
-        print_result(cmd, rodbus_server_update_database(server, UNIT_ID, transaction));
+        rodbus_database_transaction_t transaction = {.execute = &increment_holding_registers};
+        print_result(cmd, rodbus_device_transaction(device, transaction));
     }
     else if (strcmp(cmd, "uir") == 0) {
-        rodbus_database_callback_t transaction = {.callback = &increment_input_registers};
-        print_result(cmd, rodbus_server_update_database(server, UNIT_ID, transaction));
+        rodbus_database_transaction_t transaction = {.execute = &increment_input_registers};
+        print_result(cmd, rodbus_device_transaction(device, transaction));
     }
     else {
         printf("%s: unknown command, type help for a list\n", cmd);
@@ -341,69 +382,35 @@ void configure_db(rodbus_database_t *db, void *ctx)
 // ANCHOR_END: configure_db
 
 // ANCHOR: write_handler
-// the most values one Modbus request can write: the library rejects longer requests,
-// so the multiple write buffers never fill
-#define MAX_WRITE_COILS 1968
-#define MAX_WRITE_REGISTERS 123
-
+// each callback prints the values, which the server then stores if all the points exist
 rodbus_write_result_t on_write_single_coil(uint16_t index, bool value, rodbus_database_t *db, void *ctx)
 {
-    if (!rodbus_database_update_coil(db, index, value)) {
-        return rodbus_write_result_exception_init(RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
-    }
     printf("write coil %u: %s\n", index, value ? "true" : "false");
-    return rodbus_write_result_success_init();
+    return rodbus_write_result_store();
 }
 
 rodbus_write_result_t on_write_single_register(uint16_t index, uint16_t value, rodbus_database_t *db, void *ctx)
 {
-    if (!rodbus_database_update_holding_register(db, index, value)) {
-        return rodbus_write_result_exception_init(RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
-    }
     printf("write holding register %u: %u\n", index, value);
-    return rodbus_write_result_success_init();
+    return rodbus_write_result_store();
 }
 
 rodbus_write_result_t on_write_multiple_coils(uint16_t start, rodbus_bit_value_iterator_t *it, rodbus_database_t *db, void *ctx)
 {
-    // buffer the values, checking every coil exists, before changing any
-    rodbus_bit_value_t values[MAX_WRITE_COILS];
-    size_t count = 0;
     rodbus_bit_value_t *bit = NULL;
     while ((bit = rodbus_bit_value_iterator_next(it))) {
-        bool current = false;
-        if (count == MAX_WRITE_COILS || rodbus_database_get_coil(db, bit->index, &current) != RODBUS_PARAM_ERROR_OK) {
-            return rodbus_write_result_exception_init(RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
-        }
-        values[count++] = *bit;
+        printf("write coil %u: %s\n", bit->index, bit->value ? "true" : "false");
     }
-
-    for (size_t i = 0; i < count; ++i) {
-        rodbus_database_update_coil(db, values[i].index, values[i].value);
-        printf("write coil %u: %s\n", values[i].index, values[i].value ? "true" : "false");
-    }
-    return rodbus_write_result_success_init();
+    return rodbus_write_result_store();
 }
 
 rodbus_write_result_t on_write_multiple_registers(uint16_t start, rodbus_register_value_iterator_t *it, rodbus_database_t *db, void *ctx)
 {
-    // buffer the values, checking every register exists, before changing any
-    rodbus_register_value_t values[MAX_WRITE_REGISTERS];
-    size_t count = 0;
     rodbus_register_value_t *reg = NULL;
     while ((reg = rodbus_register_value_iterator_next(it))) {
-        uint16_t current = 0;
-        if (count == MAX_WRITE_REGISTERS || rodbus_database_get_holding_register(db, reg->index, &current) != RODBUS_PARAM_ERROR_OK) {
-            return rodbus_write_result_exception_init(RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
-        }
-        values[count++] = *reg;
+        printf("write holding register %u: %u\n", reg->index, reg->value);
     }
-
-    for (size_t i = 0; i < count; ++i) {
-        rodbus_database_update_holding_register(db, values[i].index, values[i].value);
-        printf("write holding register %u: %u\n", values[i].index, values[i].value);
-    }
-    return rodbus_write_result_success_init();
+    return rodbus_write_result_store();
 }
 
 rodbus_write_handler_t get_write_handler(void)
@@ -465,7 +472,7 @@ rodbus_authorization_handler_t get_auth_handler(void)
 // ANCHOR_END: auth_handler_init
 
 // ANCHOR: update_coil_callback
-// runs while the database is locked, so client writes in between aren't lost
+// runs with the device locked, so client writes in between aren't lost
 void toggle_coils(rodbus_database_t *db, void *ctx)
 {
     for (uint16_t i = 0; i < POINT_COUNT; ++i) {
@@ -507,14 +514,9 @@ void increment_input_registers(rodbus_database_t *db, void *ctx)
     }
 }
 
-void print_requested(const char *cmd, rodbus_param_error_t err)
+void print_requested(const char *cmd)
 {
-    if (err) {
-        printf("%s: %s\n", cmd, rodbus_param_error_to_string(err));
-    }
-    else {
-        printf("%s: requested\n", cmd);
-    }
+    printf("%s: requested\n", cmd);
 }
 
 void print_result(const char *cmd, rodbus_param_error_t err)

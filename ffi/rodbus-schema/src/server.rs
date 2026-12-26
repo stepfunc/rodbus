@@ -9,213 +9,323 @@ use crate::common::{CommonDefinitions, CA_CERT_PATH, TLS_FACTORY_ERRORS};
 use oo_bindgen::model::*;
 
 pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> BackTraced<()> {
-    let _server = build_server(lib, common)?;
-    Ok(())
-}
-
-pub(crate) fn build_server(
-    lib: &mut LibraryBuilder,
-    common: &CommonDefinitions,
-) -> BackTraced<ClassHandle> {
     let database = build_database_class(lib, common)?;
-
-    let db_update_callback = lib
-        .define_interface(
-            "database_callback",
-            "Callback used to access the internal database while it is locked",
-        )?
-        .begin_callback("callback", "callback function")?
-        .param(
-            "database",
-            database.declaration(),
-            "Database on which to perform updates",
-        )?
-        .enable_functional_transform()
-        .end_callback()?
-        .build_sync()?;
-
-    let handler_map = build_handler_map(
-        lib,
-        &database.declaration(),
-        db_update_callback.clone(),
-        common,
-    )?;
-    let tls_server_config = build_tls_server_config(lib, common)?;
+    let device = build_device(lib, common, &database.declaration())?;
+    let device_map = build_device_map(lib, common, &database.declaration(), &device)?;
+    let tcp_config = build_tcp_server_config(lib, common)?;
+    let rtu_config = build_rtu_server_config(lib, common)?;
+    let tls_config = build_tls_server_config(lib, common)?;
     let authorization_handler = build_authorization_handler(lib, common)?;
-    let address_filter = define_address_filter(lib, common)?;
 
     let server = lib.declare_class("server")?;
 
-    let address_doc = "Local IP (v4/v6) address. Accepts '0.0.0.0' (all adapters), '127.0.0.1' (localhost), or the address of a particular network adapter";
-    let port_doc = "Port on which to listen";
-
-    let tcp_constructor = lib
-        .define_function("server_create_tcp")?
-        .param(
-            "runtime",
-            common.runtime_handle.clone(),
-            "runtime on which to spawn the server",
-        )?
-        .param("address", StringType, address_doc)?
-        .param("port", Primitive::U16, port_doc)?
-        .param("filter", address_filter.declaration(), "Filter used to limit which IP address(es) can connect")?
-        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. When a new connection would exceed it, the oldest session is closed. Zero is treated as one.")?
-        .param(
-            "endpoints",
-            handler_map.declaration(),
-            "Map of endpoints, which is emptied once the server is created",
-        )?
-        .param("decode_level", common.decode_level.clone(), "Decode levels for this server")?
-        .returns(server.clone(), "TCP server instance")?
+    let start_tcp = lib
+        .define_function("server_start_tcp")?
+        .param("runtime", common.runtime_handle.clone(), RUNTIME)?
+        .param("config", tcp_config.declaration(), CONFIG)?
+        .param("map", device_map.declaration(), MAP)?
+        .returns(server.clone(), "The running server")?
         .fails_with(common.error_type.clone())?
-        .doc(doc("Launch a TCP server.")
-            .details("Recommended port for Modbus is 502.")
-            .details("When the maximum number of concurrent sessions is reached, the oldest session is closed."))?
-            .build_static("create_tcp")?;
+        .doc(doc("Start a TCP server").details(START_TCP_ERRORS))?
+        .build_static("start_tcp")?;
 
-    let rtu_constructor = lib
-        .define_function("server_create_rtu")?
+    let start_tls = lib
+        .define_function("server_start_tls")?
+        .param("runtime", common.runtime_handle.clone(), RUNTIME)?
+        .param("config", tcp_config.declaration(), CONFIG)?
+        .param("tls_config", tls_config.declaration(), TLS_CONFIG)?
+        .param("map", device_map.declaration(), MAP)?
+        .returns(server.clone(), "The running server")?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Start a TLS server that lets any authenticated client make any request")
+            .details("The client's certificate needs no role. This isn't standardized, but it's commonly implemented.")
+            .details(START_TCP_ERRORS))?
+        .build_static("start_tls")?;
+
+    let start_tls_with_authorization = lib
+        .define_function("server_start_tls_with_authorization")?
+        .param("runtime", common.runtime_handle.clone(), RUNTIME)?
+        .param("config", tcp_config.declaration(), CONFIG)?
+        .param("tls_config", tls_config.declaration(), TLS_CONFIG)?
+        .param("map", device_map.declaration(), MAP)?
         .param(
-            "runtime",
-            common.runtime_handle.clone(),
-            "runtime on which to spawn the server",
+            "handler",
+            authorization_handler,
+            "Handler that authorizes each request. A call that fails uses it up too.",
         )?
+        .returns(server.clone(), "The running server")?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Start a Modbus Security (TLS) server, which authorizes each request by the client's role")
+            .details("The client's certificate must contain the role extension. The recommended port is 802.")
+            .details(START_TCP_ERRORS))?
+        .build_static("start_tls_with_authorization")?;
+
+    let start_rtu = lib
+        .define_function("server_start_rtu")?
+        .param("runtime", common.runtime_handle.clone(), RUNTIME)?
+        .param("config", rtu_config.declaration(), CONFIG)?
+        .param("map", device_map.declaration(), MAP)?
+        .returns(server.clone(), "The running server")?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Start an RTU server").details(
+            "The server opens the serial port in the background, and reopens it if it fails.",
+        ))?
+        .build_static("start_rtu")?;
+
+    let destructor = lib.define_destructor(
+        server.clone(),
+        doc("Shut down the server, as {class:server.shutdown()} does, and free it")
+            .details("This must be the last call on the object."),
+    )?;
+
+    let get_local_port = lib
+        .define_method("get_local_port", server.clone())?
+        .returns(
+            Primitive::U16,
+            "The port, or zero for a server on a serial port",
+        )?
+        .doc(doc("Get the TCP port that the server is bound to").details("This is how to learn the port that the system chose for a server on port 0. It stays the same after a shutdown."))?
+        .build()?;
+
+    let set_decode_level = lib
+        .define_method("set_decode_level", server.clone())?
+        .param("level", common.decode_level.clone(), "Decoding level")?
+        .doc(doc("Set the decoding level of the server and its sessions").details("Each session takes it at its next step. The call doesn't wait for that, and has no effect once the server has shut down."))?
+        .build()?;
+
+    let shutdown = lib
+        .define_method("shutdown", server.clone())?
+        .doc(doc("Shut down the server")
+            .details("The server stops accepting connections, closes the ones it has, and then lets go of its write handlers. The call doesn't wait for that: just after it returns, a callback may still run, and the port may still be in use. Calling it again does nothing.")
+            .details("The databases stay usable through each {class:device}. Shutting down doesn't free the object."))?
+        .build()?;
+
+    lib.define_class(&server)?
+        .static_method(start_tcp)?
+        .static_method(start_tls)?
+        .static_method(start_tls_with_authorization)?
+        .static_method(start_rtu)?
+        .method(get_local_port)?
+        .method(set_decode_level)?
+        .destructor(destructor)?
+        .method(shutdown)?
+        .doc(doc("Handle to a running server")
+            .details("The server runs on a background task until {class:server.shutdown()} is called or this object is destroyed.")
+            .details("In .NET and Java, keep a reference to it for as long as the server should run. The garbage collector stops a server that is only used through its {class:device} objects.")
+            .details("Its methods may be called from several threads at once."))?
+        .build()?;
+
+    Ok(())
+}
+
+const RUNTIME: &str = "Runtime on which to run the server";
+const CONFIG: &str = "Configuration of the server, which is copied";
+const TLS_CONFIG: &str = "TLS configuration of the server, which is copied";
+const MAP: &str =
+    "Devices of the server. A successful start uses the map up, and one that fails leaves it as it was.";
+
+const START_TCP_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it.";
+
+/// What the documentation of each reusable configuration ends with
+const REUSABLE_CONFIG: &str = "It can be used for any number of servers. Each one copies it, so later changes don't affect that server. Use it from one thread at a time.";
+
+fn build_tcp_server_config(
+    lib: &mut LibraryBuilder,
+    common: &CommonDefinitions,
+) -> BackTraced<ClassHandle> {
+    let address_filter = define_address_filter(lib, common)?;
+
+    let config = lib.declare_class("tcp_server_config")?;
+
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .param(
+            "address",
+            StringType,
+            "Local IP address (v4/v6) to listen on: '0.0.0.0' for all adapters, '127.0.0.1' for localhost, or the address of a particular network adapter",
+        )?
+        .param(
+            "port",
+            Primitive::U16,
+            "Port to listen on. With zero the system chooses one, which {class:server.get_local_port()} returns.",
+        )?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Create a configuration with the default of every option").details(
+            "Fails with {enum:param_error.invalid_ip_address} if the address isn't an IP address.",
+        ))?
+        .build()?;
+
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let set_filter = lib
+        .define_method("set_filter", config.clone())?
+        .param(
+            "filter",
+            address_filter.declaration(),
+            "Addresses that may connect, which are copied",
+        )?
+        .doc(doc("Set which client addresses may connect (default: any address)")
+            .details("The server closes a connection from any other address before reading from it.")
+            .details("In C, a null filter makes each start fail with {enum:param_error.null_parameter} until another one is set."))?
+        .build()?;
+
+    let set_max_sessions = lib
+        .define_method("set_max_sessions", config.clone())?
+        .param(
+            "max",
+            Primitive::U16,
+            "Number of sessions. Zero is treated as one.",
+        )?
+        .doc(doc("Set the maximum number of concurrent sessions (default: 16)").details("When a new connection would exceed it, the oldest session is closed. With TLS, a connection becomes a session once its handshake completes."))?
+        .build()?;
+
+    let set_max_handshakes = lib
+        .define_method("set_max_handshakes", config.clone())?
+        .param(
+            "max",
+            Primitive::U16,
+            "Number of handshakes. Zero is treated as one.",
+        )?
+        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
+            .details("When the limit is reached, the server closes each new connection until a handshake finishes. Each one is limited to 5 seconds. Peers that stall their handshakes can hold every place, so on an untrusted network also set a restrictive filter.")
+            .details("It has no effect on a server without TLS."))?
+        .build()?;
+
+    let set_decode_level = define_set_decode_level(lib, common, &config)?;
+
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_filter)?
+        .method(set_max_sessions)?
+        .method(set_max_handshakes)?
+        .method(set_decode_level)?
+        .doc(doc("Configuration of a TCP or TLS server").details(REUSABLE_CONFIG))?
+        .build()?;
+
+    Ok(config)
+}
+
+fn build_rtu_server_config(
+    lib: &mut LibraryBuilder,
+    common: &CommonDefinitions,
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("rtu_server_config")?;
+
+    let constructor = lib
+        .define_constructor(config.clone())?
         .param(
             "path",
             StringType,
             "Path to the serial device. Generally /dev/ttyS0 on Linux and COM1 on Windows.",
         )?
         .param(
-            "serial_params",
+            "serial_settings",
             common.serial_port_settings.clone(),
             "Serial port settings",
         )?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Create a configuration with the default of every option").details(
+            "Fails with {enum:param_error.no_support} if the library was built without serial support.",
+        ))?
+        .build()?;
+
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let set_retry_strategy = lib
+        .define_method("set_retry_strategy", config.clone())?
         .param(
-            "retry",
+            "strategy",
             common.retry_strategy.clone(),
-            "Parameters that control How long to wait before re-opening the serial port",
+            "Delays between attempts",
         )?
-        .param(
-            "endpoints",
-            handler_map.declaration(),
-            "map of endpoints, which is emptied once the server is created",
-        )?
-        .param(
-            "decode_level",
-            common.decode_level.clone(),
-            "Decode levels for this server",
-        )?
-        .returns(server.clone(), "RTU server instance")?
-        .fails_with(common.error_type.clone())?
-        .doc("Launch a RTU server.")?
-        .build_static("create_rtu")?;
+        .doc("Set how long to wait before reopening the serial port after it can't be opened or fails (default: 1 second, doubling up to 10 seconds)")?
+        .build()?;
 
-    let tls_constructor_with_authz = lib
-        .define_function("server_create_tls_with_authz")?
-        .param(
-            "runtime",
-            common.runtime_handle.clone(),
-            "runtime on which to spawn the server",
-        )?
-        .param("address", StringType, address_doc)?
-        .param("port", Primitive::U16, port_doc)?
-        .param("filter", address_filter.declaration(), "Filter used to limit which IP address(es) can connect")?
-        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. The server runs up to 16 TLS handshakes at once, each limited to 5 seconds, and closes a new connection while 16 are running. Zero is treated as one.")?
-        .param(
-            "endpoints",
-            handler_map.declaration(),
-            "map of endpoints, which is emptied once the server is created",
-        )?
-        .param(
-            "tls_config",
-            tls_server_config.declaration(),
-            "TLS server configuration, which is copied",
-        )?
-        .param(
-            "authorization_handler",
-        authorization_handler,
-            "Authorization handler"
-        )?
-        .param("decode_level", common.decode_level.clone(), "Decode levels for this server")?
-        .returns(server.clone(), "Modbus Security (TLS) server instance")?
-        .fails_with(common.error_type.clone())?
-        .doc(doc("Create a Modbus Security (TLS) server.")
-            .details("This server requires that the client certificate contains the role extension and authorizes each request against the supplied handler.")
-            .details("Recommended port for Modbus Security is 802.")
-            .details("When the maximum number of concurrent sessions is reached, the oldest session is closed."))?
-        .build_static("create_tls_with_authz")?;
+    let set_decode_level = define_set_decode_level(lib, common, &config)?;
 
-    let tls_constructor_raw = lib
-        .define_function("server_create_tls")?
-        .param(
-            "runtime",
-            common.runtime_handle.clone(),
-            "runtime on which to spawn the server",
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_retry_strategy)?
+        .method(set_decode_level)?
+        .doc(doc("Configuration of an RTU server").details(REUSABLE_CONFIG))?
+        .build()?;
+
+    Ok(config)
+}
+
+fn define_set_decode_level(
+    lib: &mut LibraryBuilder,
+    common: &CommonDefinitions,
+    config: &ClassDeclarationHandle,
+) -> BackTraced<Method<Unvalidated>> {
+    let method = lib
+        .define_method("set_decode_level", config.clone())?
+        .param("level", common.decode_level.clone(), "Decoding level")?
+        .doc("Set the decoding level that a server starts with, which {class:server.set_decode_level()} changes later (default: nothing)")?
+        .build()?;
+
+    Ok(method)
+}
+
+/// Where a device's mutex is documented
+const DEVICE_MUTEX: &str = "Each device has one mutex. A request holds it while it reads the values or runs the write handler. A transaction holds it while it runs.";
+
+fn build_device(
+    lib: &mut LibraryBuilder,
+    common: &CommonDefinitions,
+    database: &ClassDeclarationHandle,
+) -> BackTraced<ClassHandle> {
+    let transaction = lib
+        .define_interface(
+            "database_transaction",
+            doc("Transaction on the database of a device").details("If it throws an exception, the binding prints it, and the changes made before it stay."),
         )?
-        .param("address", StringType, address_doc)?
-        .param("port", Primitive::U16, port_doc)?
-        .param("filter", address_filter.declaration(), "Filter used to limit which IP address(es) can connect")?
-        .param("max_sessions", Primitive::U16, "Maximum number of concurrent sessions. A connection becomes a session once its TLS handshake completes; if that exceeds the maximum, the oldest session is closed. The server runs up to 16 TLS handshakes at once, each limited to 5 seconds, and closes a new connection while 16 are running. Zero is treated as one.")?
-        .param(
-            "endpoints",
-            handler_map.declaration(),
-            "map of endpoints, which is emptied once the server is created",
+        .begin_callback(
+            "execute",
+            "Called once, with the device locked, on the thread that started the transaction",
         )?
         .param(
-            "tls_config",
-            tls_server_config.declaration(),
-            "TLS server configuration, which is copied",
+            "database",
+            database.clone(),
+            "Database of the device, valid only during the call",
         )?
-        .param("decode_level", common.decode_level.clone(), "Decode levels for this server")?
-        .returns(server.clone(), "Modbus Security (TLS) server instance")?
-        .fails_with(common.error_type.clone())?
-        .doc(doc("Create a TLS server that does NOT require the client role extension")
-            .details("This functionality is not standardized by Modbus.org, but nevertheless is commonly implemented")
-            .details("When the maximum number of concurrent sessions is reached, the oldest session is closed."))?
-        .build_static("create_tls")?;
+        .enable_functional_transform()
+        .end_callback()?
+        .build_sync()?;
+
+    let device = lib.declare_class("device")?;
 
     let destructor = lib.define_destructor(
-        server.clone(),
-        "Shut down the server, as {class:server.shutdown()} does, and free it",
+        device.clone(),
+        doc("Free the object, which doesn't remove the device from its map or server")
+            .details("This must be the last call on the object."),
     )?;
 
-    let update_fn = lib
-        .define_method("update_database", server.clone())?
-        .param("unit_id", Primitive::U8, "Unit id of the database to update")?
-        .param("transaction", db_update_callback, "Callback invoked when a lock has been acquired")?
+    let transaction = lib
+        .define_method("transaction", device.clone())?
+        .param("transaction", transaction, "Transaction to run")?
         .fails_with(common.error_type.clone())?
-        .doc(doc("Update the database associated with a particular unit id. If the unit id exists, lock the database and call user code to perform the transaction").details("If the callback throws an exception, the binding prints it, the changes made before it stay, and this call still succeeds.").details("Don't shut down the runtime from the callback: that can wait forever for a task that waits for the database."))?
+        .doc(doc("Lock the device and run a transaction on its database")
+            .details("Fails with {enum:param_error.nested_transaction}, without running it, if this thread is already in a write handler or a transaction, of any device. The error belongs to this call: if a transaction doesn't catch the exception from one inside it, the binding prints it, and the outer transaction still succeeds.")
+            .details("It works before the server starts and after it stops.")
+            .details("Don't shut down the runtime from the transaction: that can wait forever for a task that waits for the device."))?
         .build()?;
 
-    let set_decode_level_fn = lib
-        .define_method("set_decode_level", server.clone())?
-        .param("level", common.decode_level.clone(), "Decoding level")?
-        .fails_with(common.error_type.clone())?
-        .doc("Set the decoding level for the server")?
-        .build()?;
-
-    let shutdown_fn = lib
-        .define_method("shutdown", server.clone())?
-        .doc(doc("Shut down the server")
-            .details("The server stops accepting connections and closes the ones it has. The call doesn't wait for that: just after it returns, a callback may still run, and the port may still be in use. Calling it again does nothing.")
-            .details("The server lets go of its write handlers and databases, so {class:server.update_database()} fails with {enum:param_error.shutdown}. {class:server.set_decode_level()} has no effect. Shutting down doesn't free the object."))?
-        .build()?;
-
-    let server = lib.define_class(&server)?
-        .static_method(tcp_constructor)?
-        .static_method(rtu_constructor)?
-        .static_method(tls_constructor_with_authz)?
-        .static_method(tls_constructor_raw)?
-        .method(update_fn)?
-        .method(set_decode_level_fn)?
+    let device = lib
+        .define_class(&device)?
+        .method(transaction)?
         .destructor(destructor)?
-        .method(shutdown_fn)?
-        .doc(doc("Handle to a running server")
-            .details("The server runs on a background task until {class:server.shutdown()} is called or this object is destroyed.")
+        .doc(doc("A device of a server, which gives access to its database")
+            .details(DEVICE_MUTEX)
+            .details("It doesn't keep its server running: in .NET and Java, keep a reference to the {class:server} too.")
             .details("Its methods may be called from several threads at once."))?
         .build()?;
 
-    Ok(server)
+    Ok(device)
 }
 
 fn build_add_method(
@@ -401,17 +511,17 @@ fn build_database_class(
         .method(delete_holding_register_method)?
         .method(delete_input_register_method)?
         // docs
-        .doc("Class used to add, remove, update, and retrieve values")?
+        .doc(doc("Values that a device exposes to clients").details("Use it only inside the transaction or write handler that receives it, on the thread that runs it."))?
         .build()?;
 
     Ok(class)
 }
 
-fn build_handler_map(
+fn build_device_map(
     lib: &mut LibraryBuilder,
-    database: &ClassDeclarationHandle,
-    db_update_callback: SynchronousInterface,
     common: &CommonDefinitions,
+    database: &ClassDeclarationHandle,
+    device: &ClassHandle,
 ) -> BackTraced<ClassHandle> {
     let write_handler = build_write_handler_interface(lib, database, common)?;
 
@@ -419,40 +529,42 @@ fn build_handler_map(
 
     let constructor = lib
         .define_constructor(device_map.clone())?
-        .doc("Create a device map that will be used to bind devices to a server endpoint")?
+        .doc("Create a map without devices")?
         .build()?;
 
     let destructor = lib.define_destructor(
         device_map.clone(),
-        "Destroy a previously created device map",
+        doc("Destroy the map, which doesn't affect a server that was started with it")
+            .details("This must be the last call on the object."),
     )?;
 
-    let map_add_endpoint = lib
-        .define_method("add_endpoint", device_map.clone())?
-        .param("unit_id", Primitive::U8, "Unit id of the endpoint")?
+    let add_device = lib
+        .define_method("add_device", device_map.clone())?
+        .param("unit_id", Primitive::U8, "Unit ID of the device")?
         .param(
             "handler",
             write_handler,
-            "Callback interface for handling write operations for this device",
-        )?
-        .param(
-            "configure",
-            db_update_callback,
-            "One-time callback interface configuring the initial state of the database",
+            "Handler of the write requests to this device. A call that fails uses it up too.",
         )?
         .returns(
-            Primitive::Bool,
-            "True if the unit id doesn't already exist, false otherwise",
+            device.declaration(),
+            "The device, whose database has no points yet",
         )?
-        .doc(doc("Add an endpoint to the map").details("If the configuration callback throws an exception, the binding prints it, and the endpoint is added with what the callback configured before it."))?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Add a device to the map")
+            .details("Add its points with {class:device.transaction()} before the server starts.")
+            .details("Fails with {enum:param_error.duplicate_unit_id} if the map has a device with this unit ID."))?
         .build()?;
 
     let class = lib
         .define_class(&device_map)?
         .constructor(constructor)?
         .destructor(destructor)?
-        .method(map_add_endpoint)?
-        .doc("Maps endpoint handlers to Modbus address")?
+        .method(add_device)?
+        .doc(doc("Devices of a server by their unit IDs")
+            .details("A server that starts with the map uses it up: afterwards its methods, and another start with it, fail with {enum:param_error.consumed}. In C, it must still be destroyed.")
+            .details("In .NET and Java, a write handler that refers to its map keeps both from being collected until a server uses the map up.")
+            .details("Use it from one thread at a time."))?
         .build()?;
 
     Ok(class)
@@ -469,20 +581,21 @@ fn build_authorization_handler(
         .doc("Authorization result used by {interface:authorization_handler}")?
         .build()?;
 
-    // a handler that fails grants nothing
+    // for a callback that isn't written, and one that fails
     let deny = auth_result.value("deny")?;
 
     let definition = lib
         .define_interface(
             "authorization_handler",
-            doc("User implemented interface defines which request and roles are allowed for different functions when implementing Modbus security.").details("If a callback throws an exception, the request is denied."),
+            doc("Decides which requests a role may make on a Modbus Security server")
+                .details("A callback that isn't written denies the request, and so does one that throws an exception.")
+                .details("It is asked about each request. The requests of one session are made one at a time, but calls from several sessions overlap."),
         )?
         .begin_callback("read_coils", "Authorize a Read Coils request")?
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "read_discrete_inputs",
@@ -491,8 +604,7 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "read_holding_registers",
@@ -501,8 +613,7 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "read_input_registers",
@@ -511,15 +622,13 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to read")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback("write_single_coil", "Authorize a Write Single Coil request")?
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("index", Primitive::U16, "Target index")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "write_single_register",
@@ -528,8 +637,7 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("index", Primitive::U16, "Target index")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "write_multiple_coils",
@@ -538,8 +646,7 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to write")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result.clone(), "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .begin_callback(
             "write_multiple_registers",
@@ -548,8 +655,7 @@ fn build_authorization_handler(
         .param("unit_id", Primitive::U8, "Target unit ID")?
         .param("range", common.address_range.clone(), "Range to write")?
         .param("role", StringType, "Authenticated Modbus role")?
-        .returns(auth_result, "Authorization result")?
-        .fallback_on_failure(deny.clone())?
+        .returns_with_default(deny.clone(), "Authorization result")?
         .end_callback()?
         .build_async()?;
 
@@ -632,12 +738,16 @@ fn build_write_handler_interface(
 ) -> BackTraced<AsynchronousInterface> {
     let write_result = build_write_result_struct(lib, common)?;
 
-    let failure = write_result.zero_parameter_initializer("failure_init")?;
+    let not_written = write_result.zero_parameter_initializer("illegal_function")?;
+    let failure = write_result.zero_parameter_initializer("server_device_failure")?;
 
     let interface = lib
         .define_interface(
             "write_handler",
-            doc("Interface used to handle write requests received from the client").details("If a callback throws an exception, the client receives {enum:modbus_exception.server_device_failure}."),
+            doc("Handles the write requests to a device")
+                .details("Each callback runs with the device locked, and decides what happens to the request with the {struct:write_result} that it returns. The database still has the old values. If the callback changes it, the changes stay, whatever it returns.")
+                .details("A callback that isn't written answers with {enum:modbus_exception.illegal_function}, and one that throws an exception with {enum:modbus_exception.server_device_failure}.")
+                .details("Calls for one device don't overlap. They do if one object handles several devices."),
         )?
         // --- write single coil ---
         .begin_callback(
@@ -649,30 +759,24 @@ fn build_write_handler_interface(
         .param(
             "database",
             database.clone(),
-            "Database interface for updates",
+            "Database of the device, valid only during the call",
         )?
-        .returns(
-            write_result.clone(),
-            "Struct describing the result of the operation",
-        )?
+        .returns_with_default(not_written.clone(), "What happens to the request")?
         .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write single register ---
         .begin_callback(
             "write_single_register",
-            "write a single register received from the client",
+            "Write a single register received from the client",
         )?
         .param("index", Primitive::U16, "Index of the register")?
         .param("value", Primitive::U16, "Value of the register to write")?
         .param(
             "database",
             database.clone(),
-            "Database interface for updates",
+            "Database of the device, valid only during the call",
         )?
-        .returns(
-            write_result.clone(),
-            "Struct describing the result of the operation",
-        )?
+        .returns_with_default(not_written.clone(), "What happens to the request")?
         .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write multiple coils ---
@@ -684,17 +788,14 @@ fn build_write_handler_interface(
         .param(
             "it",
             common.bit_iterator.clone(),
-            "Iterator over coil values",
+            "Iterator over the values, valid only during the call",
         )?
         .param(
             "database",
             database.clone(),
-            "Database interface for updates",
+            "Database of the device, valid only during the call",
         )?
-        .returns(
-            write_result.clone(),
-            "Struct describing the result of the operation",
-        )?
+        .returns_with_default(not_written.clone(), "What happens to the request")?
         .fallback_on_failure(failure.clone())?
         .end_callback()?
         // --- write multiple registers ---
@@ -706,17 +807,14 @@ fn build_write_handler_interface(
         .param(
             "it",
             common.register_iterator.clone(),
-            "Iterator over register values",
+            "Iterator over the values, valid only during the call",
         )?
         .param(
             "database",
             database.clone(),
-            "Database interface for updates",
+            "Database of the device, valid only during the call",
         )?
-        .returns(
-            write_result,
-            "Struct describing the result of the operation",
-        )?
+        .returns_with_default(not_written.clone(), "What happens to the request")?
         .fallback_on_failure(failure.clone())?
         .end_callback()?
         // -------------------------------
@@ -729,42 +827,60 @@ fn build_write_result_struct(
     lib: &mut LibraryBuilder,
     common: &CommonDefinitions,
 ) -> BackTraced<UniversalStructHandle> {
-    let success_field = Name::create("success")?;
+    // In this order, a C struct that is zeroed never stores a value. One that is initialized by position
+    // for 1.x, where the first field was a bool, keeps its meaning: false refuses the write, and true
+    // is a success that stores nothing.
+    let outcome = lib
+        .define_enum("write_outcome")?
+        .push("exception", "Store nothing, and answer with an exception")?
+        .push("handled", "Store nothing, and report success")?
+        .push("store", "Store the request's values in the database")?
+        .doc("What happens to a write request")?
+        .build()?;
+
+    let outcome_field = Name::create("outcome")?;
     let exception_field = Name::create("exception")?;
     let raw_exception_field = Name::create("raw_exception")?;
 
     let write_result = lib.declare_universal_struct("write_result")?;
     let write_result = lib
         .define_universal_struct(write_result)?
-        .add(success_field.clone(), Primitive::Bool, "true if the operation was successful, false otherwise. Error details found in the exception field.")?
-        .add(exception_field.clone(), common.exception.clone(), "Exception enumeration. If {enum:modbus_exception.unknown}, look at the raw value")?
-        .add(raw_exception_field.clone(), Primitive::U8, "Raw exception value when {struct:write_result.exception} field is {enum:modbus_exception.unknown}")?
+        .add(outcome_field.clone(), outcome, "What happens to the request")?
+        .add(exception_field.clone(), common.exception.clone(), "Exception of an {enum:write_outcome.exception}. If it's {enum:modbus_exception.unknown}, look at the raw value.")?
+        .add(raw_exception_field.clone(), Primitive::U8, "Raw exception value when the {struct:write_result.exception} field is {enum:modbus_exception.unknown}")?
         .doc(
-            doc("Describes to the server if a write operation was successful or not.")
-                .details("May either be 'success' or an exception code returned to the client.")
-                .details("Used in implementations of the {interface:write_handler}.")
+            doc("What a {interface:write_handler} decides about a request")
+                .details("Create it with one of its functions, rather than from its fields."),
         )?
         .end_fields()?
-        // success initializer
-        .begin_initializer("success_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate a successful write operation")?
-        .default(&success_field, true)?
+        .begin_initializer("store", InitializerType::Static, doc("Store the request's values in the database, after the callback returns").details("If one of the points doesn't exist, nothing is stored, and the client receives {enum:modbus_exception.illegal_data_address}."))?
+        .default_variant(&outcome_field, "store")?
         .default_variant(&exception_field, "unknown")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
-        // failure initializer, also what a write handler that fails returns
-        .begin_initializer("failure_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate that the write failed, which the client receives as {enum:modbus_exception.server_device_failure}")?
-        .default(&success_field, false)?
+        .begin_initializer("handled", InitializerType::Static, "Report success without storing anything, for a callback that did what the request needs")?
+        .default_variant(&outcome_field, "handled")?
+        .default_variant(&exception_field, "unknown")?
+        .default(&raw_exception_field, NumberValue::U8(0))?
+        .end_initializer()?
+        // also what a write handler that fails returns
+        .begin_initializer("server_device_failure", InitializerType::Static, "Refuse the request with {enum:modbus_exception.server_device_failure}")?
+        .default_variant(&outcome_field, "exception")?
         .default_variant(&exception_field, "server_device_failure")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
-        // exception initializer
-        .begin_initializer("exception_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate a standard Modbus exception")?
-        .default(&success_field, false)?
+        // also what a callback that isn't written returns
+        .begin_initializer("illegal_function", InitializerType::Static, "Refuse the request with {enum:modbus_exception.illegal_function}, since the device doesn't support it")?
+        .default_variant(&outcome_field, "exception")?
+        .default_variant(&exception_field, "illegal_function")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
-        // raw exception initializer
-        .begin_initializer("raw_exception_init", InitializerType::Static, "Initialize a {struct:write_result} to indicate a non-standard Modbus exception")?
-        .default(&success_field, false)?
+        .begin_initializer("reject", InitializerType::Static, "Refuse the request with a standard Modbus exception")?
+        .default_variant(&outcome_field, "exception")?
+        .default(&raw_exception_field, NumberValue::U8(0))?
+        .end_initializer()?
+        .begin_initializer("reject_raw", InitializerType::Static, "Refuse the request with an exception code that isn't standard")?
+        .default_variant(&outcome_field, "exception")?
         .default_variant(&exception_field, "unknown")?
         .end_initializer()?
         .build()?;
@@ -814,7 +930,12 @@ fn define_address_filter(
         .destructor(destructor)?
         .static_method(address_filter_any_fn)?
         .method(add)?
-        .doc("Filter used to restrict which IP addresses may communicate with a server")?
+        .doc(
+            doc("Filter used to restrict which IP addresses may communicate with a server")
+                .details(
+                    "A {class:tcp_server_config} copies it. Use it from one thread at a time.",
+                ),
+        )?
         .build()?;
 
     Ok(address_filter)

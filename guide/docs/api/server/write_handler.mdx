@@ -12,13 +12,12 @@ The `WriteHandler` interface is how the server passes client writes to your code
 
 | Request | Handled by | What your code does |
 |---------|------------|---------------------|
-| Read coils, discrete inputs, holding registers or input registers | The server, from the [Database](./database.mdx) | Keeps the values current with `update_database` |
-| Write a single coil or register | `write_single_coil` or `write_single_register`, with the index and value | Checks them, applies the write, updates the `Database` it receives, and returns the result |
+| Read coils, discrete inputs, holding registers or input registers | The server, from the [Database](./database.mdx) | Keeps the values current with [transactions](./database.mdx#transactions) |
+| Write a single coil or register | `write_single_coil` or `write_single_register`, with the index and value | Checks them, applies the write, and returns what the server does with the values |
 | Write multiple coils or registers | `write_multiple_coils` or `write_multiple_registers`, once per request, with the start index and an iterator over the values | The same, for every value |
 
-Callbacks run on the runtime's threads, so [don't block in them](../runtime.mdx#callbacks). Update the database through the
-`Database` the callback receives: the server holds the database's lock during the callback, so calling `update_database` from
-one can deadlock.
+Keep callbacks short: they run on the runtime's threads, and [a slow one can hold up other clients and servers](../runtime.mdx#callbacks).
+Each one runs with the [device locked](./database.mdx#transactions), and receives its `Database`, which still has the old values.
 
 :::note
 In Rust, there is no `WriteHandler` or `Database`: the `RequestHandler` trait has a method for each read and write. A read
@@ -27,15 +26,20 @@ calls its method once per address, and a method you don't implement answers with
 
 ## Return value
 
-The return value of each callback determines how the server answers. The most common cases are:
+In the bindings, a callback returns a `WriteResult`, which says what the server does with the request:
 
-- The index and value are valid: update the database and return success.
-- The index doesn't exist: return an `ILLEGAL_DATA_ADDRESS` exception.
-- The value isn't allowed for the point: return an `ILLEGAL_DATA_VALUE` exception.
+| Result | Values from the client | Answer |
+|--------|------------------------|--------|
+| `store` | All stored, after the callback returns | Success, or Illegal Data Address if a point doesn't exist, and then none is stored |
+| `handled` | Not stored | Success |
+| `reject` | Not stored | The standard Modbus exception you choose, such as `ILLEGAL_DATA_VALUE` |
+| `reject_raw` | Not stored | An exception that isn't standard, given as a number |
 
-The library answers malformed requests itself, such as one with an invalid start and count, without calling your code.
+`store` is what most devices need. Use `handled` if the callback did what the request asks for, for example to store another value than the
+client sent. Changes that a callback makes to the `Database` itself stay, whatever it returns.
 
-Use the `WriteResult` value to return exceptions. It has four static methods: `success_init` creates a success result, `failure_init` creates a `SERVER_DEVICE_FAILURE` exception, `exception_init` creates a standard Modbus exception, and `raw_exception_init` creates a non-standard Modbus exception.
+A callback you don't write answers with an Illegal Function exception, and one that throws with Server Device Failure. The library
+answers malformed requests itself, such as one with an invalid start and count, without calling your code.
 
 ## Example
 

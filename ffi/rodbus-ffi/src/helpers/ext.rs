@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::ffi;
-use rodbus::{BitIterator, RegisterIterator, RequestError};
+use rodbus::{BitIterator, ExceptionCode, RegisterIterator, RequestError};
 
 impl ffi::BitReadCallback {
     pub(crate) fn complete(self, result: Result<BitIterator, RequestError>) {
@@ -49,28 +49,22 @@ impl ffi::WriteCallback {
 }
 
 impl ffi::WriteResult {
-    pub(crate) fn convert_to_result(self) -> Result<(), rodbus::ExceptionCode> {
-        if self.success() {
-            return Ok(());
-        }
-        let ex = match self.exception() {
-            ffi::ModbusException::Acknowledge => rodbus::ExceptionCode::Acknowledge,
-            ffi::ModbusException::GatewayPathUnavailable => {
-                rodbus::ExceptionCode::GatewayPathUnavailable
-            }
+    /// The exception of a write whose outcome is one
+    pub(crate) fn exception_code(&self) -> ExceptionCode {
+        match self.exception() {
+            ffi::ModbusException::Acknowledge => ExceptionCode::Acknowledge,
+            ffi::ModbusException::GatewayPathUnavailable => ExceptionCode::GatewayPathUnavailable,
             ffi::ModbusException::GatewayTargetDeviceFailedToRespond => {
-                rodbus::ExceptionCode::GatewayTargetDeviceFailedToRespond
+                ExceptionCode::GatewayTargetDeviceFailedToRespond
             }
-            ffi::ModbusException::IllegalDataAddress => rodbus::ExceptionCode::IllegalDataAddress,
-            ffi::ModbusException::IllegalDataValue => rodbus::ExceptionCode::IllegalDataValue,
-            ffi::ModbusException::IllegalFunction => rodbus::ExceptionCode::IllegalFunction,
-            ffi::ModbusException::MemoryParityError => rodbus::ExceptionCode::MemoryParityError,
-            ffi::ModbusException::ServerDeviceBusy => rodbus::ExceptionCode::ServerDeviceBusy,
-            ffi::ModbusException::ServerDeviceFailure => rodbus::ExceptionCode::ServerDeviceFailure,
+            ffi::ModbusException::IllegalDataAddress => ExceptionCode::IllegalDataAddress,
+            ffi::ModbusException::IllegalDataValue => ExceptionCode::IllegalDataValue,
+            ffi::ModbusException::IllegalFunction => ExceptionCode::IllegalFunction,
+            ffi::ModbusException::MemoryParityError => ExceptionCode::MemoryParityError,
+            ffi::ModbusException::ServerDeviceBusy => ExceptionCode::ServerDeviceBusy,
+            ffi::ModbusException::ServerDeviceFailure => ExceptionCode::ServerDeviceFailure,
             // a code that has a name becomes that exception
-            ffi::ModbusException::Unknown => rodbus::ExceptionCode::from(self.raw_exception()),
-        };
-
-        Err(ex)
+            ffi::ModbusException::Unknown => ExceptionCode::from(self.raw_exception()),
+        }
     }
 }

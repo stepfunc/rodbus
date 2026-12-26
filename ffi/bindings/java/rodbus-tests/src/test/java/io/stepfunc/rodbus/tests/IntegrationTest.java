@@ -7,17 +7,19 @@
 package io.stepfunc.rodbus.tests;
 
 import io.stepfunc.rodbus.*;
-import io.stepfunc.rodbus.ModbusException;
 import io.stepfunc.rodbus.Runtime;
 import org.joou.*;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,48 +30,34 @@ class IntegrationTest {
     static final Duration TIMEOUT = Duration.ofSeconds(1);
     static final int NUM_POINTS = 10;
     static final String ENDPOINT = "127.0.0.1";
-    // we use 50001 here since it's a large enough port it doesn't require root on Linux
-    static final UShort PORT = ushort(50001);
 
+    /** Stores every write, and keeps what it received for the test to check */
     static class TestWriteHandler implements WriteHandler {
+        final List<String> received = Collections.synchronizedList(new ArrayList<>());
+
+        private WriteResult store(String write) {
+            received.add(write);
+            return WriteResult.store();
+        }
+
         @Override
         public WriteResult writeSingleCoil(UShort index, boolean value, Database database) {
-            if (database.updateCoil(index, value)) {
-                return WriteResult.successInit();
-            } else {
-                return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-            }
+            return store("coil " + index + "=" + value);
         }
 
         @Override
         public WriteResult writeSingleRegister(UShort index, UShort value, Database database) {
-            if (database.updateHoldingRegister(index, value)) {
-                return WriteResult.successInit();
-            } else {
-                return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-            }
+            return store("register " + index + "=" + value);
         }
 
         @Override
         public WriteResult writeMultipleCoils(UShort start, List<BitValue> it, Database database) {
-            for (BitValue bit : it) {
-                if (!database.updateCoil(bit.index, bit.value)) {
-                    return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-                }
-            }
-
-            return WriteResult.successInit();
+            return store("coils from " + start + ": " + it.stream().map(x -> x.index + "=" + x.value).collect(Collectors.joining(" ")));
         }
 
         @Override
         public WriteResult writeMultipleRegisters(UShort start, List<RegisterValue> it, Database database) {
-            for (RegisterValue register : it) {
-                if (!database.updateHoldingRegister(register.index, register.value)) {
-                    return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-                }
-            }
-
-            return WriteResult.successInit();
+            return store("registers from " + start + ": " + it.stream().map(x -> x.index + "=" + x.value).collect(Collectors.joining(" ")));
         }
     }
 
@@ -100,7 +88,9 @@ class IntegrationTest {
         Runtime runtime = new Runtime(runtimeConfig);
 
         final DeviceMap deviceMap = new DeviceMap();
-        deviceMap.addEndpoint(UNIT_ID, new TestWriteHandler(), db -> {
+        final TestWriteHandler handler = new TestWriteHandler();
+        final Device device = deviceMap.addDevice(UNIT_ID, handler);
+        device.transaction(db -> {
             for(int i = 0; i < NUM_POINTS; i++) {
                 db.addCoil(ushort(i), false);
                 db.addDiscreteInput(ushort(i), false);
@@ -111,8 +101,8 @@ class IntegrationTest {
 
         final BlockingClientStateListener listener = new BlockingClientStateListener();
 
-        final Server server = Server.createTcp(runtime, ENDPOINT, PORT, AddressFilter.any(), ushort(100), deviceMap, DecodeLevel.nothing());
-        final Client client = Client.createTcp(runtime, new TcpClientConfig(ENDPOINT, PORT), listener);
+        final Server server = Server.startTcp(runtime, new TcpServerConfig(ENDPOINT, ushort(0)), deviceMap);
+        final Client client = Client.createTcp(runtime, new TcpClientConfig(ENDPOINT, server.getLocalPort()), listener);
 
         client.enable();
 
@@ -120,7 +110,7 @@ class IntegrationTest {
         listener.waitForState(ClientState.CONNECTED);
 
         // Set a unique pattern to test reads
-        server.updateDatabase(UNIT_ID, db -> {
+        device.transaction(db -> {
             db.updateDiscreteInput(ushort(3), true);
             db.updateInputRegister(ushort(4), ushort(42));
         });
@@ -131,6 +121,17 @@ class IntegrationTest {
         testWriteSingleRegister(client);
         testWriteMultipleCoils(client);
         testWriteMultipleRegisters(client);
+
+        assertThat(handler.received).containsExactly(
+                "coil 1=true",
+                "register 1=22",
+                "coils from 4: 4=true 5=false 6=true",
+                "registers from 4: 4=51966 5=21 6=65535");
+
+        // also keeps both reachable until here: one that is collected stops
+        client.shutdown();
+        server.shutdown();
+        runtime.shutdown();
     }
 
     private void testReadDiscreteInputs(Client client) throws ExecutionException, InterruptedException {
@@ -220,40 +221,40 @@ class IntegrationTest {
     private void testWriteMultipleCoils(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
 
-        client.writeMultipleCoils(param, ushort(0), Arrays.asList(true, false, true)).get();
+        client.writeMultipleCoils(param, ushort(4), Arrays.asList(true, false, true)).get();
 
         // ======
 
-        AddressRange range = new AddressRange(ushort(0), ushort(3));
+        AddressRange range = new AddressRange(ushort(4), ushort(3));
 
         List<BitValue> readResult = client.readCoils(param, range).get();
 
         assertThat(readResult).hasSize(3);
-        assertThat(readResult.get(0).index).isEqualTo(ushort(0));
+        assertThat(readResult.get(0).index).isEqualTo(ushort(4));
         assertThat(readResult.get(0).value).isTrue();
-        assertThat(readResult.get(1).index).isEqualTo(ushort(1));
+        assertThat(readResult.get(1).index).isEqualTo(ushort(5));
         assertThat(readResult.get(1).value).isFalse();
-        assertThat(readResult.get(2).index).isEqualTo(ushort(2));
+        assertThat(readResult.get(2).index).isEqualTo(ushort(6));
         assertThat(readResult.get(2).value).isTrue();
     }
 
     private void testWriteMultipleRegisters(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
 
-        client.writeMultipleRegisters(param, ushort(0), Arrays.asList(ushort(0xCAFE), ushort(21), ushort(0xFFFF))).get();
+        client.writeMultipleRegisters(param, ushort(4), Arrays.asList(ushort(0xCAFE), ushort(21), ushort(0xFFFF))).get();
 
         // ======
 
-        AddressRange range = new AddressRange(ushort(0), ushort(3));
+        AddressRange range = new AddressRange(ushort(4), ushort(3));
 
         List<RegisterValue> readResult = client.readHoldingRegisters(param, range).get();
 
         assertThat(readResult).hasSize(3);
-        assertThat(readResult.get(0).index).isEqualTo(ushort(0));
+        assertThat(readResult.get(0).index).isEqualTo(ushort(4));
         assertThat(readResult.get(0).value).isEqualTo(ushort(0xCAFE));
-        assertThat(readResult.get(1).index).isEqualTo(ushort(1));
+        assertThat(readResult.get(1).index).isEqualTo(ushort(5));
         assertThat(readResult.get(1).value).isEqualTo(ushort(21));
-        assertThat(readResult.get(2).index).isEqualTo(ushort(2));
+        assertThat(readResult.get(2).index).isEqualTo(ushort(6));
         assertThat(readResult.get(2).value).isEqualTo(ushort(0xFFFF));
     }
 }

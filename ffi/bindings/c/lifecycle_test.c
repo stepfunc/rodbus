@@ -52,12 +52,12 @@ static void on_failure(rodbus_request_error_t error, void *ctx)
     check(false, "a refused request failed its callback");
 }
 
-static void configure(rodbus_database_t *database, void *ctx)
+static void add_points(rodbus_database_t *database, void *ctx)
 {
     rodbus_database_add_coil(database, 0, true);
 }
 
-static void on_update(rodbus_database_t *database, void *ctx)
+static void on_transaction(rodbus_database_t *database, void *ctx)
 {
     bool value = false;
     if (rodbus_database_get_coil(database, 0, &value) == RODBUS_PARAM_ERROR_OK && value) {
@@ -65,11 +65,29 @@ static void on_update(rodbus_database_t *database, void *ctx)
     }
 }
 
-// a null callback in it stands for a request the device doesn't support
-static rodbus_write_handler_t write_handler(void)
+// `released` counts how often the handler is, unless it's null. A server's task can release the handler
+// later than the server is destroyed, so a counter for it lives until the runtime is destroyed.
+static rodbus_write_handler_t write_handler(int *released)
 {
-    rodbus_write_handler_t handler = {NULL, NULL, NULL, NULL, NULL, NULL};
+    rodbus_write_handler_t handler = {NULL, NULL, NULL, NULL, released ? add_to : NULL, released};
     return handler;
+}
+
+// a map with one device
+static rodbus_device_map_t *create_map(rodbus_device_t **device, int *released)
+{
+    rodbus_device_map_t *map = rodbus_device_map_create();
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_map_add_device(map, 1, write_handler(released), device), "add a device");
+    rodbus_database_transaction_t transaction = {add_points, NULL, NULL};
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_transaction(*device, transaction), "add points");
+    return map;
+}
+
+static rodbus_tcp_server_config_t *server_config(void)
+{
+    rodbus_tcp_server_config_t *config = NULL;
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_tcp_server_config_create("127.0.0.1", 0, &config), "create a server's configuration");
+    return config;
 }
 
 static rodbus_tcp_client_config_t *tcp_config(void)
@@ -90,11 +108,12 @@ static rodbus_param_error_t create_client(rodbus_runtime_t *runtime, rodbus_clie
     return err;
 }
 
-static rodbus_param_error_t create_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_server_t **server)
+static rodbus_param_error_t start_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_server_t **server)
 {
-    rodbus_address_filter_t *filter = rodbus_address_filter_any();
-    rodbus_param_error_t err = rodbus_server_create_tcp(runtime, "127.0.0.1", PORT, filter, 1, map, rodbus_decode_level_nothing(), server);
-    rodbus_address_filter_destroy(filter);
+    rodbus_tcp_server_config_t *config = server_config();
+    rodbus_param_error_t err = rodbus_server_start_tcp(runtime, config, map, server);
+    // the server has its own copy
+    rodbus_tcp_server_config_destroy(config);
     return err;
 }
 
@@ -131,22 +150,105 @@ static void test_client(rodbus_runtime_t *runtime)
     rodbus_client_destroy(client);
 }
 
-static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
+static void check_transaction(rodbus_device_t *device, const char *what)
+{
+    int seen = 0;
+    int released = 0;
+    rodbus_database_transaction_t transaction = {on_transaction, add_to, &seen};
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_transaction(device, transaction), what);
+    // once by the transaction, and once by its release
+    check(seen == 2, what);
+    transaction.ctx = &released;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_device_transaction(NULL, transaction), "a transaction on a null device");
+    check(released == 1, "a refused transaction doesn't run, and is released once");
+}
+
+// a refused call releases the handler it was given, once, and leaves the map as it was
+static void test_device_map(void)
+{
+    int refused = 0;
+    int released = 0;
+    rodbus_device_t *device = NULL;
+    rodbus_device_map_t *map = create_map(&device, &released);
+    rodbus_device_t *other = NULL;
+    check_error(RODBUS_PARAM_ERROR_DUPLICATE_UNIT_ID, rodbus_device_map_add_device(map, 1, write_handler(&refused), &other), "a duplicate unit ID");
+    check(refused == 1, "a duplicate unit ID releases the handler once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_device_map_add_device(NULL, 1, write_handler(&refused), &other), "a null map");
+    check(refused == 2, "a null map releases the handler once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_device_map_add_device(map, 2, write_handler(&refused), NULL), "a null output pointer");
+    check(refused == 3, "a null output pointer releases the handler once");
+
+    check(released == 0, "the map keeps the first handler");
+    rodbus_device_map_destroy(map);
+    check(released == 1, "a map that no server used releases its handler once");
+    check_transaction(device, "a transaction without a map");
+    rodbus_device_destroy(device);
+}
+
+// a handler written for 1.x, where the first field was whether the write succeeded, still compiles
+static void test_write_results_of_1x(void)
+{
+    const rodbus_write_result_t refused = {false, RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_VALUE, 0};
+    check(refused.outcome == RODBUS_WRITE_OUTCOME_EXCEPTION, "false refuses the write");
+    const rodbus_write_result_t succeeded = {true, RODBUS_MODBUS_EXCEPTION_UNKNOWN, 0};
+    check(succeeded.outcome == RODBUS_WRITE_OUTCOME_HANDLED, "true stores nothing");
+}
+
+static void test_null_filter(rodbus_runtime_t *runtime)
+{
+    rodbus_device_t *device = NULL;
+    rodbus_device_map_t *map = create_map(&device, NULL);
+    rodbus_tcp_server_config_t *config = server_config();
+    rodbus_server_t *server = NULL;
+    rodbus_tcp_server_config_set_filter(config, NULL);
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_server_start_tcp(runtime, config, map, &server), "a null filter");
+
+    rodbus_address_filter_t *filter = rodbus_address_filter_any();
+    rodbus_tcp_server_config_set_filter(config, filter);
+    // the configuration has its own copy
+    rodbus_address_filter_destroy(filter);
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_start_tcp(runtime, config, map, &server), "a filter after a null one");
+
+    rodbus_server_destroy(server);
+    rodbus_tcp_server_config_destroy(config);
+    rodbus_device_map_destroy(map);
+    rodbus_device_destroy(device);
+}
+
+static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_device_t *device)
 {
     rodbus_server_t *server = NULL;
-    check_error(RODBUS_PARAM_ERROR_OK, create_server(runtime, map, &server), "create a server");
-    int updated = 0;
-    rodbus_database_callback_t update = {on_update, NULL, &updated};
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_update_database(server, 1, update), "update the database");
-    check(updated == 1, "the update sees the database");
+    check_error(RODBUS_PARAM_ERROR_OK, start_server(runtime, map, &server), "start a server");
+    const uint16_t port = rodbus_server_get_local_port(server);
+    check(port != 0, "the server knows its port");
+    check_transaction(device, "a transaction on a running server");
+    rodbus_server_t *other = NULL;
+    check_error(RODBUS_PARAM_ERROR_CONSUMED, start_server(runtime, map, &other), "a map that a server used up");
 
     rodbus_server_shutdown(server);
     rodbus_server_shutdown(server);
     rodbus_server_shutdown(NULL);
-    check_error(RODBUS_PARAM_ERROR_SHUTDOWN, rodbus_server_update_database(server, 1, update), "update the database after a shutdown");
-    check(updated == 1, "a refused update doesn't run");
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_set_decode_level(server, rodbus_decode_level_nothing()), "set a level after a shutdown");
+    rodbus_server_set_decode_level(server, rodbus_decode_level_nothing());
+    check(rodbus_server_get_local_port(server) == port, "a server that shut down knows its port");
+    check_transaction(device, "a transaction after a shutdown");
     rodbus_server_destroy(server);
+}
+
+static void test_rtu_server(rodbus_runtime_t *runtime)
+{
+    rodbus_device_t *device = NULL;
+    rodbus_device_map_t *map = create_map(&device, NULL);
+    rodbus_rtu_server_config_t *config = NULL;
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_rtu_server_config_create("no-such-port", rodbus_serial_port_settings_init(), &config), "create an RTU configuration");
+    rodbus_server_t *server = NULL;
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_start_rtu(runtime, config, map, &server), "start an RTU server");
+    check(rodbus_server_get_local_port(server) == 0, "an RTU server has no TCP port");
+    rodbus_server_t *other = NULL;
+    check_error(RODBUS_PARAM_ERROR_CONSUMED, rodbus_server_start_rtu(runtime, config, map, &other), "a map that an RTU server used up");
+    rodbus_rtu_server_config_destroy(config);
+    rodbus_device_map_destroy(map);
+    rodbus_server_destroy(server);
+    rodbus_device_destroy(device);
 }
 
 static void test_runtime_shutdown(rodbus_runtime_t *runtime)
@@ -193,6 +295,19 @@ static void test_config_text(void)
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_rtu_client_config_create(NULL, serial, &rtu), "a null path");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_rtu_client_config_create(NOT_UTF8, serial, &rtu), "the path of a client's port");
 
+    rodbus_tcp_server_config_t *tcp_server = NULL;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_tcp_server_config_create(NULL, 0, &tcp_server), "a null address");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_server_config_create(NOT_UTF8, 0, &tcp_server), "an address");
+    check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("localhost", 0, &tcp_server), "a host name as an address");
+    rodbus_rtu_server_config_t *rtu_server = NULL;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_rtu_server_config_create(NULL, serial, &rtu_server), "a null path of a server's port");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_rtu_server_config_create(NOT_UTF8, serial, &rtu_server), "the path of a server's port");
+    rodbus_address_filter_t *filter = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_create(NOT_UTF8, &filter), "an address filter");
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_address_filter_create("127.0.0.1", &filter), "create an address filter");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_add(filter, NOT_UTF8), "an address added to a filter");
+    rodbus_address_filter_destroy(filter);
+
     const rodbus_min_tls_version_t v12 = RODBUS_MIN_TLS_VERSION_V12;
     const rodbus_tls_identity_files_t empty = rodbus_tls_identity_files_init("", "");
     rodbus_tls_client_config_t *client = NULL;
@@ -213,23 +328,6 @@ static void test_config_text(void)
     check_identity(RODBUS_PARAM_ERROR_INVALID_UTF8, "", "", NOT_UTF8, "a password");
 }
 
-static void test_not_utf8(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
-{
-    rodbus_server_t *server = NULL;
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
-                rodbus_server_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), rodbus_retry_strategy_init(), map, rodbus_decode_level_nothing(),
-                                         &server),
-                "the path of a server's port");
-
-    rodbus_address_filter_t *filter = NULL;
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_create(NOT_UTF8, &filter), "an address filter");
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_address_filter_create("127.0.0.1", &filter), "create an address filter");
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_server_create_tcp(runtime, NOT_UTF8, PORT, filter, 1, map, rodbus_decode_level_nothing(), &server),
-                "the address of a server");
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_add(filter, NOT_UTF8), "an address added to a filter");
-    rodbus_address_filter_destroy(filter);
-}
-
 static rodbus_runtime_t *create_runtime(void)
 {
     rodbus_runtime_t *runtime = NULL;
@@ -241,24 +339,34 @@ static rodbus_runtime_t *create_runtime(void)
 
 int main(void)
 {
-    rodbus_runtime_t *runtime = create_runtime();
-    rodbus_device_map_t *map = rodbus_device_map_create();
-    rodbus_database_callback_t configure_map = {configure, NULL, NULL};
-    check(rodbus_device_map_add_endpoint(map, 1, write_handler(), configure_map), "add an endpoint");
+    int released = 0;
+    rodbus_device_t *device = NULL;
+    rodbus_device_map_t *map = create_map(&device, &released);
 
-    test_client(runtime);
     test_config_text();
-    test_not_utf8(runtime, map);
+    test_write_results_of_1x();
+    test_device_map();
+    rodbus_runtime_t *runtime = create_runtime();
+    test_client(runtime);
     test_runtime_shutdown(runtime);
     rodbus_server_t *server = NULL;
-    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_server(runtime, map, &server), "create a server on a stopped runtime");
+    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, start_server(runtime, map, &server), "start a server on a stopped runtime");
     rodbus_runtime_destroy(runtime);
 
-    // the refused server left the map as it was
+    // the refused start left the map as it was
     runtime = create_runtime();
-    test_server(runtime, map);
+    test_server(runtime, map, device);
+    rodbus_device_t *other = NULL;
+    int refused = 0;
+    check_error(RODBUS_PARAM_ERROR_CONSUMED, rodbus_device_map_add_device(map, 2, write_handler(&refused), &other), "add a device to a used map");
+    check(refused == 1, "a used map releases the handler once");
     rodbus_device_map_destroy(map);
+    test_null_filter(runtime);
+    test_rtu_server(runtime);
+    // returns once the runtime's tasks have ended
     rodbus_runtime_destroy(runtime);
+    check(released == 1, "a server releases its handler once");
+    rodbus_device_destroy(device);
 
     printf("lifecycle test passed\n");
     return 0;

@@ -6,12 +6,16 @@
 
 //! TLS configurations, whose factories load the files
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use rodbus::client::{TcpClient, TlsError, TlsIdentityFiles};
+use rodbus::server::{Authorization, AuthorizationHandler, TcpServer};
+use rodbus::{AddressRange, UnitId};
 
 use crate::ffi::{self, ParamError};
+use crate::set;
 use crate::slot::Config;
 
 pub type TlsClientConfig = Config<rodbus::client::TlsClientConfig>;
@@ -84,6 +88,20 @@ pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfi
     client.tls(config)
 }
 
+/// Serve with TLS, to clients that `handler` authorizes if there is one
+pub(crate) fn with_server_tls(
+    server: TcpServer,
+    max_handshakes: Option<NonZeroUsize>,
+    config: rodbus::server::TlsServerConfig,
+    handler: Option<ffi::AuthorizationHandler>,
+) -> TcpServer {
+    let server = set(server, max_handshakes, TcpServer::max_handshakes);
+    match handler {
+        Some(handler) => server.tls_with_authorization(config, handler.wrap()),
+        None => server.tls(config),
+    }
+}
+
 /// A class instance holding a configuration, or the error that its files gave
 fn create<T>(config: Result<T, TlsError>) -> Result<*mut Config<T>, ParamError> {
     match config {
@@ -129,4 +147,83 @@ impl From<ffi::MinTlsVersion> for rodbus::client::MinTlsVersion {
             ffi::MinTlsVersion::V13 => Self::V1_3,
         }
     }
+}
+
+/// Each method calls the generated one of the same name, which takes C types and gives `None` if the
+/// callback isn't written
+impl AuthorizationHandler for ffi::AuthorizationHandler {
+    fn read_coils(&self, unit_id: UnitId, range: AddressRange, role: &str) -> Authorization {
+        let role = c_role(role);
+        decide(self.read_coils(unit_id.value, range.into(), &role))
+    }
+
+    fn read_discrete_inputs(
+        &self,
+        unit_id: UnitId,
+        range: AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = c_role(role);
+        decide(self.read_discrete_inputs(unit_id.value, range.into(), &role))
+    }
+
+    fn read_holding_registers(
+        &self,
+        unit_id: UnitId,
+        range: AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = c_role(role);
+        decide(self.read_holding_registers(unit_id.value, range.into(), &role))
+    }
+
+    fn read_input_registers(
+        &self,
+        unit_id: UnitId,
+        range: AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = c_role(role);
+        decide(self.read_input_registers(unit_id.value, range.into(), &role))
+    }
+
+    fn write_single_coil(&self, unit_id: UnitId, index: u16, role: &str) -> Authorization {
+        let role = c_role(role);
+        decide(self.write_single_coil(unit_id.value, index, &role))
+    }
+
+    fn write_single_register(&self, unit_id: UnitId, index: u16, role: &str) -> Authorization {
+        let role = c_role(role);
+        decide(self.write_single_register(unit_id.value, index, &role))
+    }
+
+    fn write_multiple_coils(
+        &self,
+        unit_id: UnitId,
+        range: AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = c_role(role);
+        decide(self.write_multiple_coils(unit_id.value, range.into(), &role))
+    }
+
+    fn write_multiple_registers(
+        &self,
+        unit_id: UnitId,
+        range: AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = c_role(role);
+        decide(self.write_multiple_registers(unit_id.value, range.into(), &role))
+    }
+}
+
+/// The role as a C string. It contains no NUL, since the server refuses a client whose role does.
+fn c_role(role: &str) -> CString {
+    unsafe { CString::from_vec_unchecked(role.into()) }
+}
+
+/// A callback that isn't written denies the request
+fn decide(authorization: Option<ffi::Authorization>) -> Authorization {
+    authorization.map_or(Authorization::Deny, Into::into)
 }

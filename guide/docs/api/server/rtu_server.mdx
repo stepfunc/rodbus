@@ -16,13 +16,12 @@ noise or a partial frame it discards bytes until a valid frame starts, logging a
 
 ## Creating a server
 
-First build a `DeviceMap` for each unit ID to which the server will respond, as for a [TCP server](./tcp_server.mdx).
-Then use the `create_rtu` static method of the `Server` class or, in Rust, create the task of an `RtuServer` and spawn its
-`run()` future. It takes the same serial port path and settings as an [RTU client](../client/rtu_client.mdx#serial-port), and a
-`RetryStrategy`, which is optional in Rust.
+Add the devices to a `DeviceMap`, as for a [TCP server](./tcp_server.mdx), and pass it to `Server.start_rtu` with an
+`RtuServerConfig`. In Rust, create the task of an `RtuServer` and spawn its `run()` future. The configuration takes the same serial port
+path and settings as an [RTU client](../client/rtu_client.mdx#serial-port).
 
 The server opens the port in the background. If the port can't be opened, or fails later, for example when a USB-to-serial
-adapter is unplugged, the server reopens it, waiting as the `RetryStrategy` sets.
+adapter is unplugged, the server reopens it, waiting as the `RetryStrategy` sets, which is optional.
 
 <Tabs
 groupId="language"
@@ -46,36 +45,46 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/server_example.c:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.c:add_device}}
 
-{{#include ../ffi/bindings/c/server_example.c:rtu_server_create}}
+{{#include ../ffi/bindings/c/server_example.c:start_rtu_server}}
+```
+
+`start_server` calls `start_rtu_server`. It takes the devices out of the map, so the map can be destroyed right after it, also if the start
+failed. The device outlives the map and the server:
+
+```c
+{{#include ../ffi/bindings/c/server_example.c:serve}}
 ```
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-{{#include ../ffi/bindings/c/server_example.cpp:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.cpp:device_map_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:add_device}}
 
-{{#include ../ffi/bindings/c/server_example.cpp:rtu_server_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:start_rtu_server}}
 ```
 
 </TabItem>
 <TabItem value="Java">
 
 ```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_init}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:add_device}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:rtu_server_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:start_rtu_server}}
 ```
 
 </TabItem>
 <TabItem value="C#">
 
 ```csharp
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_init}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:add_device}}
 
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:rtu_server_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:start_rtu_server}}
 ```
 
 </TabItem>

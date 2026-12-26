@@ -73,16 +73,13 @@ Set the number of runtime threads to `0` to default to the number of system core
 
 ## Callbacks
 
-The runtime's thread pool invokes callbacks from the library to user code. Blocking during a callback removes an entire thread from task execution. If all threads in a thread pool are blocked, no communication sessions execute until a thread unblocks.
+A callback runs on one of the runtime's threads. While a slow one runs, other clients and servers on the runtime can stop too, however many
+threads it has. In Rust, the same is true of a `RequestHandler`, which runs in the task of its session.
 
-For example, when you receive a log message via a callback, a synchronous call to write the message to a file will block a thread. If this frequently occurs on all your pool threads, it can cause poor throughput or even task starvation.
-
-Avoid blocking in callbacks. Defer blocking calls to dedicated worker threads, such as a user-managed thread that writes log messages to file.
-
-If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
+So return quickly. Hand slow work, such as writing to a file or a database, to a thread of your own.
 
 :::note
-Binding methods that wait for the runtime to complete an operation, such as creating a TCP or TLS server, can't be called from within
+Binding methods that wait for the runtime to complete an operation, such as starting a TCP or TLS server, can't be called from within
 a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
 
@@ -99,7 +96,7 @@ tasks running and all of the Tokio worker threads have been joined.
 
 :::warning
 Don't shut down the runtime from within a callback. The bindings refuse it there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
-callback runs on one of the threads that the shutdown would wait for. A log callback and a database transaction run on the thread that
+callback runs on one of the threads that the shutdown would wait for. A log callback and a transaction run on the thread that
 caused them instead, so there it isn't refused and can wait forever.
 :::
 
@@ -115,7 +112,7 @@ use this method if you are exiting the process anyway.
 :::
 
 In the bindings, clients and servers outlive the runtime they were created on, and behave as if they had been shut down.
-Creating a new one on it fails with `RUNTIME_DESTROYED`. A server's `update_database` still works until the server itself is shut down. If
+Creating a new one on it fails with `RUNTIME_DESTROYED`. The transactions of a `Device` still work. If
 the shutdown reached its timeout, a task that was still blocked can take a request afterwards, which fails later.
 
 ### Shutdown examples

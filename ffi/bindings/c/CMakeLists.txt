@@ -82,6 +82,7 @@ target_link_libraries(lifecycle_test PRIVATE rodbus)
 
 add_executable(cpp_lifecycle_test lifecycle_test.cpp)
 target_link_libraries(cpp_lifecycle_test PRIVATE rodbus_cpp)
+target_compile_definitions(cpp_lifecycle_test PRIVATE CERTS="${CMAKE_CURRENT_LIST_DIR}/../../../certs/ca_chain/")
 
 foreach(test lifecycle_test cpp_lifecycle_test)
     add_test(NAME ${test} COMMAND ${test})

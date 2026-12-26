@@ -9,10 +9,11 @@
 pub(crate) use rodbus::SerialSettings;
 
 use rodbus::client::{Channel, ClientTask, Listener, PortState, RtuClient};
+use rodbus::server::{RtuServer, ServerHandle, ServerHandlerMap, ServerTask};
 use rodbus::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::ffi::{self, ParamError};
-use crate::{set, RtuClientSettings};
+use crate::{set, DeviceState, RtuClientSettings, RtuServerSettings};
 
 pub(crate) fn serial_settings(
     settings: ffi::SerialPortSettings,
@@ -37,6 +38,20 @@ pub(crate) fn rtu_client(
     );
     let client = set(client, settings.decode_level, RtuClient::decode_level);
     client.listener(listener).task()
+}
+
+pub(crate) fn rtu_server(
+    settings: RtuServerSettings,
+    devices: ServerHandlerMap<DeviceState>,
+) -> (ServerHandle, ServerTask<DeviceState>) {
+    let server = RtuServer::new(settings.path, settings.serial_settings);
+    let server = set(
+        server,
+        settings.retry_strategy.map(Into::into),
+        RtuServer::retry,
+    );
+    let server = set(server, settings.decode_level, RtuServer::decode_level);
+    server.task(devices)
 }
 
 impl From<ffi::SerialPortSettings> for SerialSettings {

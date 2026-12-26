@@ -19,7 +19,7 @@ using Authorization = rodbus.Authorization;
 
 namespace rodbus_tests
 {
-    /// <summary>What happens after a shutdown, and when a callback throws</summary>
+    /// <summary>Configurations, devices, and what happens after a shutdown or when a callback throws</summary>
     [TestClass]
     public class LifecycleTest
     {
@@ -33,22 +33,35 @@ namespace rodbus_tests
         private class ThrowingWriteHandler : IWriteHandler
         {
             public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) => throw new InvalidOperationException("on purpose");
         }
 
-        /// <summary>Allows reads of coils, and throws for anything else</summary>
-        private class ThrowingAuthorizationHandler : IAuthorizationHandler
+        /// <summary>Allows reads of coils, throws for discrete inputs, and doesn't implement the rest</summary>
+        private class PartialAuthorizationHandler : IAuthorizationHandler
         {
             public Authorization ReadCoils(byte unitId, AddressRange range, string role) => Authorization.Allow;
             public Authorization ReadDiscreteInputs(byte unitId, AddressRange range, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization ReadHoldingRegisters(byte unitId, AddressRange range, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization ReadInputRegisters(byte unitId, AddressRange range, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization WriteSingleCoil(byte unitId, ushort index, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization WriteSingleRegister(byte unitId, ushort index, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization WriteMultipleCoils(byte unitId, AddressRange range, string role) => throw new InvalidOperationException("on purpose");
-            public Authorization WriteMultipleRegisters(byte unitId, AddressRange range, string role) => throw new InvalidOperationException("on purpose");
+        }
+
+        /// <summary>Stores what the client sends, except that a single register gets one more</summary>
+        private class StoringWriteHandler : IWriteHandler
+        {
+            /// <summary>Runs in the write handler of a single coil</summary>
+            public Action OnCoil = () => { };
+
+            public WriteResult WriteSingleCoil(ushort index, bool value, Database database)
+            {
+                OnCoil();
+                return WriteResult.Store();
+            }
+
+            public WriteResult WriteSingleRegister(ushort index, ushort value, Database database)
+            {
+                database.UpdateHoldingRegister(index, (ushort)(value + 1));
+                return WriteResult.Handled();
+            }
+
+            public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) => WriteResult.Store();
+            public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) => WriteResult.Store();
         }
 
         private class Listener : IClientStateListener
@@ -72,39 +85,41 @@ namespace rodbus_tests
             }
         }
 
-        /// <summary>A device that holds its server, as an application's may</summary>
-        private class Device : ThrowingWriteHandler
-        {
-            public Server Server;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static WeakReference ShutDownServerOfDevice(Runtime runtime)
-        {
-            var device = new Device();
-            var map = new DeviceMap();
-            map.AddEndpoint(Unit, device, db => { });
-            device.Server = CreateServer(runtime, 50034, map);
-            device.Server.Shutdown();
-            return new WeakReference(device.Server);
-        }
-
-        private static DeviceMap CreateMap()
+        /// <summary>A map with one device, whose first points are true</summary>
+        private static (DeviceMap, Device) CreateMap(IWriteHandler handler)
         {
             var map = new DeviceMap();
-            map.AddEndpoint(Unit, new ThrowingWriteHandler(), db =>
+            var device = map.AddDevice(Unit, handler);
+            device.Transaction(db =>
             {
                 db.AddCoil(0, true);
                 db.AddDiscreteInput(0, true);
             });
-            return map;
+            return (map, device);
         }
 
-        private static Server CreateServer(Runtime runtime, ushort port, DeviceMap map) =>
-            Server.CreateTcp(runtime, Host, port, AddressFilter.Any(), 1, map, DecodeLevel.Nothing());
+        private static Server StartServer(Runtime runtime, DeviceMap map) =>
+            Server.StartTcp(runtime, new TcpServerConfig(Host, 0), map);
 
         private static Client CreateClient(Runtime runtime, ushort port, Listener listener) =>
             Client.CreateTcp(runtime, new TcpClientConfig(Host, port), listener);
+
+        /// <summary>A client that is connected to the server, with TLS if it has a configuration for it</summary>
+        private static async Task<Client> Connect(Runtime runtime, Server server, Listener listener = null, TlsClientConfig tlsConfig = null)
+        {
+            listener ??= new Listener();
+            var config = new TcpClientConfig(Host, server.GetLocalPort());
+            var client = tlsConfig == null ? Client.CreateTcp(runtime, config, listener) : Client.CreateTls(runtime, config, tlsConfig, listener);
+            client.Enable();
+            await listener.Connected;
+            return client;
+        }
+
+        private static async Task<bool> ReadCoil(Client client, ushort index) =>
+            (await client.ReadCoils(Param, new AddressRange(index, 1)).WaitAsync(Limit)).Single().Value;
+
+        private static async Task<ushort> ReadRegister(Client client, ushort index) =>
+            (await client.ReadHoldingRegisters(Param, new AddressRange(index, 1)).WaitAsync(Limit)).Single().Value;
 
         private static async Task AssertFails(Task request, RequestError error)
         {
@@ -136,15 +151,14 @@ namespace rodbus_tests
         public async Task AWriteHandlerThatThrowsFailsTheWrite()
         {
             var runtime = new Runtime(new RuntimeConfig());
-            var server = CreateServer(runtime, 50030, CreateMap());
+            var (map, _) = CreateMap(new ThrowingWriteHandler());
+            var server = StartServer(runtime, map);
             var listener = new Listener();
-            var client = CreateClient(runtime, 50030, listener);
-            client.Enable();
-            await listener.Connected;
+            var client = await Connect(runtime, server, listener);
 
             await AssertFails(client.WriteSingleCoil(Param, new BitValue(0, false)), RequestError.ModbusExceptionServerDeviceFailure);
             // the server goes on
-            Assert.IsTrue((await client.ReadCoils(Param, First).WaitAsync(Limit)).Single().Value);
+            Assert.IsTrue(await ReadCoil(client, 0));
 
             server.Shutdown();
             await listener.Disconnected;
@@ -152,35 +166,106 @@ namespace rodbus_tests
             runtime.Shutdown();
         }
 
-        [TestMethod, Timeout(60_000)]
-        public void AServerWhoseHandlerHoldsItIsCollectedAfterItsShutdown()
+        /// <summary>
+        /// Catches a device or a server that keeps the write handler: in an application, that handler may refer to
+        /// them, and none would ever be collected
+        /// </summary>
+        [DataTestMethod, Timeout(60_000)]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void AStoppedServerReleasesItsHandler(bool stopRuntime)
         {
             var runtime = new Runtime(new RuntimeConfig());
-            var server = ShutDownServerOfDevice(runtime);
-            while (server.IsAlive)
+            var (handler, device, server) = StartWithCollectableHandler(runtime);
+            if (stopRuntime)
+            {
+                runtime.Shutdown();
+            }
+            else
+            {
+                server.Shutdown();
+            }
+            while (handler.IsAlive)
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 Thread.Sleep(10);
             }
+            // both were held all along, and still work
+            device.Transaction(db => { });
+            server.Shutdown();
             runtime.Shutdown();
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static (WeakReference, Device, Server) StartWithCollectableHandler(Runtime runtime)
+        {
+            var handler = new StoringWriteHandler();
+            var (map, device) = CreateMap(handler);
+            return (new WeakReference(handler), device, StartServer(runtime, map));
+        }
+
         [TestMethod, Timeout(60_000)]
-        public async Task AnAuthorizationHandlerThatThrowsDeniesTheRequest()
+        public async Task AnAuthorizationThatThrowsOrIsntWrittenDeniesTheRequest()
         {
             var runtime = new Runtime(new RuntimeConfig());
-            var server = Server.CreateTlsWithAuthz(runtime, Host, 50031, AddressFilter.Any(), 1, CreateMap(),
+            var (map, _) = CreateMap(new ThrowingWriteHandler());
+            var server = Server.StartTlsWithAuthorization(runtime, new TcpServerConfig(Host, 0),
                 TlsServerConfig.TrustCa(Cert("ca_chain", "ca_cert.pem"), CaIdentity("server"), MinTlsVersion.V12),
-                new ThrowingAuthorizationHandler(), DecodeLevel.Nothing());
-            var listener = new Listener();
+                map, new PartialAuthorizationHandler());
             var tlsConfig = TlsClientConfig.TrustCa("test.com", Cert("ca_chain", "ca_cert.pem"), CaIdentity("client"), MinTlsVersion.V12);
-            var client = Client.CreateTls(runtime, new TcpClientConfig(Host, 50031), tlsConfig, listener);
-            client.Enable();
-            await listener.Connected;
+            var client = await Connect(runtime, server, tlsConfig: tlsConfig);
 
             await AssertFails(client.ReadDiscreteInputs(Param, First), RequestError.ModbusExceptionIllegalFunction);
-            Assert.IsTrue((await client.ReadCoils(Param, First).WaitAsync(Limit)).Single().Value);
+            // an authorized one fails with an illegal data address, since there are no registers
+            await AssertFails(client.ReadHoldingRegisters(Param, First), RequestError.ModbusExceptionIllegalFunction);
+            Assert.IsTrue(await ReadCoil(client, 0));
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>Refuses a coil with a standard exception, and a register with its value as the exception code</summary>
+        private class RefusingWriteHandler : IWriteHandler
+        {
+            public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => WriteResult.Reject(ModbusException.IllegalDataValue);
+            public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => WriteResult.RejectRaw((byte)value);
+        }
+
+        [TestMethod, Timeout(60_000)]
+        public async Task AWriteHandlerCanRefuseAWrite()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, _) = CreateMap(new RefusingWriteHandler());
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+
+            await AssertFails(client.WriteSingleCoil(Param, new BitValue(0, false)), RequestError.ModbusExceptionIllegalDataValue);
+            Assert.IsTrue(await ReadCoil(client, 0));
+            // a code outside the standard, and one that has a name, which shows that the code arrives
+            await AssertFails(client.WriteSingleRegister(Param, new RegisterValue(0, 0x80)), RequestError.ModbusExceptionUnknown);
+            await AssertFails(client.WriteSingleRegister(Param, new RegisterValue(0, 0x06)), RequestError.ModbusExceptionServerDeviceBusy);
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        private class EmptyWriteHandler : IWriteHandler
+        {
+        }
+
+        [TestMethod, Timeout(60_000)]
+        public async Task AWriteCallbackThatIsntWrittenRefusesTheWrite()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, _) = CreateMap(new EmptyWriteHandler());
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+
+            await AssertFails(client.WriteSingleCoil(Param, new BitValue(0, false)), RequestError.ModbusExceptionIllegalFunction);
+            Assert.IsTrue(await ReadCoil(client, 0));
 
             client.Shutdown();
             server.Shutdown();
@@ -191,8 +276,10 @@ namespace rodbus_tests
         public void AClientAndAServerCanBeUsedAfterTheirShutdown()
         {
             var runtime = new Runtime(new RuntimeConfig());
-            var server = CreateServer(runtime, 50032, CreateMap());
-            var client = CreateClient(runtime, 50032, new Listener());
+            var (map, _) = CreateMap(new ThrowingWriteHandler());
+            var server = StartServer(runtime, map);
+            var port = server.GetLocalPort();
+            var client = CreateClient(runtime, port, new Listener());
 
             client.Shutdown();
             client.Shutdown();
@@ -204,7 +291,7 @@ namespace rodbus_tests
             server.Shutdown();
             server.Shutdown();
             server.SetDecodeLevel(DecodeLevel.Nothing());
-            AssertRefused(ParamError.Shutdown, () => server.UpdateDatabase(Unit, db => { }));
+            Assert.AreEqual(port, server.GetLocalPort());
             runtime.Shutdown();
         }
 
@@ -213,7 +300,8 @@ namespace rodbus_tests
         {
             var runtime = new Runtime(new RuntimeConfig());
             var client = CreateClient(runtime, 50033, new Listener());
-            var stopped = CreateServer(runtime, 50033, CreateMap());
+            var (usedMap, device) = CreateMap(new ThrowingWriteHandler());
+            var stopped = StartServer(runtime, usedMap);
             runtime.Shutdown();
             runtime.Shutdown();
 
@@ -221,18 +309,295 @@ namespace rodbus_tests
             client.Enable();
             client.Shutdown();
             var coil = false;
-            stopped.UpdateDatabase(Unit, db => coil = db.GetCoil(0));
+            device.Transaction(db => coil = db.GetCoil(0));
             Assert.IsTrue(coil);
             stopped.Shutdown();
             AssertRefused(ParamError.RuntimeDestroyed, () => CreateClient(runtime, 50033, new Listener()));
 
-            // the refused server left the map as it was
-            var map = CreateMap();
-            AssertRefused(ParamError.RuntimeDestroyed, () => CreateServer(runtime, 50033, map));
+            // the refused start left the map as it was
+            var (map, _) = CreateMap(new ThrowingWriteHandler());
+            AssertRefused(ParamError.RuntimeDestroyed, () => StartServer(runtime, map));
             var other = new Runtime(new RuntimeConfig());
-            var server = CreateServer(other, 50033, map);
-            server.UpdateDatabase(Unit, db => { });
+            StartServer(other, map).Shutdown();
             other.Shutdown();
+        }
+
+        /// <summary>Catches a start that takes the map before it binds, and a refusal that changes the map</summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task AMapServesAfterAFailedStartAndOnlyOnce()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, _) = CreateMap(new StoringWriteHandler());
+            AssertRefused(ParamError.DuplicateUnitId, () => map.AddDevice(Unit, new ThrowingWriteHandler()));
+            using var taken = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            taken.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            taken.Listen(1);
+            var takenPort = (ushort)((IPEndPoint)taken.LocalEndPoint).Port;
+            AssertRefused(ParamError.ServerBindError, () => Server.StartTcp(runtime, new TcpServerConfig(Host, takenPort), map));
+
+            var server = StartServer(runtime, map);
+            AssertRefused(ParamError.Consumed, () => map.AddDevice(2, new ThrowingWriteHandler()));
+            AssertRefused(ParamError.Consumed, () => StartServer(runtime, map));
+
+            var client = await Connect(runtime, server);
+            await client.WriteSingleCoil(Param, new BitValue(0, false)).WaitAsync(Limit);
+            Assert.IsFalse(await ReadCoil(client, 0));
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>
+        /// Catches a maximum that is swapped with the one of handshakes, a zero that leaves the default, and a server
+        /// that uses its configuration up
+        /// </summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task AServerConfigCanBeChangedAndUsedAgain()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var config = new TcpServerConfig(Host, 0);
+            config.SetMaxSessions(0);
+            var single = Server.StartTcp(runtime, config, CreateMap(new ThrowingWriteHandler()).Item1);
+            config.SetMaxSessions(2);
+            var pair = Server.StartTcp(runtime, config, CreateMap(new ThrowingWriteHandler()).Item1);
+
+            await AssertHolds(1, single.GetLocalPort());
+            await AssertHolds(2, pair.GetLocalPort());
+
+            single.Shutdown();
+            pair.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>One more session than the server holds closes the oldest one, and only that</summary>
+        private static async Task AssertHolds(int sessions, ushort port)
+        {
+            var connections = new List<(Socket, Task<int>)>();
+            try
+            {
+                for (var i = 0; i < sessions + 1; ++i)
+                {
+                    connections.Add(await Open(port));
+                }
+                var (_, oldest) = connections[0];
+                Assert.AreEqual(0, await oldest.WaitAsync(Limit));
+                // a session that would be closed too is the next oldest, before the new one
+                await Task.Delay(100);
+                Assert.IsTrue(connections.Skip(1).All(x => !x.Item2.IsCompleted));
+            }
+            finally
+            {
+                connections.ForEach(x => x.Item1.Dispose());
+            }
+        }
+
+        /// <summary>A connection that sends nothing, and the read that ends when the server closes it</summary>
+        private static async Task<(Socket, Task<int>)> Open(ushort port)
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await socket.ConnectAsync(IPAddress.Loopback, port).WaitAsync(Limit);
+            return (socket, ReadToEnd(socket));
+        }
+
+        private static async Task<int> ReadToEnd(Socket socket)
+        {
+            try
+            {
+                return await socket.ReceiveAsync(new byte[1], SocketFlags.None);
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>
+        /// Catches a maximum that isn't applied or a zero that leaves the default. A handshake that stalls holds its
+        /// place for 5 seconds, so without the maximum the first connection closes before the last.
+        /// </summary>
+        [DataTestMethod, Timeout(60_000)]
+        [DataRow(0, 1)]
+        [DataRow(2, 2)]
+        public async Task ATlsServerLimitsItsHandshakes(int max, int held)
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var config = new TcpServerConfig(Host, 0);
+            config.SetMaxHandshakes((ushort)max);
+            var server = Server.StartTls(runtime, config,
+                TlsServerConfig.TrustCa(Cert("ca_chain", "ca_cert.pem"), CaIdentity("server"), MinTlsVersion.V12),
+                CreateMap(new ThrowingWriteHandler()).Item1);
+
+            var stalled = new List<(Socket, Task<int>)>();
+            for (var i = 0; i < held; ++i)
+            {
+                stalled.Add(await Open(server.GetLocalPort()));
+            }
+            var (refused, closed) = await Open(server.GetLocalPort());
+            Assert.AreEqual(0, await closed.WaitAsync(Limit));
+            Assert.IsTrue(stalled.All(x => !x.Item2.IsCompleted));
+
+            refused.Dispose();
+            stalled.ForEach(x => x.Item1.Dispose());
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>Catches a filter that isn't applied, or that a server shares instead of copying</summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task AFilterRefusesOtherAddresses()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var filter = new AddressFilter("192.0.2.1");
+            var config = new TcpServerConfig(Host, 0);
+            config.SetFilter(filter);
+            filter.Add(Host);
+            var server = Server.StartTcp(runtime, config, CreateMap(new ThrowingWriteHandler()).Item1);
+
+            var (socket, closed) = await Open(server.GetLocalPort());
+            Assert.AreEqual(0, await closed.WaitAsync(Limit));
+
+            socket.Dispose();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>
+        /// Catches a transaction that waits for a lock its own thread holds, a refused one that lets the next through,
+        /// and a mark that covers other threads or is left behind
+        /// </summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task ATransactionInsideAnotherIsRefused()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var handler = new StoringWriteHandler();
+            var (map, device) = CreateMap(handler);
+            var other = map.AddDevice(2, new ThrowingWriteHandler());
+            var results = new List<ParamError>();
+            void Nest()
+            {
+                results.Add(Transaction(device));
+                results.Add(Transaction(other));
+            }
+            var refused = new[] { ParamError.NestedTransaction, ParamError.NestedTransaction };
+
+            // checked outside, since the binding catches what a transaction throws
+            var elsewhere = ParamError.NestedTransaction;
+            device.Transaction(db =>
+            {
+                Nest();
+                // a thread of its own: waiting for a task can run it on this one
+                var thread = new Thread(() => elsewhere = Transaction(other));
+                thread.Start();
+                thread.Join();
+            });
+            CollectionAssert.AreEqual(refused, results);
+            Assert.AreEqual(ParamError.Ok, elsewhere);
+            Assert.AreEqual(ParamError.Ok, Transaction(device));
+
+            // an error that the inner call throws doesn't fail the outer one
+            device.Transaction(db => other.Transaction(_ => { }));
+
+            results.Clear();
+            handler.OnCoil = Nest;
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+            await client.WriteSingleCoil(Param, new BitValue(0, false)).WaitAsync(Limit);
+            CollectionAssert.AreEqual(refused, results);
+            Assert.AreEqual(ParamError.Ok, Transaction(device));
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        private static ParamError Transaction(Device device)
+        {
+            try
+            {
+                device.Transaction(db => { });
+                return ParamError.Ok;
+            }
+            catch (ParamException ex)
+            {
+                return ex.error;
+            }
+        }
+
+        /// <summary>
+        /// Catches a write that stores part of its values, a store of what is left of the iterator, which the binding
+        /// has read to its end, and one that overwrites what the handler set
+        /// </summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task AWriteResultDecidesWhatIsStored()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, device) = CreateMap(new StoringWriteHandler());
+            device.Transaction(db =>
+            {
+                // 0 and 1, then 3: there is no point 2
+                db.AddCoil(1, true);
+                db.AddCoil(3, true);
+                foreach (var i in new ushort[] { 0, 1, 3 })
+                {
+                    db.AddHoldingRegister(i, 7);
+                }
+            });
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+
+            var hole = RequestError.ModbusExceptionIllegalDataAddress;
+            await AssertFails(client.WriteMultipleCoils(Param, 1, new[] { false, false, false }), hole);
+            await AssertFails(client.WriteMultipleRegisters(Param, 1, new ushort[] { 1, 2, 3 }), hole);
+            await AssertFails(client.WriteSingleCoil(Param, new BitValue(2, false)), hole);
+            Assert.IsTrue(await ReadCoil(client, 1));
+            Assert.IsTrue(await ReadCoil(client, 3));
+            Assert.AreEqual(7, await ReadRegister(client, 1));
+            Assert.AreEqual(7, await ReadRegister(client, 3));
+
+            await client.WriteMultipleCoils(Param, 0, new[] { true, false }).WaitAsync(Limit);
+            Assert.IsTrue(await ReadCoil(client, 0));
+            Assert.IsFalse(await ReadCoil(client, 1));
+            await client.WriteMultipleRegisters(Param, 0, new ushort[] { 10, 11 }).WaitAsync(Limit);
+            Assert.AreEqual(10, await ReadRegister(client, 0));
+            Assert.AreEqual(11, await ReadRegister(client, 1));
+
+            await client.WriteSingleRegister(Param, new RegisterValue(0, 20)).WaitAsync(Limit);
+            Assert.AreEqual(21, await ReadRegister(client, 0));
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
+        }
+
+        /// <summary>Catches a device that serves another database than the one its transactions use</summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task ADeviceAndItsServerShareTheValues()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, device) = CreateMap(new StoringWriteHandler());
+            device.Transaction(db => db.AddHoldingRegister(5, 42));
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+            Assert.AreEqual(42, await ReadRegister(client, 5));
+
+            device.Transaction(db => db.UpdateHoldingRegister(5, 43));
+            Assert.AreEqual(43, await ReadRegister(client, 5));
+
+            await client.WriteMultipleRegisters(Param, 5, new ushort[] { 44 }).WaitAsync(Limit);
+            Assert.AreEqual(44, GetRegister(device, 5));
+            client.Shutdown();
+            server.Shutdown();
+            Assert.AreEqual(44, GetRegister(device, 5));
+            runtime.Shutdown();
+            Assert.AreEqual(44, GetRegister(device, 5));
+        }
+
+        private static ushort GetRegister(Device device, ushort index)
+        {
+            ushort value = 0;
+            device.Transaction(db => value = db.GetHoldingRegister(index));
+            return value;
         }
 
         /// <summary>

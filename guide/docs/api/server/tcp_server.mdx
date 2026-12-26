@@ -26,24 +26,41 @@ clients. The server doesn't reply to a request for a unit ID that isn't in the m
 
 ## Creating a server
 
-First build a `DeviceMap` for each unit ID the server must support. Then use the `create_tcp` static method of the `Server`
-class, which starts listening immediately. In Rust, build a `TcpServer`, `bind` it, and spawn the `run()` future of the task it
-returns. Creating or binding the server fails if it can't bind the port, for example when another process already uses it.
+In the bindings:
 
-You also choose the local address to listen on, such as:
+1. Create a `DeviceMap`, and add a device for each unit ID with a [`WriteHandler`](./write_handler.mdx). `add_device` returns the
+   `Device`, which gives access to its [database](./database.mdx). Add the device's points before the server starts.
+2. Create a `TcpServerConfig` with the address and port, and set the options you need.
+3. Pass both to `Server.start_tcp`, which returns once the server is listening. The server copies the configuration, so you can use it
+   for other servers. It takes the devices out of the map, so each server needs a map of its own. If the start fails, the map is as it
+   was, and you can try again with it.
+
+In Rust, build a `TcpServer`, `bind` it with the map, and spawn the `run()` future of the task it returns.
+
+Starting the server fails if it can't bind the port, for example when another process already uses it.
+
+:::warning
+In .NET and Java, keep a reference to the `Server` for as long as it should run. The garbage collector stops a server that nothing refers
+to, even if your program still uses its `Device`s. Calling `shutdown` on it at the end of your program is enough.
+:::
+
+The address is the local one to listen on, such as:
 
 * `127.0.0.1` for localhost only
 * `0.0.0.0` for all adapters
 * The IP address of a particular adapter
 
-In Rust, bind port 0 to let the system choose a free port, and read it from the `local_addr` of the handle that `bind` returns.
+Use port 0 to let the system choose a free port. `get_local_port` returns it, or in Rust the `local_addr` of the handle that `bind` returns.
 
-The bindings also take the `AddressFilter`, the maximum number of sessions and the decode level; in Rust these are optional
-`TcpServer` settings. The API docs describe each one.
-The `AddressFilter` limits which client IP addresses may connect; `AddressFilter.any()` allows all of them, and the filter also
-accepts IPv4 wildcards such as `192.168.0.*`.
+## Options
 
-When a new connection would exceed the maximum number of sessions, the server closes the oldest session to make room.
+The options have the same defaults in every language. The API docs describe each one.
+
+* An `AddressFilter` limits which client IP addresses may connect. By default, any may. It also accepts IPv4 wildcards such as `192.168.0.*`.
+* When a new connection would exceed the maximum number of sessions, 16 by default, the server closes the oldest session to make room.
+* The decode level sets what the server [logs](../logging.mdx#protocol-decoding).
+
+## Example
 
 <Tabs
 groupId="language"
@@ -67,36 +84,46 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/server_example.c:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.c:add_device}}
 
-{{#include ../ffi/bindings/c/server_example.c:tcp_server_create}}
+{{#include ../ffi/bindings/c/server_example.c:start_tcp_server}}
+```
+
+`start_server` calls `start_tcp_server`. It takes the devices out of the map, so the map can be destroyed right after it, also if the start
+failed. The device outlives the map and the server:
+
+```c
+{{#include ../ffi/bindings/c/server_example.c:serve}}
 ```
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-{{#include ../ffi/bindings/c/server_example.cpp:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.cpp:device_map_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:add_device}}
 
-{{#include ../ffi/bindings/c/server_example.cpp:tcp_server_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:start_tcp_server}}
 ```
 
 </TabItem>
 <TabItem value="Java">
 
 ```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_init}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:add_device}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:tcp_server_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:start_tcp_server}}
 ```
 
 </TabItem>
 <TabItem value="C#">
 
 ```csharp
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_init}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:add_device}}
 
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:tcp_server_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:start_tcp_server}}
 ```
 
 </TabItem>

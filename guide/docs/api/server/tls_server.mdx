@@ -8,16 +8,18 @@ slug: /api/server/tls_server
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Creating a TLS server is the same process as creating a [TCP server](./tcp_server.mdx),
+Starting a TLS server is the same process as starting a [TCP server](./tcp_server.mdx),
 except that an extra `TlsServerConfig` is required. For more details about TLS support and the configuration options,
 check the [TLS general information](../tls.mdx) page.
 
 There are two kinds of TLS server:
 
-* `create_tls_with_authz` (`TcpServer::tls_with_authorization` in Rust) implements Modbus Security: each client certificate
+* `start_tls_with_authorization` (`TcpServer::tls_with_authorization` in Rust) implements Modbus Security: each client certificate
   must carry a role, and your [`AuthorizationHandler`](../tls.mdx#modbus-security) decides which requests that role may make.
-* `create_tls` (`TcpServer::tls` in Rust) takes no `AuthorizationHandler`, doesn't require the role, and lets any
+* `start_tls` (`TcpServer::tls` in Rust) takes no `AuthorizationHandler`, doesn't require the role, and lets any
   authenticated client perform any Modbus operation.
+
+The server runs up to 16 TLS handshakes at once, or as `max_handshakes` sets, and closes a new connection while it's at the limit.
 
 ## Authorization handler
 
@@ -97,51 +99,48 @@ values={[
 </TabItem>
 <TabItem value="C">
 
-`create_device_map` builds the device map and returns it:
-
 ```c
-{{#include ../ffi/bindings/c/server_example.c:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.c:start_tls_server}}
+
+{{#include ../ffi/bindings/c/server_example.c:start_tls_ca_server}}
 ```
 
-The server is created once the `TlsServerConfig` has loaded its files:
-
-```c
-{{#include ../ffi/bindings/c/server_example.c:create_tls_server}}
-
-{{#include ../ffi/bindings/c/server_example.c:create_tls_ca_server}}
-```
+`add_device`, and the function that destroys the map, the server and the device, are the same as for a [TCP server](./tcp_server.mdx#example).
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-{{#include ../ffi/bindings/c/server_example.cpp:device_map_init}}
+{{#include ../ffi/bindings/c/server_example.cpp:device_map_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:add_device}}
 
 {{#include ../ffi/bindings/c/server_example.cpp:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/c/server_example.cpp:tls_server_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:start_tls_server}}
 ```
 
 </TabItem>
 <TabItem value="Java">
 
 ```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_init}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:device_map_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:add_device}}
 
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:tls_server_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:start_tls_server}}
 ```
 
 </TabItem>
 <TabItem value="C#">
 
 ```csharp
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_init}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:device_map_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:add_device}}
 
 {{#include ../ffi/bindings/dotnet/examples/server/Program.cs:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:tls_server_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:start_tls_server}}
 ```
 
 </TabItem>
@@ -173,9 +172,9 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/server_example.c:create_tls_server}}
+{{#include ../ffi/bindings/c/server_example.c:start_tls_server}}
 
-{{#include ../ffi/bindings/c/server_example.c:create_tls_self_signed_server}}
+{{#include ../ffi/bindings/c/server_example.c:start_tls_self_signed_server}}
 ```
 
 </TabItem>
@@ -184,7 +183,7 @@ values={[
 ```cpp
 {{#include ../ffi/bindings/c/server_example.cpp:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/c/server_example.cpp:tls_server_create}}
+{{#include ../ffi/bindings/c/server_example.cpp:start_tls_server}}
 ```
 
 </TabItem>
@@ -193,7 +192,7 @@ values={[
 ```java
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:tls_server_create}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ServerExample.java:start_tls_server}}
 ```
 
 </TabItem>
@@ -202,7 +201,7 @@ values={[
 ```csharp
 {{#include ../ffi/bindings/dotnet/examples/server/Program.cs:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:tls_server_create}}
+{{#include ../ffi/bindings/dotnet/examples/server/Program.cs:start_tls_server}}
 ```
 
 </TabItem>

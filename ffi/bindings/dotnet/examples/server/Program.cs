@@ -44,8 +44,11 @@ namespace example
             Server server = null;
             try
             {
-                var map = CreateDeviceMap();
-                server = CreateServer(runtime, args[0], args.Length == 2 ? args[1] : null, map);
+                // ANCHOR: device_map_create
+                var map = new DeviceMap();
+                // ANCHOR_END: device_map_create
+                var device = AddDevice(map);
+                server = StartServer(runtime, args[0], args.Length == 2 ? args[1] : null, map);
 
                 PrintHelp();
 
@@ -63,7 +66,7 @@ namespace example
                     }
                     else
                     {
-                        RunCommand(server, line);
+                        RunCommand(server, device, line);
                     }
                 }
             }
@@ -74,16 +77,17 @@ namespace example
             }
             finally
             {
+                // also keeps the server reachable until here: one that is collected stops
                 server?.Shutdown();
                 runtime.Shutdown();
             }
         }
 
-        private static DeviceMap CreateDeviceMap()
+        private static Device AddDevice(DeviceMap map)
         {
-            // ANCHOR: device_map_init
-            var map = new DeviceMap();
-            map.AddEndpoint(UnitId, new WriteHandler(), db =>
+            // ANCHOR: add_device
+            var device = map.AddDevice(UnitId, new WriteHandler());
+            device.Transaction(db =>
             {
                 for (ushort i = 0; i < PointCount; ++i)
                 {
@@ -93,81 +97,70 @@ namespace example
                     db.AddInputRegister(i, 0);
                 }
             });
-            // ANCHOR_END: device_map_init
+            // ANCHOR_END: add_device
 
-            return map;
+            return device;
         }
 
-        private static Server CreateServer(Runtime runtime, string transport, string endpoint, DeviceMap map)
+        private static Server StartServer(Runtime runtime, string transport, string endpoint, DeviceMap map)
         {
             // Main has already checked the transport word
             if (transport == "tcp")
             {
-                return CreateTcpServer(runtime, endpoint ?? TcpEndpoint, map);
+                return StartTcpServer(runtime, endpoint ?? TcpEndpoint, map);
             }
             if (transport == "rtu")
             {
-                return CreateRtuServer(runtime, endpoint ?? SerialPort, map);
+                return StartRtuServer(runtime, endpoint ?? SerialPort, map);
             }
             if (transport == "tls-ca")
             {
-                return CreateTlsServer(runtime, endpoint ?? TlsEndpoint, map, GetCaChainConfig());
+                return StartTlsServer(runtime, endpoint ?? TlsEndpoint, GetCaChainConfig(), map);
             }
-            return CreateTlsServer(runtime, endpoint ?? TlsEndpoint, map, GetSelfSignedConfig());
+            return StartTlsServer(runtime, endpoint ?? TlsEndpoint, GetSelfSignedConfig(), map);
         }
 
-        private static Server CreateTcpServer(Runtime runtime, string endpoint, DeviceMap map)
+        private static Server StartTcpServer(Runtime runtime, string endpoint, DeviceMap map)
         {
             var (address, port) = SplitEndpoint(endpoint);
 
-            // ANCHOR: tcp_server_create
-            var server = Server.CreateTcp(
-                runtime,
-                address,
-                port,
-                AddressFilter.Any(),
-                MaxSessions,
-                map,
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
-            );
-            // ANCHOR_END: tcp_server_create
+            // ANCHOR: start_tcp_server
+            var config = new TcpServerConfig(address, port);
+            config.SetMaxSessions(MaxSessions);
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
+
+            var server = Server.StartTcp(runtime, config, map);
+            // ANCHOR_END: start_tcp_server
 
             return server;
         }
 
-        private static Server CreateRtuServer(Runtime runtime, string path, DeviceMap map)
+        private static Server StartRtuServer(Runtime runtime, string path, DeviceMap map)
         {
-            // ANCHOR: rtu_server_create
-            var server = Server.CreateRtu(
-                runtime,
+            // ANCHOR: start_rtu_server
+            var config = new RtuServerConfig(
                 path,
-                new SerialPortSettings(), // 9600 baud, 8 data bits, no parity, 1 stop bit
-                new RetryStrategy(),
-                map,
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
+                new SerialPortSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
             );
-            // ANCHOR_END: rtu_server_create
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
+
+            var server = Server.StartRtu(runtime, config, map);
+            // ANCHOR_END: start_rtu_server
 
             return server;
         }
 
-        private static Server CreateTlsServer(Runtime runtime, string endpoint, DeviceMap map, TlsServerConfig tlsConfig)
+        private static Server StartTlsServer(Runtime runtime, string endpoint, TlsServerConfig tlsConfig, DeviceMap map)
         {
             var (address, port) = SplitEndpoint(endpoint);
 
-            // ANCHOR: tls_server_create
-            var server = Server.CreateTlsWithAuthz(
-                runtime,
-                address,
-                port,
-                AddressFilter.Any(),
-                MaxSessions,
-                map,
-                tlsConfig,
-                new AuthorizationHandler(),
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing)
-            );
-            // ANCHOR_END: tls_server_create
+            // ANCHOR: start_tls_server
+            var config = new TcpServerConfig(address, port);
+            config.SetMaxSessions(MaxSessions);
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
+
+            var server = Server.StartTlsWithAuthorization(runtime, config, tlsConfig, map, new AuthorizationHandler());
+            // ANCHOR_END: start_tls_server
 
             return server;
         }
@@ -211,7 +204,7 @@ namespace example
             Console.WriteLine("  uir - increment every input register");
         }
 
-        private static void RunCommand(Server server, string cmd)
+        private static void RunCommand(Server server, Device device, string cmd)
         {
             // a rejected call throws a ParamException
             try
@@ -230,7 +223,7 @@ namespace example
                 else if (cmd == "uc")
                 {
                     // ANCHOR: update_coil
-                    server.UpdateDatabase(UnitId, db =>
+                    device.Transaction(db =>
                     {
                         for (ushort i = 0; i < PointCount; ++i)
                         {
@@ -242,7 +235,7 @@ namespace example
                 }
                 else if (cmd == "udi")
                 {
-                    server.UpdateDatabase(UnitId, db =>
+                    device.Transaction(db =>
                     {
                         for (ushort i = 0; i < PointCount; ++i)
                         {
@@ -253,7 +246,7 @@ namespace example
                 }
                 else if (cmd == "uhr")
                 {
-                    server.UpdateDatabase(UnitId, db =>
+                    device.Transaction(db =>
                     {
                         for (ushort i = 0; i < PointCount; ++i)
                         {
@@ -264,7 +257,7 @@ namespace example
                 }
                 else if (cmd == "uir")
                 {
-                    server.UpdateDatabase(UnitId, db =>
+                    device.Transaction(db =>
                     {
                         for (ushort i = 0; i < PointCount; ++i)
                         {
@@ -294,88 +287,37 @@ namespace example
         }
 
         // ANCHOR: write_handler
+        // each method prints the values, which the server then stores if all the points exist
         class WriteHandler : IWriteHandler
         {
             public WriteResult WriteSingleCoil(ushort index, bool value, Database database)
             {
-                if (!database.UpdateCoil(index, value))
-                {
-                    return WriteResult.ExceptionInit(ModbusException.IllegalDataAddress);
-                }
                 Console.WriteLine($"write coil {index}: {(value ? "true" : "false")}");
-                return WriteResult.SuccessInit();
+                return WriteResult.Store();
             }
 
             public WriteResult WriteSingleRegister(ushort index, ushort value, Database database)
             {
-                if (!database.UpdateHoldingRegister(index, value))
-                {
-                    return WriteResult.ExceptionInit(ModbusException.IllegalDataAddress);
-                }
                 Console.WriteLine($"write holding register {index}: {value}");
-                return WriteResult.SuccessInit();
+                return WriteResult.Store();
             }
 
             public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> values, Database database)
             {
-                // check every coil exists before changing any
                 foreach (var value in values)
                 {
-                    if (!HasCoil(database, value.Index))
-                    {
-                        return WriteResult.ExceptionInit(ModbusException.IllegalDataAddress);
-                    }
-                }
-                foreach (var value in values)
-                {
-                    database.UpdateCoil(value.Index, value.Value);
                     Console.WriteLine($"write coil {value.Index}: {(value.Value ? "true" : "false")}");
                 }
-                return WriteResult.SuccessInit();
+                return WriteResult.Store();
             }
 
             public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> values, Database database)
             {
-                // check every register exists before changing any
                 foreach (var value in values)
                 {
-                    if (!HasHoldingRegister(database, value.Index))
-                    {
-                        return WriteResult.ExceptionInit(ModbusException.IllegalDataAddress);
-                    }
-                }
-                foreach (var value in values)
-                {
-                    database.UpdateHoldingRegister(value.Index, value.Value);
                     Console.WriteLine($"write holding register {value.Index}: {value.Value}");
                 }
-                return WriteResult.SuccessInit();
-            }
-
-            private static bool HasCoil(Database database, ushort index)
-            {
-                try
-                {
-                    database.GetCoil(index);
-                    return true;
-                }
-                catch (ParamException)
-                {
-                    return false;
-                }
-            }
-
-            private static bool HasHoldingRegister(Database database, ushort index)
-            {
-                try
-                {
-                    database.GetHoldingRegister(index);
-                    return true;
-                }
-                catch (ParamException)
-                {
-                    return false;
-                }
+                return WriteResult.Store();
             }
         }
         // ANCHOR_END: write_handler

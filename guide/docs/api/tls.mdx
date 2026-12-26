@@ -47,8 +47,9 @@ end
 
 A Modbus Security server takes an `AuthorizationHandler`, with a method for each type of request. Each method receives
 the destination unit ID, the requested range or index, and the client's role, and returns `Allow` or `Deny`. An allowed
-request goes on to your request handler; a denied one is answered with an Illegal Function exception. In Rust, a method
-you don't implement denies the request.
+request goes on to your request handler; a denied one is answered with an Illegal Function exception. A method you
+don't implement denies the request, and in the bindings so does one that throws. The server asks about the requests of one session one at
+a time, but calls from several sessions overlap.
 
 The client's certificate must carry exactly one role, without a NUL character. Otherwise, the server closes the
 connection after the handshake.
