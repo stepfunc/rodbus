@@ -82,7 +82,7 @@ Avoid blocking in callbacks. Defer blocking calls to dedicated worker threads, s
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
 
 :::note
-Binding methods that wait for the runtime to complete an operation, such as creating a TCP or TLS server, can't be called from within
+Binding methods that wait for the runtime to complete an operation, such as starting a TCP or TLS server, can't be called from within
 a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
 
@@ -99,7 +99,7 @@ tasks running and all of the Tokio worker threads have been joined.
 
 :::warning
 Don't shut down the runtime from within a callback. The bindings refuse it there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
-callback runs on one of the threads that the shutdown would wait for. A log callback and a database transaction run on the thread that
+callback runs on one of the threads that the shutdown would wait for. A log callback and a transaction run on the thread that
 caused them instead, so there it isn't refused and can wait forever.
 :::
 
@@ -115,7 +115,7 @@ use this method if you are exiting the process anyway.
 :::
 
 In the bindings, clients and servers outlive the runtime they were created on, and behave as if they had been shut down.
-Creating a new one on it fails with `RUNTIME_DESTROYED`. A server's `update_database` still works until the server itself is shut down. If
+Creating a new one on it fails with `RUNTIME_DESTROYED`. The transactions of a `Device` still work. If
 the shutdown reached its timeout, a task that was still blocked can take a request afterwards, which fails later.
 
 ### Shutdown examples

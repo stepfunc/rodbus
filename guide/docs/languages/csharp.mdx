@@ -62,11 +62,11 @@ Each field has a `With<FieldName>` method that sets the field and returns the st
 
 Classes are mapped to C# classes. They have a private pointer to the underlying native resource. There are two types of generated classes in C#:
 * Generated classes without a `Shutdown` method: their native resources are released once the garbage collector finds them unreachable. These are objects
-such as `TcpClientConfig`, `DeviceMap` and `AddressFilter`.
+such as `TcpClientConfig`, `DeviceMap` and `Device`.
 * Generated classes that also provide a public `Shutdown` method: `Runtime`, `Client` and `Server`. They map to asynchronous Rust tasks executing on the Tokio
-runtime, and `Shutdown` stops them when you choose. Afterwards, a request on a `Client` throws a `ParamException` with `ParamError.Shutdown`, so does `Server.UpdateDatabase`, and
+runtime, and `Shutdown` stops them when you choose. Afterwards, a request on a `Client` throws a `ParamException` with `ParamError.Shutdown`, and
 calling `Shutdown`, `Enable`, `Disable` or `SetDecodeLevel` has no effect. Garbage collection also stops the object, so keep a reference to it for as long as it should run.
-Call `Shutdown` on a server whose write handler refers to it: until then, neither is ever collected.
+A server isn't kept by its `Device`s, but a write handler that refers to its server keeps it until `Shutdown`.
 
 ### Asynchronous methods
 
