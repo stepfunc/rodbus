@@ -24,6 +24,7 @@ namespace rodbus_tests
     public class LifecycleTest
     {
         private const string Host = "127.0.0.1";
+        private const string MissingPort = "/dev/no-such-port";
         private const byte Unit = 1;
         private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
         private static readonly RequestParam Param = new RequestParam(Unit, TimeSpan.FromSeconds(5));
@@ -235,7 +236,8 @@ namespace rodbus_tests
         }
 
         /// <summary>
-        /// Catches a client that uses its configuration up, and a zero that leaves the earlier limit or counts as one
+        /// Catches a client that uses its configuration up, a limit that counts as one, and a zero that leaves the
+        /// earlier limit or counts as one
         /// </summary>
         [TestMethod, Timeout(60_000)]
         public async Task AConfigCanBeChangedAndUsedAgain()
@@ -248,7 +250,7 @@ namespace rodbus_tests
             var param = new RequestParam(Unit, TimeSpan.FromMilliseconds(100));
 
             var limitedListener = new Listener();
-            config.SetMaxResponseTimeouts(1);
+            config.SetMaxResponseTimeouts(2);
             var limited = Client.CreateTcp(runtime, config, limitedListener);
             var unlimitedListener = new Listener();
             config.SetMaxResponseTimeouts(0);
@@ -258,11 +260,16 @@ namespace rodbus_tests
             await limitedListener.Connected;
             await unlimitedListener.Connected;
 
+            // the second one would find no connection if the first had ended it
+            await AssertFails(limited.ReadCoils(param, First), RequestError.ResponseTimeout);
             await AssertFails(limited.ReadCoils(param, First), RequestError.ResponseTimeout);
             await limitedListener.Disconnected;
 
-            await AssertFails(unlimited.ReadCoils(param, First), RequestError.ResponseTimeout);
-            await AssertFails(unlimited.ReadCoils(param, First), RequestError.ResponseTimeout);
+            // one more than the earlier limit
+            for (var i = 0; i < 3; ++i)
+            {
+                await AssertFails(unlimited.ReadCoils(param, First), RequestError.ResponseTimeout);
+            }
             Assert.IsFalse(unlimitedListener.Disconnected.IsCompleted);
 
             limited.Shutdown();
@@ -271,32 +278,96 @@ namespace rodbus_tests
             silent.Stop();
         }
 
-        /// <summary>Catches a zero that leaves the queue at its default</summary>
-        [TestMethod, Timeout(60_000)]
-        public async Task AQueueOfZeroRequestsHoldsOne()
+        /// <summary>Catches a zero that leaves the queue at its default, and a maximum that isn't applied</summary>
+        [DataTestMethod, Timeout(60_000)]
+        [DataRow(0, 1)]
+        [DataRow(2, 2)]
+        public void AQueueHoldsItsMaximum(int max, int held)
         {
-            var silent = new TcpListener(IPAddress.Loopback, 0);
-            silent.Start();
-            var config = new TcpClientConfig(Host, (ushort)((IPEndPoint)silent.LocalEndpoint).Port);
-            config.SetMaxQueuedRequests(0);
+            var tcpConfig = new TcpClientConfig(Host, 50035);
+            tcpConfig.SetMaxQueuedRequests((ushort)max);
+            var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
+            rtuConfig.SetMaxQueuedRequests((ushort)max);
             var runtime = new Runtime(new RuntimeConfig());
-            var listener = new Listener();
-            var client = Client.CreateTcp(runtime, config, listener);
-            client.Enable();
-            await listener.Connected;
+            // a client reports its first state before it takes a request, so nothing leaves its queue until the release
+            var listener = new BlockedListener();
+            var clients = new[] { Client.CreateTcp(runtime, tcpConfig, listener), Client.CreateRtu(runtime, rtuConfig, listener) };
+            try
+            {
+                foreach (var client in clients)
+                {
+                    for (var i = 0; i < held; ++i)
+                    {
+                        client.ReadCoils(Param, First);
+                    }
+                    AssertRefused(ParamError.TooManyRequests, () => client.ReadCoils(Param, First));
+                }
+            }
+            finally
+            {
+                listener.Release.Set();
+                runtime.Shutdown();
+            }
+        }
 
-            var sent = client.ReadCoils(Param, First);
-            // once the server has it, it's no longer in the queue
-            using var connection = await silent.AcceptTcpClientAsync();
-            await connection.GetStream().ReadExactlyAsync(new byte[1]);
-            var queued = client.ReadCoils(Param, First);
-            AssertRefused(ParamError.TooManyRequests, () => client.ReadCoils(Param, First));
+        private class BlockedListener : IClientStateListener, IPortStateListener
+        {
+            public readonly ManualResetEventSlim Release = new();
 
-            client.Shutdown();
-            await AssertFails(sent, RequestError.Shutdown);
-            await AssertFails(queued, RequestError.Shutdown);
+            public void OnChange(ClientState state) => Release.Wait();
+            public void OnChange(PortState state) => Release.Wait();
+        }
+
+        /// <summary>Catches a retry strategy that isn't applied: the tenth wait of the default one starts after a minute</summary>
+        [TestMethod, Timeout(60_000)]
+        public async Task ARetryStrategyReplacesTheDefault()
+        {
+            var delay = TimeSpan.FromMilliseconds(1);
+            var strategy = new RetryStrategy().WithMinDelay(delay).WithMaxDelay(delay);
+            // a port that is taken but doesn't listen refuses connections
+            using var refusing = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            refusing.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var tcpConfig = new TcpClientConfig(Host, (ushort)((IPEndPoint)refusing.LocalEndPoint).Port);
+            tcpConfig.SetRetryStrategy(strategy);
+            var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
+            rtuConfig.SetRetryStrategy(strategy);
+
+            var runtime = new Runtime(new RuntimeConfig());
+            var tcpListener = new WaitListener(10);
+            var tcpClient = Client.CreateTcp(runtime, tcpConfig, tcpListener);
+            var rtuListener = new WaitListener(10);
+            var rtuClient = Client.CreateRtu(runtime, rtuConfig, rtuListener);
+            tcpClient.Enable();
+            rtuClient.Enable();
+            await tcpListener.Reached.Task.WaitAsync(Limit);
+            await rtuListener.Reached.Task.WaitAsync(Limit);
+
+            tcpClient.Shutdown();
+            rtuClient.Shutdown();
             runtime.Shutdown();
-            silent.Stop();
+        }
+
+        /// <summary>Tells when a client has waited to retry a number of times</summary>
+        private class WaitListener : IClientStateListener, IPortStateListener
+        {
+            public readonly TaskCompletionSource Reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int remaining;
+
+            public WaitListener(int waits)
+            {
+                remaining = waits;
+            }
+
+            public void OnChange(ClientState state) => Count(state == ClientState.WaitAfterFailedConnect);
+            public void OnChange(PortState state) => Count(state == PortState.Wait);
+
+            private void Count(bool waits)
+            {
+                if (waits && --remaining == 0)
+                {
+                    Reached.TrySetResult();
+                }
+            }
         }
 
         /// <summary>
@@ -312,56 +383,52 @@ namespace rodbus_tests
             using var full = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             full.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             full.Listen(0);
-            var fillers = await FillBacklog(full.LocalEndPoint);
-
-            var config = new TcpClientConfig(Host, (ushort)((IPEndPoint)full.LocalEndPoint).Port);
-            var runtime = new Runtime(new RuntimeConfig());
-            var limited = new FailedConnectListener();
-            config.SetConnectTimeout(TimeSpan.FromMilliseconds(100));
-            var limitedClient = Client.CreateTcp(runtime, config, limited);
-            var unlimited = new FailedConnectListener();
-            config.SetConnectTimeout(TimeSpan.Zero);
-            var unlimitedClient = Client.CreateTcp(runtime, config, unlimited);
-            limitedClient.Enable();
-            unlimitedClient.Enable();
-
-            await limited.Failed.Task.WaitAsync(Limit);
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            Assert.IsFalse(unlimited.Failed.Task.IsCompleted);
-
-            // also keeps them from being collected, and so stopped, before the check
-            limitedClient.Shutdown();
-            unlimitedClient.Shutdown();
-            runtime.Shutdown();
-            fillers.ForEach(socket => socket.Dispose());
-        }
-
-        private class FailedConnectListener : IClientStateListener
-        {
-            public readonly TaskCompletionSource Failed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            public void OnChange(ClientState state)
+            var fillers = new List<Socket>();
+            try
             {
-                if (state == ClientState.WaitAfterFailedConnect)
-                {
-                    Failed.TrySetResult();
-                }
+                await FillBacklog(full.LocalEndPoint, fillers);
+
+                var config = new TcpClientConfig(Host, (ushort)((IPEndPoint)full.LocalEndPoint).Port);
+                var runtime = new Runtime(new RuntimeConfig());
+                var limitedListener = new WaitListener(1);
+                config.SetConnectTimeout(TimeSpan.FromMilliseconds(100));
+                var limited = Client.CreateTcp(runtime, config, limitedListener);
+                var unlimitedListener = new WaitListener(1);
+                config.SetConnectTimeout(TimeSpan.Zero);
+                var unlimited = Client.CreateTcp(runtime, config, unlimitedListener);
+                limited.Enable();
+                unlimited.Enable();
+
+                await limitedListener.Reached.Task.WaitAsync(Limit);
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                Assert.IsFalse(unlimitedListener.Reached.Task.IsCompleted);
+
+                // also keeps them from being collected, and so stopped, before the check
+                limited.Shutdown();
+                unlimited.Shutdown();
+                runtime.Shutdown();
+            }
+            finally
+            {
+                fillers.ForEach(socket => socket.Dispose());
             }
         }
 
         /// <summary>Connect to an endpoint that accepts nothing until an attempt gets no answer</summary>
-        private static async Task<List<Socket>> FillBacklog(EndPoint endpoint)
+        private static async Task FillBacklog(EndPoint endpoint, List<Socket> fillers)
         {
-            var sockets = new List<Socket>();
-            Task attempt;
-            do
+            for (var i = 0; i < 16; ++i)
             {
                 var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                sockets.Add(socket);
-                attempt = socket.ConnectAsync(endpoint);
-                await Task.WhenAny(attempt, Task.Delay(500));
-            } while (attempt.IsCompleted);
-            return sockets;
+                fillers.Add(socket);
+                var attempt = socket.ConnectAsync(endpoint);
+                if (await Task.WhenAny(attempt, Task.Delay(500)) != attempt)
+                {
+                    return;
+                }
+                await attempt;
+            }
+            Assert.Fail("the backlog never filled");
         }
 
         /// <summary>Catches the files or the password reaching the wrong argument, or not at all</summary>
