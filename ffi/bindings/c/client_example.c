@@ -40,9 +40,9 @@ typedef struct read_context_t {
 rodbus_client_t *create_client(rodbus_runtime_t *runtime, const char *transport, const char *argument);
 rodbus_client_t *create_tcp_client(rodbus_runtime_t *runtime, const char *host, uint16_t port);
 rodbus_client_t *create_rtu_client(rodbus_runtime_t *runtime, const char *path);
+rodbus_client_t *create_tls_ca_client(rodbus_runtime_t *runtime, const char *host, uint16_t port);
+rodbus_client_t *create_tls_self_signed_client(rodbus_runtime_t *runtime, const char *host, uint16_t port);
 rodbus_client_t *create_tls_client(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t *tls_config);
-rodbus_tls_client_config_t *create_ca_chain_config(void);
-rodbus_tls_client_config_t *create_self_signed_config(void);
 void run_client(rodbus_client_t *client);
 void print_help(void);
 void run_command(rodbus_client_t *client, rodbus_request_param_t param, const char *cmd);
@@ -127,15 +127,13 @@ rodbus_client_t *create_client(rodbus_runtime_t *runtime, const char *transport,
     if (strcmp(transport, "tcp") == 0) {
         return create_tcp_client(runtime, host, port);
     }
-
-    // main only accepts known transports, so this is tls-ca or tls-self-signed
-    rodbus_tls_client_config_t *tls_config = strcmp(transport, "tls-ca") == 0 ? create_ca_chain_config() : create_self_signed_config();
-    if (!tls_config) {
-        return NULL;
+    else if (strcmp(transport, "tls-ca") == 0) {
+        return create_tls_ca_client(runtime, host, port);
     }
-    rodbus_client_t *client = create_tls_client(runtime, host, port, tls_config);
-    rodbus_tls_client_config_destroy(tls_config);
-    return client;
+    else {
+        // main only accepts known transports, so this is tls-self-signed
+        return create_tls_self_signed_client(runtime, host, port);
+    }
 }
 
 rodbus_client_t *create_tcp_client(rodbus_runtime_t *runtime, const char *host, uint16_t port)
@@ -186,33 +184,9 @@ rodbus_client_t *create_rtu_client(rodbus_runtime_t *runtime, const char *path)
     return client;
 }
 
-rodbus_client_t *create_tls_client(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t *tls_config)
+// ANCHOR: create_tls_ca_client
+rodbus_client_t *create_tls_ca_client(rodbus_runtime_t *runtime, const char *host, uint16_t port)
 {
-    // ANCHOR: create_tls_client
-    rodbus_tcp_client_config_t *config = NULL;
-    rodbus_param_error_t err = rodbus_tcp_client_config_create(host, port, &config);
-    if (err) {
-        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
-        return NULL;
-    }
-    rodbus_tcp_client_config_set_max_queued_requests(config, MAX_QUEUED_REQUESTS);
-    rodbus_tcp_client_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
-
-    rodbus_client_t *client = NULL;
-    err = rodbus_client_create_tls(runtime, config, tls_config, get_client_state_listener(), &client);
-    rodbus_tcp_client_config_destroy(config); // the client has its own copy
-    if (err) {
-        printf("unable to create client: %s\n", rodbus_param_error_to_string(err));
-        return NULL;
-    }
-    // ANCHOR_END: create_tls_client
-
-    return client;
-}
-
-rodbus_tls_client_config_t *create_ca_chain_config(void)
-{
-    // ANCHOR: tls_ca_chain_config
     rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
         "./certs/ca_chain/client_cert.pem", // client certificate
         "./certs/ca_chain/client_key.pem"   // client private key
@@ -229,14 +203,16 @@ rodbus_tls_client_config_t *create_ca_chain_config(void)
         printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: tls_ca_chain_config
 
-    return tls_config;
+    rodbus_client_t *client = create_tls_client(runtime, host, port, tls_config);
+    rodbus_tls_client_config_destroy(tls_config); // the client has its own copy
+    return client;
 }
+// ANCHOR_END: create_tls_ca_client
 
-rodbus_tls_client_config_t *create_self_signed_config(void)
+// ANCHOR: create_tls_self_signed_client
+rodbus_client_t *create_tls_self_signed_client(rodbus_runtime_t *runtime, const char *host, uint16_t port)
 {
-    // ANCHOR: tls_self_signed_config
     rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
         "./certs/self_signed/entity1_cert.pem", // client certificate
         "./certs/self_signed/entity1_key.pem"   // client private key
@@ -252,10 +228,36 @@ rodbus_tls_client_config_t *create_self_signed_config(void)
         printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: tls_self_signed_config
 
-    return tls_config;
+    rodbus_client_t *client = create_tls_client(runtime, host, port, tls_config);
+    rodbus_tls_client_config_destroy(tls_config); // the client has its own copy
+    return client;
 }
+// ANCHOR_END: create_tls_self_signed_client
+
+// ANCHOR: create_tls_client
+rodbus_client_t *create_tls_client(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t *tls_config)
+{
+    rodbus_tcp_client_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_tcp_client_config_create(host, port, &config);
+    if (err) {
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    rodbus_tcp_client_config_set_max_queued_requests(config, MAX_QUEUED_REQUESTS);
+    rodbus_tcp_client_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
+
+    rodbus_client_t *client = NULL;
+    err = rodbus_client_create_tls(runtime, config, tls_config, get_client_state_listener(), &client);
+    rodbus_tcp_client_config_destroy(config); // the client has its own copy
+    if (err) {
+        printf("unable to create client: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+
+    return client;
+}
+// ANCHOR_END: create_tls_client
 
 // enable the client and run the console until "x" or the end of input
 void run_client(rodbus_client_t *client)
