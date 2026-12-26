@@ -290,9 +290,13 @@ jobs:
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features tracing
       - name: Build it again with log
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features log
+  # Run the bindings' tests (C, C++, .NET, Java) against libraries built like the shipped ones
+  bindings-test:
+    uses: $/.github/workflows/bindings-test.yml
   # Everything below builds the bindings and their packages: in the merge queue, for release tags and
   # manual runs, not on a PR's own pushes.
-  # A PR's FFI changes are compiled by the linting job's clippy on the workspace
+  # A PR's FFI changes are compiled by the linting job's clippy on the workspace, and tested by
+  # bindings-test on Linux
   # Build API documentation packages
   documentation:
     if: github.event_name != 'pull_request'
@@ -604,7 +608,7 @@ jobs:
   # documentation and platform builds it needs) is skipped on a PR's own pushes; that skip is the
   # only one that passes
   quality-gate:
-    needs: [linting, features, msrv, test, semver, no-panic, no-std, conformance, packaging]
+    needs: [linting, features, msrv, test, semver, no-panic, no-std, bindings-test, conformance, packaging]
     if: always()
     runs-on: ubuntu-latest
     steps:

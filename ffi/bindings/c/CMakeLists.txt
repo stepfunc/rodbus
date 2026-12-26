@@ -84,7 +84,15 @@ add_executable(cpp_lifecycle_test lifecycle_test.cpp)
 target_link_libraries(cpp_lifecycle_test PRIVATE rodbus_cpp)
 target_compile_definitions(cpp_lifecycle_test PRIVATE CERTS="${CMAKE_CURRENT_LIST_DIR}/../../../certs/ca_chain/")
 
-foreach(test lifecycle_test cpp_lifecycle_test)
+# the C test waits with the platform's own lock and condition variable
+find_package(Threads REQUIRED)
+add_executable(integration_test integration_test.c)
+target_link_libraries(integration_test PRIVATE rodbus Threads::Threads)
+
+add_executable(cpp_integration_test integration_test.cpp)
+target_link_libraries(cpp_integration_test PRIVATE rodbus_cpp)
+
+foreach(test lifecycle_test cpp_lifecycle_test integration_test cpp_integration_test)
     add_test(NAME ${test} COMMAND ${test})
     set_tests_properties(${test} PROPERTIES TIMEOUT 60)
     add_custom_command(TARGET ${test} POST_BUILD
