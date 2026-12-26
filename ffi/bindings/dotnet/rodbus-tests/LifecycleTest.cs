@@ -689,8 +689,7 @@ namespace rodbus_tests
         {
             var delay = TimeSpan.FromMilliseconds(1);
             var strategy = new RetryStrategy().WithMinDelay(delay).WithMaxDelay(delay);
-            // Nothing uses this port, so it refuses connections. One that is bound but doesn't listen doesn't on macOS
-            var tcpConfig = new TcpClientConfig(Host, 50036);
+            var tcpConfig = new TcpClientConfig(Host, ClosedPort());
             tcpConfig.SetRetryStrategy(strategy);
             var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
             rtuConfig.SetRetryStrategy(strategy);
@@ -708,6 +707,14 @@ namespace rodbus_tests
             tcpClient.Shutdown();
             rtuClient.Shutdown();
             runtime.Shutdown();
+        }
+
+        /// <summary>A port that was free a moment ago, so it refuses connections. macOS drops them while a socket is bound to it</summary>
+        private static ushort ClosedPort()
+        {
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            return (ushort)((IPEndPoint)socket.LocalEndPoint).Port;
         }
 
         /// <summary>Tells when a client has waited to retry a number of times</summary>
