@@ -689,10 +689,8 @@ namespace rodbus_tests
         {
             var delay = TimeSpan.FromMilliseconds(1);
             var strategy = new RetryStrategy().WithMinDelay(delay).WithMaxDelay(delay);
-            // a port that is taken but doesn't listen refuses connections
-            using var refusing = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            refusing.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var tcpConfig = new TcpClientConfig(Host, (ushort)((IPEndPoint)refusing.LocalEndPoint).Port);
+            // Nothing uses this port, so it refuses connections. One that is bound but doesn't listen doesn't on macOS
+            var tcpConfig = new TcpClientConfig(Host, 50036);
             tcpConfig.SetRetryStrategy(strategy);
             var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
             rtuConfig.SetRetryStrategy(strategy);
