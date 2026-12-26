@@ -318,7 +318,7 @@ namespace rodbus_tests
             public void OnChange(PortState state) => Release.Wait();
         }
 
-        /// <summary>Catches a retry strategy that isn't applied: the tenth wait of the default one starts after a minute</summary>
+        /// <summary>Catches a retry strategy that isn't applied: the eighth wait of the default one starts after 45 seconds</summary>
         [TestMethod, Timeout(60_000)]
         public async Task ARetryStrategyReplacesTheDefault()
         {
@@ -333,9 +333,9 @@ namespace rodbus_tests
             rtuConfig.SetRetryStrategy(strategy);
 
             var runtime = new Runtime(new RuntimeConfig());
-            var tcpListener = new WaitListener(10);
+            var tcpListener = new WaitListener(8);
             var tcpClient = Client.CreateTcp(runtime, tcpConfig, tcpListener);
-            var rtuListener = new WaitListener(10);
+            var rtuListener = new WaitListener(8);
             var rtuClient = Client.CreateRtu(runtime, rtuConfig, rtuListener);
             tcpClient.Enable();
             rtuClient.Enable();
