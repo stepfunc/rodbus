@@ -17,6 +17,7 @@ use crate::frame::timing::InterFrameGap;
 use crate::frame::{ExceptionFor, Frame, FrameHeader, FrameWriter, FramedReader};
 use crate::server::action::{Action, Input, Step};
 use crate::server::request::{display_request, Request};
+use crate::server::response::ReplyTo;
 use crate::server::units::{Unit, Units};
 use crate::server::Authorization;
 
@@ -222,7 +223,8 @@ fn answer<U: Units>(
 /// Answer the request in `pdu`, framed by `header`, from `unit`
 ///
 /// The request is parsed and authorized before the unit's handler is locked, and the handler
-/// stays locked for all the calls it gets, so a read of many values is one snapshot.
+/// stays locked for all the calls it gets, so a read of many values is one snapshot. The reply is
+/// logged once the handler is unlocked, so a slow logger doesn't hold up others that need it.
 fn reply<N: Unit>(
     unit: N,
     header: FrameHeader,
@@ -234,10 +236,12 @@ fn reply<N: Unit>(
         Ok(request) => {
             let ex = match unit.authorize(request.kind()) {
                 Authorization::Allow => {
-                    match unit.with_handler(|handler| request.run(header, handler, writer, decode))
-                    {
+                    match unit.with_handler(|handler| request.run(header, handler, writer)) {
+                        Ok(frame) => {
+                            return Ok(Some(writer.log(frame, &ReplyTo(&request), decode)))
+                        }
                         Err(FormatError::Exception(ex)) => ex,
-                        reply => return reply.map(Some),
+                        Err(err) => return Err(err),
                     }
                 }
                 Authorization::Deny => ExceptionCode::IllegalFunction,

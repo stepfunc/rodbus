@@ -6,12 +6,10 @@
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
-use crate::app::types::{
-    coil_to_u16, display_block, AddressRange, Indexed, ReadBitsRange, ReadRange, ReadRegistersRange,
-};
+use crate::app::types::{coil_to_u16, AddressRange, Indexed, ReadBitsRange, ReadRegistersRange};
 use crate::server::response::ReadReply;
 
-use scursor::{ReadCursor, WriteCursor};
+use scursor::WriteCursor;
 
 impl Serialize for AddressRange {
     fn serialize(&self, cur: &mut WriteCursor) -> Result<(), FormatError> {
@@ -52,20 +50,6 @@ impl Serialize for Indexed<u16> {
         cursor.write_u16_be(self.index)?;
         cursor.write_u16_be(self.value)?;
         Ok(())
-    }
-}
-
-impl<T> Loggable for Indexed<T>
-where
-    Indexed<T>: core::fmt::Display,
-{
-    fn log(
-        &self,
-        _payload: &[u8],
-        _level: crate::decode::AppDecodeLevel,
-        f: &mut core::fmt::Formatter,
-    ) -> core::fmt::Result {
-        write!(f, "{self}")
     }
 }
 
@@ -132,25 +116,6 @@ where
     }
 }
 
-impl<R: ReadRange, T> Loggable for ReadReply<R, T> {
-    fn log(
-        &self,
-        payload: &[u8],
-        level: crate::decode::AppDecodeLevel,
-        f: &mut core::fmt::Formatter,
-    ) -> core::fmt::Result {
-        let mut cursor = ReadCursor::new(payload);
-        match self.range.parse(&mut cursor) {
-            Ok(values) => write!(
-                f,
-                "{}",
-                display_block(level, self.range.addresses(), values)
-            ),
-            Err(_) => Ok(()),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +127,8 @@ mod tests {
     use crate::client::{Recorded, RequestDetails, Results};
     use crate::server::request::{self, Rejection, Request};
     use crate::test_support::{SINGLE_COIL_WRITES, SINGLE_REGISTER_WRITE};
+
+    use scursor::ReadCursor;
 
     fn bytes_of(value: &dyn Serialize) -> Vec<u8> {
         let mut buffer = [0u8; 300];

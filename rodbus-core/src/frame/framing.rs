@@ -283,7 +283,7 @@ impl FrameWriter {
         self.buffer.get(..len).unwrap_or_default()
     }
 
-    /// Format a frame of `function` with `body`, returning its length
+    /// Format and log a frame of `function` with `body`, returning its length
     pub(crate) fn format<T: Serialize + Loggable>(
         &mut self,
         header: FrameHeader,
@@ -291,23 +291,53 @@ impl FrameWriter {
         body: &T,
         level: DecodeLevel,
     ) -> Result<usize, FormatError> {
+        let frame = self.write(header, function, body)?;
+        Ok(self.log(frame, body, level))
+    }
+
+    /// Format a frame of `function` with `body`, for [`Self::log`] to log
+    pub(crate) fn write<T: Serialize>(
+        &mut self,
+        header: FrameHeader,
+        function: FunctionField,
+        body: &T,
+    ) -> Result<Formatted, FormatError> {
         let mut cursor = WriteCursor::new(self.buffer.as_mut());
         let pdu = format(&mut cursor, header, function, body)?;
-        let len = cursor.position();
+        Ok(Formatted {
+            header,
+            function,
+            pdu,
+            length: cursor.position(),
+        })
+    }
 
-        let pdu = self.buffer.get(pdu).unwrap_or_default();
+    /// Log `frame`, the last one formatted, whose body `body` displays, and return its length
+    pub(crate) fn log<T: Loggable>(&self, frame: Formatted, body: &T, level: DecodeLevel) -> usize {
+        let pdu = self.buffer.get(frame.pdu).unwrap_or_default();
         if level.application.enabled() {
             let pdu_body = pdu.get(1..).unwrap_or_default();
             info!(
                 "PDU TX - {} {}",
-                function,
+                frame.function,
                 from_fn(|f| body.log(pdu_body, level.application, f))
             );
         }
-        header.log("TX", level.frame, pdu);
+        frame.header.log("TX", level.frame, pdu);
 
-        Ok(len)
+        frame.length
     }
+}
+
+/// A frame in a [`FrameWriter`]'s buffer that hasn't been logged. Logging it gives its length
+#[must_use]
+pub(crate) struct Formatted {
+    header: FrameHeader,
+    function: FunctionField,
+    /// Where the PDU is in the buffer
+    pdu: Range<usize>,
+    /// The length of the whole frame
+    length: usize,
 }
 
 pub(crate) struct FramedReader {
