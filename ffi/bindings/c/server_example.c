@@ -30,6 +30,7 @@
 // size of the buffers for a console line and for the host of an endpoint
 #define LINE_SIZE 256
 
+int serve(rodbus_runtime_t *runtime, const char *transport, const char *argument);
 rodbus_device_t *add_device(rodbus_device_map_t *map);
 rodbus_server_t *start_server(rodbus_runtime_t *runtime, const char *transport, const char *argument, rodbus_device_map_t *map);
 rodbus_server_t *start_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_device_map_t *map);
@@ -84,25 +85,34 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    int result = EXIT_FAILURE;
-    // ANCHOR: server_lifetime
-    rodbus_device_map_t *map = rodbus_device_map_create();
-    rodbus_device_t *device = add_device(map);
-    rodbus_server_t *server = device ? start_server(runtime, transport, argument, map) : NULL;
-    rodbus_device_map_destroy(map); // a server that started has taken its devices
-    if (server) {
-        run_server(server, device);
-        rodbus_server_shutdown(server);
-        rodbus_server_destroy(server);
-        result = EXIT_SUCCESS;
-    }
-    rodbus_device_destroy(device);
-    // ANCHOR_END: server_lifetime
+    const int result = serve(runtime, transport, argument);
 
     rodbus_runtime_destroy(runtime);
 
     return result;
 }
+
+// ANCHOR: serve
+// start a server with one device, and run the console
+int serve(rodbus_runtime_t *runtime, const char *transport, const char *argument)
+{
+    rodbus_device_map_t *map = rodbus_device_map_create();
+    rodbus_device_t *device = add_device(map);
+    rodbus_server_t *server = device ? start_server(runtime, transport, argument, map) : NULL;
+    rodbus_device_map_destroy(map); // a server that started has taken its devices
+    if (!server) {
+        rodbus_device_destroy(device);
+        return EXIT_FAILURE;
+    }
+
+    run_server(server, device);
+
+    rodbus_server_shutdown(server);
+    rodbus_server_destroy(server);
+    rodbus_device_destroy(device);
+    return EXIT_SUCCESS;
+}
+// ANCHOR_END: serve
 
 // ANCHOR: add_device
 // add a device with its points to the map, or print the error and return NULL
@@ -127,7 +137,7 @@ rodbus_device_t *add_device(rodbus_device_map_t *map)
 }
 // ANCHOR_END: add_device
 
-// start the server for the transport, or print the error and return NULL
+// start the server for the transport with the devices of the map, or print the error and return NULL
 rodbus_server_t *start_server(rodbus_runtime_t *runtime, const char *transport, const char *argument, rodbus_device_map_t *map)
 {
     if (strcmp(transport, "rtu") == 0) {
