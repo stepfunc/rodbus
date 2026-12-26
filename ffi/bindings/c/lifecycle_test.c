@@ -39,21 +39,30 @@ static void add_to(void *ctx)
 // a client's task may release its listener late, so its count outlives every test
 static int listeners_released = 0;
 
-static void on_state(rodbus_client_state_t state, void *ctx) {}
+static void on_state(rodbus_client_state_t state, void *ctx)
+{
+    (void)state;
+    (void)ctx;
+}
 
 // a refused request reports nothing else
 static void on_bits(rodbus_bit_value_iterator_t *it, void *ctx)
 {
+    (void)it;
+    (void)ctx;
     check(false, "a refused request completed");
 }
 
 static void on_failure(rodbus_request_error_t error, void *ctx)
 {
+    (void)error;
+    (void)ctx;
     check(false, "a refused request failed its callback");
 }
 
 static void add_points(rodbus_database_t *database, void *ctx)
 {
+    (void)ctx;
     rodbus_database_add_coil(database, 0, true);
 }
 
