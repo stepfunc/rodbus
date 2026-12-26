@@ -65,10 +65,11 @@ static void on_transaction(rodbus_database_t *database, void *ctx)
     }
 }
 
-// `released` counts how often the handler is
+// `released` counts how often the handler is, unless it's null. A server's task can release the handler
+// later than the server is destroyed, so a counter for it lives until the runtime is destroyed.
 static rodbus_write_handler_t write_handler(int *released)
 {
-    rodbus_write_handler_t handler = {NULL, NULL, NULL, NULL, add_to, released};
+    rodbus_write_handler_t handler = {NULL, NULL, NULL, NULL, released ? add_to : NULL, released};
     return handler;
 }
 
@@ -184,11 +185,19 @@ static void test_device_map(void)
     rodbus_device_destroy(device);
 }
 
+// a handler written for 1.x, where the first field was whether the write succeeded, still compiles
+static void test_write_results_of_1x(void)
+{
+    const rodbus_write_result_t refused = {false, RODBUS_MODBUS_EXCEPTION_ILLEGAL_DATA_VALUE, 0};
+    check(refused.outcome == RODBUS_WRITE_OUTCOME_EXCEPTION, "false refuses the write");
+    const rodbus_write_result_t succeeded = {true, RODBUS_MODBUS_EXCEPTION_UNKNOWN, 0};
+    check(succeeded.outcome == RODBUS_WRITE_OUTCOME_HANDLED, "true stores nothing");
+}
+
 static void test_null_filter(rodbus_runtime_t *runtime)
 {
-    int released = 0;
     rodbus_device_t *device = NULL;
-    rodbus_device_map_t *map = create_map(&device, &released);
+    rodbus_device_map_t *map = create_map(&device, NULL);
     rodbus_tcp_server_config_t *config = server_config();
     rodbus_server_t *server = NULL;
     rodbus_tcp_server_config_set_filter(config, NULL);
@@ -227,14 +236,15 @@ static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rod
 
 static void test_rtu_server(rodbus_runtime_t *runtime)
 {
-    int released = 0;
     rodbus_device_t *device = NULL;
-    rodbus_device_map_t *map = create_map(&device, &released);
+    rodbus_device_map_t *map = create_map(&device, NULL);
     rodbus_rtu_server_config_t *config = NULL;
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_rtu_server_config_create("no-such-port", rodbus_serial_port_settings_init(), &config), "create an RTU configuration");
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_start_rtu(runtime, config, map, &server), "start an RTU server");
     check(rodbus_server_get_local_port(server) == 0, "an RTU server has no TCP port");
+    rodbus_server_t *other = NULL;
+    check_error(RODBUS_PARAM_ERROR_CONSUMED, rodbus_server_start_rtu(runtime, config, map, &other), "a map that an RTU server used up");
     rodbus_rtu_server_config_destroy(config);
     rodbus_device_map_destroy(map);
     rodbus_server_destroy(server);
@@ -334,6 +344,7 @@ int main(void)
     rodbus_device_map_t *map = create_map(&device, &released);
 
     test_config_text();
+    test_write_results_of_1x();
     test_device_map();
     rodbus_runtime_t *runtime = create_runtime();
     test_client(runtime);

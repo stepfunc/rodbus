@@ -14,12 +14,23 @@ using System.Linq;
 
 namespace rodbus_tests
 {
+    /// <summary>Stores every write, and keeps what it received for the test to check</summary>
     class WriteHandler : IWriteHandler
     {
-        public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => WriteResult.Store();
-        public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => WriteResult.Store();
-        public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) => WriteResult.Store();
-        public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) => WriteResult.Store();
+        public readonly ConcurrentQueue<string> Received = new();
+
+        private WriteResult Store(string received)
+        {
+            Received.Enqueue(received);
+            return WriteResult.Store();
+        }
+
+        public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => Store($"coil {index}={value}");
+        public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => Store($"register {index}={value}");
+        public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) =>
+            Store($"coils from {start}: {string.Join(" ", it.Select(x => $"{x.Index}={x.Value}"))}");
+        public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) =>
+            Store($"registers from {start}: {string.Join(" ", it.Select(x => $"{x.Index}={x.Value}"))}");
     }
 
     class ClientStateListener : IClientStateListener
@@ -121,29 +132,29 @@ namespace rodbus_tests
 
         static void TestWriteMultipeCoils(Client client)
         {
-            client.WriteMultipleCoils(param, 0, new List<bool> { true, false, true }).Wait();
+            client.WriteMultipleCoils(param, 4, new List<bool> { true, false, true }).Wait();
 
-            var result = client.ReadCoils(param, new AddressRange(0, 3)).Result.ToList();
+            var result = client.ReadCoils(param, new AddressRange(4, 3)).Result.ToList();
             Assert.AreEqual(3, result.Count);
-            Assert.AreEqual(0, result[0].Index);
+            Assert.AreEqual(4, result[0].Index);
             Assert.AreEqual(true, result[0].Value);
-            Assert.AreEqual(1, result[1].Index);
+            Assert.AreEqual(5, result[1].Index);
             Assert.AreEqual(false, result[1].Value);
-            Assert.AreEqual(2, result[2].Index);
+            Assert.AreEqual(6, result[2].Index);
             Assert.AreEqual(true, result[2].Value);
         }
 
         static void TestWriteMultipeRegisters(Client client)
         {
-            client.WriteMultipleRegisters(param, 0, new List<ushort> { 0xCAFE, 21, 0xFFFF }).Wait();
+            client.WriteMultipleRegisters(param, 4, new List<ushort> { 0xCAFE, 21, 0xFFFF }).Wait();
 
-            var result = client.ReadHoldingRegisters(param, new AddressRange(0, 3)).Result.ToList();
+            var result = client.ReadHoldingRegisters(param, new AddressRange(4, 3)).Result.ToList();
             Assert.AreEqual(3, result.Count);
-            Assert.AreEqual(0, result[0].Index);
+            Assert.AreEqual(4, result[0].Index);
             Assert.AreEqual(0xCAFE, result[0].Value);
-            Assert.AreEqual(1, result[1].Index);
+            Assert.AreEqual(5, result[1].Index);
             Assert.AreEqual(21, result[1].Value);
-            Assert.AreEqual(2, result[2].Index);
+            Assert.AreEqual(6, result[2].Index);
             Assert.AreEqual(0xFFFF, result[2].Value);
         }
 
@@ -152,7 +163,8 @@ namespace rodbus_tests
         {
             var runtime = new Runtime(new RuntimeConfig());
             var map = new DeviceMap();
-            var device = map.AddDevice(UNIT_ID, new WriteHandler());
+            var handler = new WriteHandler();
+            var device = map.AddDevice(UNIT_ID, handler);
             device.Transaction(db =>
             {
                 for (ushort i = 0; i < NUM_POINTS; ++i)
@@ -184,6 +196,14 @@ namespace rodbus_tests
             TestWriteSingleRegister(client);
             TestWriteMultipeCoils(client);
             TestWriteMultipeRegisters(client);
+
+            CollectionAssert.AreEqual(new[]
+            {
+                "coil 1=True",
+                "register 1=22",
+                "coils from 4: 4=True 5=False 6=True",
+                "registers from 4: 4=51966 5=21 6=65535",
+            }, handler.Received);
 
             // also keeps both reachable until here: one that is collected stops
             client.Shutdown();

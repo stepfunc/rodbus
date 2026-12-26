@@ -10,6 +10,7 @@
 #include "rodbus.h"
 #include "rodbus.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -37,8 +38,6 @@ template <class T> T wait_for(std::future<T> &future, const std::string &what)
 class ThrowingHandler : public rodbus::WriteHandler {
     rodbus::WriteResult write_single_coil(uint16_t, bool, rodbus::Database &) override { throw std::runtime_error("on purpose"); }
     rodbus::WriteResult write_single_register(uint16_t, uint16_t, rodbus::Database &) override { throw 42; }
-    rodbus::WriteResult write_multiple_coils(uint16_t, rodbus::BitValueIterator &, rodbus::Database &) override { throw 42; }
-    rodbus::WriteResult write_multiple_registers(uint16_t, rodbus::RegisterValueIterator &, rodbus::Database &) override { throw 42; }
 };
 
 class WriteCallback : public rodbus::WriteCallback {
@@ -135,6 +134,7 @@ void run_without_callbacks()
 {
     // the callbacks refer to these, so they outlive the runtime
     std::promise<void> connected;
+    std::atomic<int> authorized{0};
     Result read;
     Result written;
 
@@ -157,7 +157,11 @@ void run_without_callbacks()
              "load the server's certificate");
     // lets the write through to the write handler, which has no callback for it either
     rodbus_authorization_handler_t handler{};
-    handler.write_single_coil = [](uint8_t, uint16_t, const char *, void *) { return RODBUS_AUTHORIZATION_ALLOW; };
+    handler.write_single_coil = [](uint8_t, uint16_t, const char *, void *ctx) {
+        ++*static_cast<std::atomic<int> *>(ctx);
+        return RODBUS_AUTHORIZATION_ALLOW;
+    };
+    handler.ctx = &authorized;
     rodbus_server_t *server = nullptr;
     check_ok(rodbus_server_start_tls_with_authorization(runtime, server_config, server_tls, map, handler, &server), "start a server");
 
@@ -191,6 +195,8 @@ void run_without_callbacks()
              "write a coil");
     auto write_result = written.get_future();
     check(wait_for(write_result, "answer the write") == RODBUS_REQUEST_ERROR_MODBUS_EXCEPTION_ILLEGAL_FUNCTION, "a null write callback refuses the write");
+    // a denied write gets the same answer
+    check(authorized == 1, "the write was authorized");
 
     rodbus_client_destroy(client);
     rodbus_tls_client_config_destroy(client_tls);

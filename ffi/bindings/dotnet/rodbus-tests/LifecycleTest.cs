@@ -33,9 +33,6 @@ namespace rodbus_tests
         private class ThrowingWriteHandler : IWriteHandler
         {
             public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) => throw new InvalidOperationException("on purpose");
-            public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) => throw new InvalidOperationException("on purpose");
         }
 
         /// <summary>Allows reads of coils, throws for discrete inputs, and doesn't implement the rest</summary>
@@ -107,11 +104,12 @@ namespace rodbus_tests
         private static Client CreateClient(Runtime runtime, ushort port, Listener listener) =>
             Client.CreateTcp(runtime, new TcpClientConfig(Host, port), listener);
 
-        /// <summary>A client that is connected to the server</summary>
-        private static async Task<Client> Connect(Runtime runtime, Server server)
+        /// <summary>A client that is connected to the server, with TLS if it has a configuration for it</summary>
+        private static async Task<Client> Connect(Runtime runtime, Server server, Listener listener = null, TlsClientConfig tlsConfig = null)
         {
-            var listener = new Listener();
-            var client = CreateClient(runtime, server.GetLocalPort(), listener);
+            listener ??= new Listener();
+            var config = new TcpClientConfig(Host, server.GetLocalPort());
+            var client = tlsConfig == null ? Client.CreateTcp(runtime, config, listener) : Client.CreateTls(runtime, config, tlsConfig, listener);
             client.Enable();
             await listener.Connected;
             return client;
@@ -156,9 +154,7 @@ namespace rodbus_tests
             var (map, _) = CreateMap(new ThrowingWriteHandler());
             var server = StartServer(runtime, map);
             var listener = new Listener();
-            var client = CreateClient(runtime, server.GetLocalPort(), listener);
-            client.Enable();
-            await listener.Connected;
+            var client = await Connect(runtime, server, listener);
 
             await AssertFails(client.WriteSingleCoil(Param, new BitValue(0, false)), RequestError.ModbusExceptionServerDeviceFailure);
             // the server goes on
@@ -217,7 +213,8 @@ namespace rodbus_tests
             var server = Server.StartTlsWithAuthorization(runtime, new TcpServerConfig(Host, 0),
                 TlsServerConfig.TrustCa(Cert("ca_chain", "ca_cert.pem"), CaIdentity("server"), MinTlsVersion.V12),
                 map, new PartialAuthorizationHandler());
-            var client = await ConnectTls(runtime, server);
+            var tlsConfig = TlsClientConfig.TrustCa("test.com", Cert("ca_chain", "ca_cert.pem"), CaIdentity("client"), MinTlsVersion.V12);
+            var client = await Connect(runtime, server, tlsConfig: tlsConfig);
 
             await AssertFails(client.ReadDiscreteInputs(Param, First), RequestError.ModbusExceptionIllegalFunction);
             // an authorized one fails with an illegal data address, since there are no registers
@@ -229,14 +226,30 @@ namespace rodbus_tests
             runtime.Shutdown();
         }
 
-        private static async Task<Client> ConnectTls(Runtime runtime, Server server)
+        /// <summary>Refuses a coil with a standard exception, and a register with its value as the exception code</summary>
+        private class RefusingWriteHandler : IWriteHandler
         {
-            var listener = new Listener();
-            var tlsConfig = TlsClientConfig.TrustCa("test.com", Cert("ca_chain", "ca_cert.pem"), CaIdentity("client"), MinTlsVersion.V12);
-            var client = Client.CreateTls(runtime, new TcpClientConfig(Host, server.GetLocalPort()), tlsConfig, listener);
-            client.Enable();
-            await listener.Connected;
-            return client;
+            public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => WriteResult.Reject(ModbusException.IllegalDataValue);
+            public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => WriteResult.RejectRaw((byte)value);
+        }
+
+        [TestMethod, Timeout(60_000)]
+        public async Task AWriteHandlerCanRefuseAWrite()
+        {
+            var runtime = new Runtime(new RuntimeConfig());
+            var (map, _) = CreateMap(new RefusingWriteHandler());
+            var server = StartServer(runtime, map);
+            var client = await Connect(runtime, server);
+
+            await AssertFails(client.WriteSingleCoil(Param, new BitValue(0, false)), RequestError.ModbusExceptionIllegalDataValue);
+            Assert.IsTrue(await ReadCoil(client, 0));
+            // a code outside the standard, and one that has a name, which shows that the code arrives
+            await AssertFails(client.WriteSingleRegister(Param, new RegisterValue(0, 0x80)), RequestError.ModbusExceptionUnknown);
+            await AssertFails(client.WriteSingleRegister(Param, new RegisterValue(0, 0x06)), RequestError.ModbusExceptionServerDeviceBusy);
+
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
         }
 
         private class EmptyWriteHandler : IWriteHandler

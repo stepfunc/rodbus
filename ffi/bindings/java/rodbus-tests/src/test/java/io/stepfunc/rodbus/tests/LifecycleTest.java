@@ -40,21 +40,6 @@ class LifecycleTest {
         public WriteResult writeSingleCoil(UShort index, boolean value, Database database) {
             throw new IllegalStateException("on purpose");
         }
-
-        @Override
-        public WriteResult writeSingleRegister(UShort index, UShort value, Database database) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public WriteResult writeMultipleCoils(UShort start, List<BitValue> it, Database database) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public WriteResult writeMultipleRegisters(UShort start, List<RegisterValue> it, Database database) {
-            throw new IllegalStateException("on purpose");
-        }
     }
 
     /** Allows reads of coils, throws for discrete inputs, and doesn't implement the rest */
