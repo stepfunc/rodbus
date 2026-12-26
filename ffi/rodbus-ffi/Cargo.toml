@@ -15,7 +15,7 @@ crate-type = ["rlib"]
 [dependencies]
 tracing = "0.1"
 tracing-core = "0.1"
-tracing-subscriber = { workspace = true, features = ["json", "chrono"] }
+tracing-subscriber = { workspace = true, features = ["json"] }
 rodbus = { path = "../../rodbus", default-features = false, features = ["ffi"] }
 tokio = { workspace = true, features = ["rt-multi-thread"]}
 num_cpus = "1"
