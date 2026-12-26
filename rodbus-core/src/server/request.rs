@@ -12,8 +12,8 @@ use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
 use crate::app::traits::FormatError;
 use crate::app::types::*;
-use crate::decode::{AppDecodeLevel, DecodeLevel};
-use crate::frame::{FrameHeader, FrameWriter, FunctionField};
+use crate::decode::AppDecodeLevel;
+use crate::frame::{Formatted, FrameHeader, FrameWriter, FunctionField};
 use crate::server::response::ReadReply;
 use crate::server::{RequestHandler, RequestKind};
 
@@ -78,44 +78,43 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// Run the request on `handler` and format its reply, returning the frame's length, or the
-    /// exception the handler answered with
-    pub(crate) fn run<H: RequestHandler + ?Sized>(
+    /// Run the request on `handler` and format its reply, or return the exception the handler
+    /// answered with
+    ///
+    /// This only formats: the handler is locked, and the log doesn't need it.
+    pub(crate) fn run<'w, H: RequestHandler + ?Sized>(
         &self,
         header: FrameHeader,
         handler: &mut H,
-        writer: &mut FrameWriter,
-        level: DecodeLevel,
-    ) -> Result<usize, FormatError> {
+        writer: &'w mut FrameWriter,
+    ) -> Result<Formatted<'w>, FormatError> {
         let function = FunctionField::Valid(self.get_function());
         match self {
             Request::ReadCoils(range) => {
                 let bits = ReadReply::new(*range, |i| handler.read_coil(i));
-                writer.format(header, function, &bits, level)
+                writer.format(header, function, &bits)
             }
             Request::ReadDiscreteInputs(range) => {
                 let bits = ReadReply::new(*range, |i| handler.read_discrete_input(i));
-                writer.format(header, function, &bits, level)
+                writer.format(header, function, &bits)
             }
             Request::ReadHoldingRegisters(range) => {
                 let registers = ReadReply::new(*range, |i| handler.read_holding_register(i));
-                writer.format(header, function, &registers, level)
+                writer.format(header, function, &registers)
             }
             Request::ReadInputRegisters(range) => {
                 let registers = ReadReply::new(*range, |i| handler.read_input_register(i));
-                writer.format(header, function, &registers, level)
+                writer.format(header, function, &registers)
             }
             // a successful write is answered with what it wrote
             Request::Write(write) => {
                 write.execute(handler)?;
                 match write {
-                    WriteRequest::SingleCoil(x) => writer.format(header, function, x, level),
-                    WriteRequest::SingleRegister(x) => writer.format(header, function, x, level),
-                    WriteRequest::MultipleCoils(x) => {
-                        writer.format(header, function, &x.range(), level)
-                    }
+                    WriteRequest::SingleCoil(x) => writer.format(header, function, x),
+                    WriteRequest::SingleRegister(x) => writer.format(header, function, x),
+                    WriteRequest::MultipleCoils(x) => writer.format(header, function, &x.range()),
                     WriteRequest::MultipleRegisters(x) => {
-                        writer.format(header, function, &x.range(), level)
+                        writer.format(header, function, &x.range())
                     }
                 }
             }

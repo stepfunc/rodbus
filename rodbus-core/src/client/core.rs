@@ -187,8 +187,10 @@ impl<S: Completions> Client<S> {
     ) -> Result<usize, FormatError> {
         let header = self.line.request_header(unit, self.tx_id);
         let function = FunctionField::Valid(function);
-        transaction(self.decode, self.tx_id)
-            .in_scope(|| self.writer.format(header, function, body, self.decode))
+        transaction(self.decode, self.tx_id).in_scope(|| {
+            self.writer
+                .format_and_log(header, function, body, self.decode)
+        })
     }
 
     /// Offer the frame that was formatted, or fail the request if it couldn't be

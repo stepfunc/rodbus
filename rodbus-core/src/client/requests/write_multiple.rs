@@ -269,7 +269,7 @@ mod tests {
         request: &RequestDetails<Recorded>,
     ) -> Result<usize, FormatError> {
         let function = FunctionField::Valid(request.function());
-        FrameWriter::new().format(header, function, request, DecodeLevel::nothing())
+        FrameWriter::new().format_and_log(header, function, request, DecodeLevel::nothing())
     }
 
     /// The most values each write carries: 1968 coils in 246 bytes, and 123 registers in 246 bytes,

@@ -283,30 +283,60 @@ impl FrameWriter {
         self.buffer.get(..len).unwrap_or_default()
     }
 
-    /// Format a frame of `function` with `body`, returning its length
-    pub(crate) fn format<T: Serialize + Loggable>(
+    /// Format and log a frame of `function` with `body`, returning its length
+    pub(crate) fn format_and_log<T: Serialize + Loggable>(
         &mut self,
         header: FrameHeader,
         function: FunctionField,
         body: &T,
         level: DecodeLevel,
     ) -> Result<usize, FormatError> {
+        Ok(self.format(header, function, body)?.log(body, level))
+    }
+
+    /// Format a frame of `function` with `body`, which the caller logs
+    pub(crate) fn format<T: Serialize>(
+        &mut self,
+        header: FrameHeader,
+        function: FunctionField,
+        body: &T,
+    ) -> Result<Formatted<'_>, FormatError> {
         let mut cursor = WriteCursor::new(self.buffer.as_mut());
         let pdu = format(&mut cursor, header, function, body)?;
-        let len = cursor.position();
+        let length = cursor.position();
+        Ok(Formatted {
+            header,
+            function,
+            pdu: self.buffer.get(pdu).unwrap_or_default(),
+            length,
+        })
+    }
+}
 
-        let pdu = self.buffer.get(pdu).unwrap_or_default();
+/// A frame at the front of a [`FrameWriter`]'s buffer that hasn't been logged. Logging it gives its
+/// length
+#[must_use]
+pub(crate) struct Formatted<'a> {
+    header: FrameHeader,
+    function: FunctionField,
+    pdu: &'a [u8],
+    /// The length of the whole frame
+    length: usize,
+}
+
+impl Formatted<'_> {
+    /// Log the frame, whose body `body` displays, and return its length
+    pub(crate) fn log<T: Loggable>(self, body: &T, level: DecodeLevel) -> usize {
         if level.application.enabled() {
-            let pdu_body = pdu.get(1..).unwrap_or_default();
+            let pdu_body = self.pdu.get(1..).unwrap_or_default();
             info!(
                 "PDU TX - {} {}",
-                function,
+                self.function,
                 from_fn(|f| body.log(pdu_body, level.application, f))
             );
         }
-        header.log("TX", level.frame, pdu);
-
-        Ok(len)
+        self.header.log("TX", level.frame, self.pdu);
+        self.length
     }
 }
 
@@ -492,8 +522,12 @@ mod tests {
             tx_id: TxId::new(7),
         };
         let function = FunctionField::Valid(FunctionCode::ReadHoldingRegisters);
-        let result =
-            FrameWriter::new().format(header, function, &FailingMessage, DecodeLevel::nothing());
+        let result = FrameWriter::new().format_and_log(
+            header,
+            function,
+            &FailingMessage,
+            DecodeLevel::nothing(),
+        );
         assert_eq!(result, Err(InternalError::BadSeekOperation.into()));
     }
 }
