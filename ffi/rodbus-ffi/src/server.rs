@@ -12,8 +12,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 
 use rodbus::server::{
-    BadIpv4Wildcard, RequestHandler, ServerHandle, ServerHandlerMap, ServerHandlerType, ServerTask,
-    TcpServer, WildcardIPv4,
+    BadIpv4Wildcard, IllegalAddressConversion, RequestHandler, ServerHandle, ServerHandlerMap,
+    ServerHandlerType, ServerTask, TcpServer, WildcardIPv4,
 };
 use rodbus::{Bits, DecodeLevel, ExceptionCode, Indexed, Registers, UnitId};
 
@@ -192,37 +192,29 @@ where
     if !values.clone().all(|x| points.contains_key(&x.index)) {
         return Err(ExceptionCode::IllegalDataAddress);
     }
-    points.extend(values.map(|x| (x.index, x.value)));
+    for x in values {
+        if let Some(point) = points.get_mut(&x.index) {
+            *point = x.value;
+        }
+    }
     Ok(())
 }
 
 impl RequestHandler for DeviceState {
     fn read_coil(&self, address: u16) -> Result<bool, ExceptionCode> {
-        match self.database.coils.get(&address) {
-            Some(x) => Ok(*x),
-            None => Err(ExceptionCode::IllegalDataAddress),
-        }
+        self.database.coils.get(&address).to_result()
     }
 
     fn read_discrete_input(&self, address: u16) -> Result<bool, ExceptionCode> {
-        match self.database.discrete_input.get(&address) {
-            Some(x) => Ok(*x),
-            None => Err(ExceptionCode::IllegalDataAddress),
-        }
+        self.database.discrete_input.get(&address).to_result()
     }
 
     fn read_holding_register(&self, address: u16) -> Result<u16, ExceptionCode> {
-        match self.database.holding_registers.get(&address) {
-            Some(x) => Ok(*x),
-            None => Err(ExceptionCode::IllegalDataAddress),
-        }
+        self.database.holding_registers.get(&address).to_result()
     }
 
     fn read_input_register(&self, address: u16) -> Result<u16, ExceptionCode> {
-        match self.database.input_registers.get(&address) {
-            Some(x) => Ok(*x),
-            None => Err(ExceptionCode::IllegalDataAddress),
-        }
+        self.database.input_registers.get(&address).to_result()
     }
 
     fn write_single_coil(&mut self, value: Indexed<bool>) -> Result<(), ExceptionCode> {
@@ -380,11 +372,7 @@ pub(crate) unsafe fn server_start_tls(
     tls_config: *mut TlsServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
-    let settings = Config::copy(config)?;
-    let max_handshakes = settings.max_handshakes;
-    let tls_config = Config::copy(tls_config)?;
-    let server = with_server_tls(settings.server()?, max_handshakes, tls_config, None);
-    start_tcp_server(runtime, server, map)
+    start_tls_server(runtime, config, tls_config, map, None)
 }
 
 pub(crate) unsafe fn server_start_tls_with_authorization(
@@ -394,16 +382,7 @@ pub(crate) unsafe fn server_start_tls_with_authorization(
     map: *mut DeviceMap,
     handler: ffi::AuthorizationHandler,
 ) -> Result<*mut Server, ParamError> {
-    let settings = Config::copy(config)?;
-    let max_handshakes = settings.max_handshakes;
-    let tls_config = Config::copy(tls_config)?;
-    let server = with_server_tls(
-        settings.server()?,
-        max_handshakes,
-        tls_config,
-        Some(handler),
-    );
-    start_tcp_server(runtime, server, map)
+    start_tls_server(runtime, config, tls_config, map, Some(handler))
 }
 
 pub(crate) unsafe fn server_start_rtu(
@@ -420,6 +399,21 @@ pub(crate) unsafe fn server_start_rtu(
         port: 0,
     };
     run(&runtime, server, task, devices.handlers, map)
+}
+
+/// Start a server that authorizes each request if there is a `handler`, and none otherwise
+unsafe fn start_tls_server(
+    runtime: *mut Runtime,
+    config: *mut TcpServerConfig,
+    tls_config: *mut TlsServerConfig,
+    map: *mut DeviceMap,
+    handler: Option<ffi::AuthorizationHandler>,
+) -> Result<*mut Server, ParamError> {
+    let settings = Config::copy(config)?;
+    let max_handshakes = settings.max_handshakes;
+    let tls_config = Config::copy(tls_config)?;
+    let server = with_server_tls(settings.server()?, max_handshakes, tls_config, handler);
+    start_tcp_server(runtime, server, map)
 }
 
 /// Bind `server`, then start it with the devices of `map`

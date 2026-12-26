@@ -311,7 +311,8 @@ fn build_device(
         .fails_with(common.error_type.clone())?
         .doc(doc("Lock the device and run a transaction on its database")
             .details("Fails with {enum:param_error.nested_transaction}, without running it, if this thread is already in a write handler or a transaction, of any device. The error belongs to this call: if a transaction doesn't catch the exception from one inside it, the binding prints it, and the outer transaction still succeeds.")
-            .details("It works before the server starts and after it stops."))?
+            .details("It works before the server starts and after it stops.")
+            .details("Don't shut down the runtime from the transaction: that can wait forever for a task that waits for the device."))?
         .build()?;
 
     let device = lib
@@ -737,8 +738,8 @@ fn build_write_handler_interface(
 ) -> BackTraced<AsynchronousInterface> {
     let write_result = build_write_result_struct(lib, common)?;
 
-    let not_written = write_result.zero_parameter_initializer("illegal_function_init")?;
-    let failure = write_result.zero_parameter_initializer("failure_init")?;
+    let not_written = write_result.zero_parameter_initializer("illegal_function")?;
+    let failure = write_result.zero_parameter_initializer("server_device_failure")?;
 
     let interface = lib
         .define_interface(
@@ -826,11 +827,14 @@ fn build_write_result_struct(
     lib: &mut LibraryBuilder,
     common: &CommonDefinitions,
 ) -> BackTraced<UniversalStructHandle> {
+    // In this order, a C struct that is zeroed never stores a value. One that is initialized by position
+    // for 1.x, where the first field was a bool, keeps its meaning: false refuses the write, and true
+    // is a success that stores nothing.
     let outcome = lib
         .define_enum("write_outcome")?
-        .push("store", "Store the request's values in the database")?
-        .push("handled", "Store nothing, and report success")?
         .push("exception", "Store nothing, and answer with an exception")?
+        .push("handled", "Store nothing, and report success")?
+        .push("store", "Store the request's values in the database")?
         .doc("What happens to a write request")?
         .build()?;
 
@@ -860,22 +864,22 @@ fn build_write_result_struct(
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
         // also what a write handler that fails returns
-        .begin_initializer("failure_init", InitializerType::Static, "Answer with {enum:modbus_exception.server_device_failure}")?
+        .begin_initializer("server_device_failure", InitializerType::Static, "Refuse the request with {enum:modbus_exception.server_device_failure}")?
         .default_variant(&outcome_field, "exception")?
         .default_variant(&exception_field, "server_device_failure")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
         // also what a callback that isn't written returns
-        .begin_initializer("illegal_function_init", InitializerType::Static, "Answer with {enum:modbus_exception.illegal_function}, for a request that the device doesn't support")?
+        .begin_initializer("illegal_function", InitializerType::Static, "Refuse the request with {enum:modbus_exception.illegal_function}, since the device doesn't support it")?
         .default_variant(&outcome_field, "exception")?
         .default_variant(&exception_field, "illegal_function")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
-        .begin_initializer("exception_init", InitializerType::Static, "Answer with a standard Modbus exception")?
+        .begin_initializer("reject", InitializerType::Static, "Refuse the request with a standard Modbus exception")?
         .default_variant(&outcome_field, "exception")?
         .default(&raw_exception_field, NumberValue::U8(0))?
         .end_initializer()?
-        .begin_initializer("raw_exception_init", InitializerType::Static, "Answer with a non-standard Modbus exception")?
+        .begin_initializer("reject_raw", InitializerType::Static, "Refuse the request with an exception code that isn't standard")?
         .default_variant(&outcome_field, "exception")?
         .default_variant(&exception_field, "unknown")?
         .end_initializer()?
