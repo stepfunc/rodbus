@@ -836,7 +836,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "oo-bindgen"
 version = "0.8.8"
-source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#2109e47e4987d0966fa40c6efce0513cf69868d8"
+source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#bafd6df72f9e310219f72546bbc36467be78137b"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -1319,7 +1319,7 @@ dependencies = [
 [[package]]
 name = "sfio-tokio-ffi"
 version = "0.10.0"
-source = "git+https://github.com/stepfunc/tokio-ffi?rev=82be8939ad501e9ce8eb10518d8557b75831d92b#82be8939ad501e9ce8eb10518d8557b75831d92b"
+source = "git+https://github.com/stepfunc/tokio-ffi?rev=e2e325ebfa642b2d3e406fe2a36eb9728c4f53d5#e2e325ebfa642b2d3e406fe2a36eb9728c4f53d5"
 dependencies = [
  "oo-bindgen",
 ]
