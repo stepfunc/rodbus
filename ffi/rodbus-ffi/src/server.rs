@@ -464,20 +464,20 @@ pub(crate) unsafe fn server_create_tls_impl(
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
 
-    let optional_password = match tls_config.password().to_str()? {
-        "" => None,
-        password => Some(password),
+    let local_cert_path = Path::new(tls_config.local_cert_path().to_str()?);
+    let private_key_path = Path::new(tls_config.private_key_path().to_str()?);
+    let identity = match tls_config.password().to_str()? {
+        "" => TlsIdentityFiles::new(local_cert_path, private_key_path),
+        password => TlsIdentityFiles::with_password(local_cert_path, private_key_path, password),
     };
 
     let create = match tls_config.certificate_mode() {
-        ffi::CertificateMode::AuthorityBased => TlsServerConfig::full_pki,
-        ffi::CertificateMode::SelfSigned => TlsServerConfig::self_signed,
+        ffi::CertificateMode::AuthorityBased => TlsServerConfig::trust_ca,
+        ffi::CertificateMode::SelfSigned => TlsServerConfig::pin_certificate,
     };
     let tls_config = create(
         Path::new(tls_config.peer_cert_path().to_str()?),
-        Path::new(tls_config.local_cert_path().to_str()?),
-        Path::new(tls_config.private_key_path().to_str()?),
-        optional_password,
+        &identity,
         tls_config.min_tls_version().into(),
     )
     .map_err(|err| {

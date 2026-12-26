@@ -25,7 +25,9 @@ use crate::common::phys::{PhysLayer, Socket};
 use crate::server::task::AuthorizationType;
 use crate::server::{Authorization, AuthorizationHandler, TcpServer};
 use crate::tcp::server::{Admission, TcpServerConnectionHandler};
-use crate::tcp::tls::{handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError};
+use crate::tcp::tls::{
+    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles,
+};
 use crate::UnitId;
 
 /// TLS configuration of a server
@@ -44,32 +46,27 @@ impl std::fmt::Debug for TlsServerConfig {
 }
 
 impl TlsServerConfig {
-    /// Create a TLS server configuration that expects a full PKI with an authority, and possibly
-    /// intermediate CA certificates.
+    /// Trust clients whose certificate a certificate authority (CA) issued
     ///
-    /// Every client must present a certificate that chains to one of the authorities in
-    /// `peer_cert_path`, directly or through intermediate certificates that the client presents.
+    /// Every client must present a certificate that chains to one of the certificates in
+    /// `ca_cert_path`, directly or through intermediate certificates that the client presents.
     /// The server doesn't check the client's name.
     ///
-    /// * `peer_cert_path` - Path to the certificate(s) of the trusted authorities
-    /// * `local_cert_path` - Path to the server's certificate, and any intermediate ones
-    /// * `private_key_path` - Path to the server's private key
-    /// * `password` - Password of the private key, if it is encrypted
+    /// * `ca_cert_path` - Path to the certificate(s) of the trusted authorities
+    /// * `identity` - The server's certificate and private key
     /// * `min_tls_version` - Minimum TLS version the server accepts
-    pub fn full_pki(
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
+    pub fn trust_ca(
+        ca_cert_path: &Path,
+        identity: &TlsIdentityFiles,
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
         let config = sfio_rustls_config::server::authority(
             min_tls_version.versions(),
             ClientNameVerification::None,
-            peer_cert_path,
-            local_cert_path,
-            private_key_path,
-            password,
+            ca_cert_path,
+            &identity.certificate_path,
+            &identity.private_key_path,
+            identity.password.as_deref(),
         )
         .map_err(TlsError::config)?;
 
@@ -78,33 +75,29 @@ impl TlsServerConfig {
         })
     }
 
-    /// Create a TLS server configuration that expects every client to present the same single
-    /// certificate.
+    /// Accept only the exact client certificate in `client_cert_path`, commonly used with
+    /// self-signed certificates
     ///
-    /// The server validates:
+    /// Every client must present this same certificate. The server validates:
     ///
     /// 1) That the client presents a single certificate
-    /// 2) That the certificate is a byte-for-byte match with the one loaded in `peer_cert_path`.
-    /// 3) That the certificate's Validity (not before / not after) is currently valid.
+    /// 2) That the certificate is a byte-for-byte match with the one in `client_cert_path`
+    /// 3) That the certificate's Validity (not before / not after) is currently valid
     ///
-    /// * `peer_cert_path` - Path to the client's certificate
-    /// * `local_cert_path` - Path to the server's certificate
-    /// * `private_key_path` - Path to the server's private key
-    /// * `password` - Password of the private key, if it is encrypted
+    /// * `client_cert_path` - Path to the clients' certificate, the only one in the file
+    /// * `identity` - The server's certificate and private key
     /// * `min_tls_version` - Minimum TLS version the server accepts
-    pub fn self_signed(
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
+    pub fn pin_certificate(
+        client_cert_path: &Path,
+        identity: &TlsIdentityFiles,
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
         let config = sfio_rustls_config::server::self_signed(
             min_tls_version.versions(),
-            peer_cert_path,
-            local_cert_path,
-            private_key_path,
-            password,
+            client_cert_path,
+            &identity.certificate_path,
+            &identity.private_key_path,
+            identity.password.as_deref(),
         )
         .map_err(TlsError::config)?;
 

@@ -14,10 +14,12 @@ pub(crate) mod client;
 mod error;
 #[cfg(test)]
 mod handshake_tests;
+mod identity;
 pub(crate) mod server;
 
 pub(crate) use client::*;
 pub use error::*;
+pub use identity::*;
 pub(crate) use server::*;
 
 /// The Modbus role in the certificate `cert`, given as DER, for the fuzz target that parses any bytes
@@ -125,28 +127,24 @@ pub(crate) mod test_util {
             .join(name)
     }
 
+    /// The certificate and key of `name` in one of the directories of test certificates
+    pub(crate) fn identity(file: fn(&str) -> PathBuf, name: &str) -> TlsIdentityFiles {
+        TlsIdentityFiles::new(
+            &file(&format!("{name}_cert.pem")),
+            &file(&format!("{name}_key.pem")),
+        )
+    }
+
     /// The rodbus server under test presents entity1 and expects entity2
     pub(crate) fn server_config(min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::self_signed(
-            &cert("entity2_cert.pem"),
-            &cert("entity1_cert.pem"),
-            &cert("entity1_key.pem"),
-            None,
-            min,
-        )
-        .unwrap()
+        TlsServerConfig::pin_certificate(&cert("entity2_cert.pem"), &identity(cert, "entity1"), min)
+            .unwrap()
     }
 
     /// The rodbus client under test presents entity2 and expects entity1
     pub(crate) fn client_config(min: MinTlsVersion) -> TlsClientConfig {
-        TlsClientConfig::self_signed(
-            &cert("entity1_cert.pem"),
-            &cert("entity2_cert.pem"),
-            &cert("entity2_key.pem"),
-            None,
-            min,
-        )
-        .unwrap()
+        TlsClientConfig::pin_certificate(&cert("entity1_cert.pem"), &identity(cert, "entity2"), min)
+            .unwrap()
     }
 
     /// A client that the server under test accepts, configured directly with `versions` so that
@@ -187,20 +185,13 @@ pub(crate) mod test_util {
     /// A server presenting the test authority's server certificate and accepting the clients it
     /// issued certificates to
     pub(crate) fn authority_server() -> TlsServerConfig {
-        pki_server(&ca_chain("ca_cert.pem"), MinTlsVersion::V1_2)
+        ca_server(&ca_chain("ca_cert.pem"), MinTlsVersion::V1_2)
     }
 
-    /// A full-PKI server presenting the test authority's server certificate and trusting
+    /// A server presenting the test authority's server certificate and trusting
     /// `authority`
-    pub(crate) fn pki_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
-        TlsServerConfig::full_pki(
-            authority,
-            &ca_chain("server_cert.pem"),
-            &ca_chain("server_key.pem"),
-            None,
-            min,
-        )
-        .unwrap()
+    pub(crate) fn ca_server(authority: &Path, min: MinTlsVersion) -> TlsServerConfig {
+        TlsServerConfig::trust_ca(authority, &identity(ca_chain, "server"), min).unwrap()
     }
 
     /// A client of [`authority_server`] presenting the certificate `cert` with key `key`
@@ -244,7 +235,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::test_util::{ca_chain, cert};
+    use super::test_util::{ca_chain, cert, identity};
     use super::*;
 
     #[tokio::test(start_paused = true)]
@@ -283,35 +274,37 @@ mod tests {
     /// Each way to build a TLS configuration
     #[derive(Debug, Clone, Copy)]
     enum Constructor {
-        ClientFullPki,
-        ClientSelfSigned,
-        ServerFullPki,
-        ServerSelfSigned,
+        ClientTrustCa,
+        ClientTrustCaAnyName,
+        ClientPinCertificate,
+        ServerTrustCa,
+        ServerPinCertificate,
     }
 
     /// Each constructor with files it accepts: the peer certificate, the local certificate and
     /// the private key
-    fn constructors() -> [(Constructor, [PathBuf; 3]); 4] {
-        let pki_client = [
+    fn constructors() -> [(Constructor, [PathBuf; 3]); 5] {
+        let ca_client = [
             ca_chain("ca_cert.pem"),
             ca_chain("client_cert.pem"),
             ca_chain("client_key.pem"),
         ];
-        let pki_server = [
+        let ca_server = [
             ca_chain("ca_cert.pem"),
             ca_chain("server_cert.pem"),
             ca_chain("server_key.pem"),
         ];
-        let self_signed = [
+        let pinned = [
             cert("entity1_cert.pem"),
             cert("entity2_cert.pem"),
             cert("entity2_key.pem"),
         ];
         [
-            (Constructor::ClientFullPki, pki_client),
-            (Constructor::ClientSelfSigned, self_signed.clone()),
-            (Constructor::ServerFullPki, pki_server),
-            (Constructor::ServerSelfSigned, self_signed),
+            (Constructor::ClientTrustCa, ca_client.clone()),
+            (Constructor::ClientTrustCaAnyName, ca_client),
+            (Constructor::ClientPinCertificate, pinned.clone()),
+            (Constructor::ServerTrustCa, ca_server),
+            (Constructor::ServerPinCertificate, pinned),
         ]
     }
 
@@ -320,19 +313,24 @@ mod tests {
         [peer, local, key]: &[PathBuf; 3],
         password: Option<&str>,
     ) -> Result<(), TlsError> {
+        let identity = match password {
+            None => TlsIdentityFiles::new(local, key),
+            Some(password) => TlsIdentityFiles::with_password(local, key, password),
+        };
         let min = MinTlsVersion::V1_2;
         match constructor {
-            Constructor::ClientFullPki => {
-                TlsClientConfig::full_pki(None, peer, local, key, password, min).map(drop)
+            Constructor::ClientTrustCa => {
+                TlsClientConfig::trust_ca("test.com", peer, &identity, min).map(drop)
             }
-            Constructor::ClientSelfSigned => {
-                TlsClientConfig::self_signed(peer, local, key, password, min).map(drop)
+            Constructor::ClientTrustCaAnyName => {
+                TlsClientConfig::trust_ca_any_name(peer, &identity, min).map(drop)
             }
-            Constructor::ServerFullPki => {
-                TlsServerConfig::full_pki(peer, local, key, password, min).map(drop)
+            Constructor::ClientPinCertificate => {
+                TlsClientConfig::pin_certificate(peer, &identity, min).map(drop)
             }
-            Constructor::ServerSelfSigned => {
-                TlsServerConfig::self_signed(peer, local, key, password, min).map(drop)
+            Constructor::ServerTrustCa => TlsServerConfig::trust_ca(peer, &identity, min).map(drop),
+            Constructor::ServerPinCertificate => {
+                TlsServerConfig::pin_certificate(peer, &identity, min).map(drop)
             }
         }
     }
@@ -353,28 +351,27 @@ mod tests {
         }
     }
 
-    // catches a constructor that drops the password: these keys aren't encrypted, and a password
-    // makes it look for one that is
+    // catches a password or a path that doesn't reach the files' reader as it was given
     #[test]
-    fn every_constructor_uses_its_password() {
-        for (constructor, files) in constructors() {
-            assert!(
-                build(constructor, &files, Some("password")).is_err(),
-                "{constructor:?}"
-            );
+    fn every_constructor_decrypts_the_key_with_its_password() {
+        for (constructor, [peer, _, _]) in constructors() {
+            let files = [
+                peer,
+                cert("entity2_cert.pem"),
+                cert("entity2_key_encrypted.pem"),
+            ];
+            let build = |password| build(constructor, &files, password);
+            assert!(build(Some("password")).is_ok(), "{constructor:?}");
+            assert!(build(Some("wrong")).is_err(), "{constructor:?}");
+            assert!(build(None).is_err(), "{constructor:?}");
         }
     }
 
     #[test]
     fn a_server_name_that_isnt_a_dns_name_is_rejected() {
-        let result = TlsClientConfig::full_pki(
-            Some("not a name".to_string()),
-            &ca_chain("ca_cert.pem"),
-            &ca_chain("client_cert.pem"),
-            &ca_chain("client_key.pem"),
-            None,
-            MinTlsVersion::V1_2,
-        );
+        let identity = identity(ca_chain, "client");
+        let ca = ca_chain("ca_cert.pem");
+        let result = TlsClientConfig::trust_ca("not a name", &ca, &identity, MinTlsVersion::V1_2);
         assert!(result.unwrap_err().is_invalid_dns_name());
     }
 }

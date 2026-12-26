@@ -341,45 +341,36 @@ impl TryFrom<ffi::TlsClientConfig> for rodbus::client::TlsClientConfig {
     type Error = ffi::ParamError;
 
     fn try_from(value: ffi::TlsClientConfig) -> Result<Self, Self::Error> {
+        use rodbus::client::TlsIdentityFiles;
         use std::path::Path;
 
-        let optional_password = match value.password().to_str()? {
-            "" => None,
-            password => Some(password),
+        let local_cert_path = Path::new(value.local_cert_path().to_str()?);
+        let private_key_path = Path::new(value.private_key_path().to_str()?);
+        let identity = match value.password().to_str()? {
+            "" => TlsIdentityFiles::new(local_cert_path, private_key_path),
+            password => {
+                TlsIdentityFiles::with_password(local_cert_path, private_key_path, password)
+            }
         };
 
         let peer_cert_path = Path::new(value.peer_cert_path().to_str()?);
-        let local_cert_path = Path::new(value.local_cert_path().to_str()?);
-        let private_key_path = Path::new(value.private_key_path().to_str()?);
+        let min_tls_version = value.min_tls_version().into();
 
         // checked in either mode, though only one uses it
-        let expected_subject_name = value.dns_name().to_str()?;
+        let server_name = value.dns_name().to_str()?;
 
         let config = match value.certificate_mode() {
-            ffi::CertificateMode::AuthorityBased => {
-                let expected_subject_name =
-                    if value.allow_server_name_wildcard && expected_subject_name == "*" {
-                        None
-                    } else {
-                        Some(expected_subject_name.to_string())
-                    };
-
-                rodbus::client::TlsClientConfig::full_pki(
-                    expected_subject_name,
-                    peer_cert_path,
-                    local_cert_path,
-                    private_key_path,
-                    optional_password,
-                    value.min_tls_version().into(),
-                )
+            ffi::CertificateMode::AuthorityBased
+                if value.allow_server_name_wildcard && server_name == "*" =>
+            {
+                Self::trust_ca_any_name(peer_cert_path, &identity, min_tls_version)
             }
-            ffi::CertificateMode::SelfSigned => rodbus::client::TlsClientConfig::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                optional_password,
-                value.min_tls_version().into(),
-            ),
+            ffi::CertificateMode::AuthorityBased => {
+                Self::trust_ca(server_name, peer_cert_path, &identity, min_tls_version)
+            }
+            ffi::CertificateMode::SelfSigned => {
+                Self::pin_certificate(peer_cert_path, &identity, min_tls_version)
+            }
         }
         .map_err(|err| {
             tracing::error!("TLS error: {}", err);
