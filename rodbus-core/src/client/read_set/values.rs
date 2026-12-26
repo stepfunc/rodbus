@@ -81,7 +81,8 @@ impl<'a> ReadSetResponse<'a> {
     }
 
     /// Each value in ascending address order, from the first
-    pub fn iter(&self) -> impl Iterator<Item = ReadSetValue> + 'a {
+    // `use` leaves out the borrow of `self`, which the iterator can outlive
+    pub fn iter(&self) -> impl Iterator<Item = ReadSetValue> + 'a + use<'a> {
         let table = self.request.table;
         let mut values = match self.values {
             Values::Bits(x) => Values::Bits(x.iter()),
