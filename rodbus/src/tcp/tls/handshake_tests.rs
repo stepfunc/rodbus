@@ -10,6 +10,7 @@
 use std::assert_matches;
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
@@ -32,10 +33,11 @@ use crate::server::task::{AuthorizationType, SessionEnd as ServerEnd, SessionTas
 use crate::server::{RequestHandler, ServerHandlerMap};
 use crate::tcp::accept::test_util::PIPE;
 use crate::tcp::tls::test_util::{
-    ca_chain, cert, client_config, peer_client_config, pki_server, server_config,
+    ca_chain, ca_server, cert, client_config, peer_client_config, server_config,
 };
 use crate::tcp::tls::{
-    handshake_deadline, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
+    handshake_deadline, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsIdentityFiles,
+    TlsServerConfig,
 };
 use crate::{DecodeLevel, UnitId};
 
@@ -45,51 +47,44 @@ const NAME: &str = "test.com";
 /// The constructors a client's and a server's configuration come from
 #[derive(Copy, Clone, Debug)]
 enum CertificateMode {
-    /// `full_pki`
-    AuthorityBased,
-    /// `self_signed`
-    SelfSigned,
+    /// `trust_ca`
+    TrustCa,
+    /// `pin_certificate`
+    PinCertificate,
 }
 
-const MODES: [CertificateMode; 2] = [CertificateMode::AuthorityBased, CertificateMode::SelfSigned];
+const MODES: [CertificateMode; 2] = [CertificateMode::TrustCa, CertificateMode::PinCertificate];
 
 /// A client presenting the client certificate
 fn client(mode: CertificateMode, min: MinTlsVersion) -> TlsClientConfig {
     match mode {
-        CertificateMode::AuthorityBased => pki_client(Some(NAME), &ca_chain("ca_cert.pem"), min),
-        CertificateMode::SelfSigned => client_config(min),
+        CertificateMode::TrustCa => ca_client(Some(NAME), &ca_chain("ca_cert.pem"), min),
+        CertificateMode::PinCertificate => client_config(min),
     }
 }
 
 /// A server presenting the server certificate
 fn server(mode: CertificateMode, min: MinTlsVersion) -> TlsServerConfig {
     match mode {
-        CertificateMode::AuthorityBased => pki_server(&ca_chain("ca_cert.pem"), min),
-        CertificateMode::SelfSigned => server_config(min),
+        CertificateMode::TrustCa => ca_server(&ca_chain("ca_cert.pem"), min),
+        CertificateMode::PinCertificate => server_config(min),
     }
 }
 
-/// A full-PKI client presenting the authority's client certificate and trusting `authority`
-fn pki_client(
-    name: Option<&str>,
-    authority: &std::path::Path,
-    min: MinTlsVersion,
-) -> TlsClientConfig {
-    TlsClientConfig::full_pki(
-        name.map(str::to_string),
-        authority,
-        &ca_chain("client_cert.pem"),
-        &ca_chain("client_key.pem"),
-        None,
-        min,
-    )
+/// A client presenting the authority's client certificate and trusting `authority`
+fn ca_client(name: Option<&str>, authority: &Path, min: MinTlsVersion) -> TlsClientConfig {
+    let identity = TlsIdentityFiles::new(&ca_chain("client_cert.pem"), &ca_chain("client_key.pem"));
+    match name {
+        Some(name) => TlsClientConfig::trust_ca(name, authority, &identity, min),
+        None => TlsClientConfig::trust_ca_any_name(authority, &identity, min),
+    }
     .unwrap()
 }
 
 /// A peer that would complete a handshake with [`server`], built without this crate's configuration
 fn peer_client(mode: CertificateMode, versions: ProtocolVersions) -> rustls::ClientConfig {
     match mode {
-        CertificateMode::AuthorityBased => sfio_rustls_config::client::authority(
+        CertificateMode::TrustCa => sfio_rustls_config::client::authority(
             versions,
             ServerNameVerification::SanOrCommonName,
             &ca_chain("ca_cert.pem"),
@@ -98,14 +93,14 @@ fn peer_client(mode: CertificateMode, versions: ProtocolVersions) -> rustls::Cli
             None,
         )
         .unwrap(),
-        CertificateMode::SelfSigned => peer_client_config(versions),
+        CertificateMode::PinCertificate => peer_client_config(versions),
     }
 }
 
 /// A peer that would complete a handshake with [`client`], built without this crate's configuration
 fn peer_server(mode: CertificateMode, versions: ProtocolVersions) -> rustls::ServerConfig {
     match mode {
-        CertificateMode::AuthorityBased => sfio_rustls_config::server::authority(
+        CertificateMode::TrustCa => sfio_rustls_config::server::authority(
             versions,
             ClientNameVerification::None,
             &ca_chain("ca_cert.pem"),
@@ -113,7 +108,7 @@ fn peer_server(mode: CertificateMode, versions: ProtocolVersions) -> rustls::Ser
             &ca_chain("server_key.pem"),
             None,
         ),
-        CertificateMode::SelfSigned => sfio_rustls_config::server::self_signed(
+        CertificateMode::PinCertificate => sfio_rustls_config::server::self_signed(
             versions,
             &cert("entity2_cert.pem"),
             &cert("entity1_cert.pem"),
@@ -242,8 +237,8 @@ fn accepted<T>(result: Result<(T, AuthorizationType), Refused>) -> bool {
 #[tokio::test]
 async fn authority_based_peers_with_matching_names_complete_the_handshake() {
     watchdog(async {
-        let client = client(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
-        let server = server(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
+        let client = client(CertificateMode::TrustCa, MinTlsVersion::V1_2);
+        let server = server(CertificateMode::TrustCa, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -257,10 +252,10 @@ async fn authority_based_peers_with_matching_names_complete_the_handshake() {
 }
 
 #[tokio::test]
-async fn self_signed_peers_with_each_others_certificates_complete_the_handshake() {
+async fn peers_that_pin_each_others_certificates_complete_the_handshake() {
     watchdog(async {
-        let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
-        let server = server(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
+        let client = client(CertificateMode::PinCertificate, MinTlsVersion::V1_2);
+        let server = server(CertificateMode::PinCertificate, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -276,8 +271,8 @@ async fn self_signed_peers_with_each_others_certificates_complete_the_handshake(
 #[tokio::test]
 async fn without_a_subject_name_the_client_accepts_any_trusted_name() {
     watchdog(async {
-        let client = pki_client(None, &ca_chain("ca_cert.pem"), MinTlsVersion::V1_2);
-        let server = server(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
+        let client = ca_client(None, &ca_chain("ca_cert.pem"), MinTlsVersion::V1_2);
+        let server = server(CertificateMode::TrustCa, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -293,12 +288,12 @@ async fn without_a_subject_name_the_client_accepts_any_trusted_name() {
 #[tokio::test]
 async fn client_rejects_a_server_with_another_name() {
     watchdog(async {
-        let client = pki_client(
+        let client = ca_client(
             Some("other.com"),
             &ca_chain("ca_cert.pem"),
             MinTlsVersion::V1_2,
         );
-        let server = server(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
+        let server = server(CertificateMode::TrustCa, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -319,8 +314,8 @@ async fn client_rejects_a_server_from_another_authority() {
     watchdog(async {
         // a self-signed CA certificate that didn't issue the server's certificate; it has the
         // issuer's subject name, so verification fails on the signature
-        let client = pki_client(None, &cert("entity1_cert.pem"), MinTlsVersion::V1_2);
-        let server = server(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
+        let client = ca_client(None, &cert("entity1_cert.pem"), MinTlsVersion::V1_2);
+        let server = server(CertificateMode::TrustCa, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -339,10 +334,10 @@ async fn client_rejects_a_server_from_another_authority() {
 #[tokio::test]
 async fn server_rejects_a_client_from_another_authority() {
     watchdog(async {
-        let client = client(CertificateMode::AuthorityBased, MinTlsVersion::V1_2);
+        let client = client(CertificateMode::TrustCa, MinTlsVersion::V1_2);
         // a self-signed CA certificate that didn't issue the client's certificate; it has the
         // issuer's subject name, so verification fails on the signature
-        let server = pki_server(&cert("entity1_cert.pem"), MinTlsVersion::V1_2);
+        let server = ca_server(&cert("entity1_cert.pem"), MinTlsVersion::V1_2);
 
         let (_, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -355,18 +350,16 @@ async fn server_rejects_a_client_from_another_authority() {
 }
 
 #[tokio::test]
-async fn self_signed_client_rejects_a_server_certificate_it_was_not_given() {
+async fn pinning_client_rejects_a_server_certificate_it_was_not_given() {
     watchdog(async {
         // expects the client's own certificate instead of the server's
-        let client = TlsClientConfig::self_signed(
+        let client = TlsClientConfig::pin_certificate(
             &cert("entity2_cert.pem"),
-            &cert("entity2_cert.pem"),
-            &cert("entity2_key.pem"),
-            None,
+            &TlsIdentityFiles::new(&cert("entity2_cert.pem"), &cert("entity2_key.pem")),
             MinTlsVersion::V1_2,
         )
         .unwrap();
-        let server = server(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
+        let server = server(CertificateMode::PinCertificate, MinTlsVersion::V1_2);
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
@@ -383,15 +376,13 @@ async fn self_signed_client_rejects_a_server_certificate_it_was_not_given() {
 }
 
 #[tokio::test]
-async fn self_signed_server_rejects_a_client_certificate_it_was_not_given() {
+async fn pinning_server_rejects_a_client_certificate_it_was_not_given() {
     watchdog(async {
-        let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
+        let client = client(CertificateMode::PinCertificate, MinTlsVersion::V1_2);
         // expects the server's own certificate instead of the client's
-        let server = TlsServerConfig::self_signed(
+        let server = TlsServerConfig::pin_certificate(
             &cert("entity1_cert.pem"),
-            &cert("entity1_cert.pem"),
-            &cert("entity1_key.pem"),
-            None,
+            &TlsIdentityFiles::new(&cert("entity1_cert.pem"), &cert("entity1_key.pem")),
             MinTlsVersion::V1_2,
         )
         .unwrap();
@@ -407,10 +398,10 @@ async fn self_signed_server_rejects_a_client_certificate_it_was_not_given() {
 }
 
 #[tokio::test]
-async fn self_signed_server_rejects_a_client_that_sends_intermediates() {
+async fn pinning_server_rejects_a_client_that_sends_intermediates() {
     watchdog(async {
-        let server = server(CertificateMode::SelfSigned, MinTlsVersion::V1_2);
-        let mut peer = peer_client(CertificateMode::SelfSigned, both_versions());
+        let server = server(CertificateMode::PinCertificate, MinTlsVersion::V1_2);
+        let mut peer = peer_client(CertificateMode::PinCertificate, both_versions());
         peer.client_auth_cert_resolver = Arc::new(ClientChain::WithIntermediate(
             peer.client_auth_cert_resolver.clone(),
         ));
@@ -523,8 +514,11 @@ async fn minimum_version_1_2_negotiates_the_highest_version_the_peer_offers() {
 #[tokio::test]
 async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
     watchdog(async {
-        let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
-        let peer = peer_server(CertificateMode::SelfSigned, ProtocolVersions::v12_only());
+        let client = client(CertificateMode::PinCertificate, MinTlsVersion::V1_3);
+        let peer = peer_server(
+            CertificateMode::PinCertificate,
+            ProtocolVersions::v12_only(),
+        );
 
         let (client, _) = handshake(
             |io| client.handle_connection(io),
@@ -545,13 +539,11 @@ async fn client_connection_reports_a_failed_handshake_as_an_io_error() {
 #[tokio::test]
 async fn a_client_session_ends_with_the_alert_that_refuses_its_certificate() {
     watchdog(async {
-        let client = client(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
+        let client = client(CertificateMode::PinCertificate, MinTlsVersion::V1_3);
         // expects the server's own certificate instead of the client's
-        let server = TlsServerConfig::self_signed(
+        let server = TlsServerConfig::pin_certificate(
             &cert("entity1_cert.pem"),
-            &cert("entity1_cert.pem"),
-            &cert("entity1_key.pem"),
-            None,
+            &TlsIdentityFiles::new(&cert("entity1_cert.pem"), &cert("entity1_key.pem")),
             MinTlsVersion::V1_3,
         )
         .unwrap();
@@ -584,8 +576,11 @@ async fn a_server_session_ends_with_the_tls_error_of_a_read() {
     impl RequestHandler for NoPoints {}
 
     watchdog(async {
-        let server = server(CertificateMode::SelfSigned, MinTlsVersion::V1_3);
-        let peer = peer_client(CertificateMode::SelfSigned, ProtocolVersions::v13_only());
+        let server = server(CertificateMode::PinCertificate, MinTlsVersion::V1_3);
+        let peer = peer_client(
+            CertificateMode::PinCertificate,
+            ProtocolVersions::v13_only(),
+        );
         let (peer, accepted) =
             handshake(|io| connect_peer(peer, io), |io| accept(&server, io)).await;
         let (mut phys, authorization) = accepted.unwrap();

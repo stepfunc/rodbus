@@ -4,26 +4,28 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::convert::TryFrom;
-use std::net::Ipv4Addr;
-
-use sfio_rustls_config::ServerNameVerification;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::Arc;
 
+use sfio_rustls_config::ServerNameVerification;
 use tokio_rustls::rustls;
+use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::TcpTaskConnectionHandler;
-use crate::tcp::tls::{handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError};
+use crate::tcp::tls::{
+    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles,
+};
 
 /// TLS configuration of a client
 ///
 /// The client validates the server's certificate during the handshake, before the handshake's
 /// signature. The handshake fails if either is invalid.
+#[derive(Clone)]
 pub struct TlsClientConfig {
-    server_name: rustls::pki_types::ServerName<'static>,
+    server_name: ServerName<'static>,
     config: Arc<rustls::ClientConfig>,
 }
 
@@ -54,96 +56,112 @@ impl TcpClient {
 }
 
 impl TlsClientConfig {
-    /// Create a TLS client configuration that expects a full PKI with an authority, and possibly
-    /// intermediate CA certificates.
+    /// Trust servers whose certificate a certificate authority (CA) issued for `server_name`
     ///
-    /// The server's certificate must chain to one of the authorities in `peer_cert_path`, directly
+    /// The server's certificate must chain to one of the certificates in `ca_cert_path`, directly
     /// or through intermediate certificates that the server presents.
     ///
-    /// If `server_subject_name` is specified, then the client verifies that the name is present in
-    /// the SAN extension of the server certificate or, if the certificate has no SAN extension, in
-    /// its Common Name.
+    /// `server_name` is a DNS name or an IP address, which must be present in the SAN extension of
+    /// the server's certificate. If the certificate has no SAN extension, a DNS name must match its
+    /// Common Name exactly, and an IP address is rejected.
     ///
-    /// If `server_subject_name` is set to None, then no server name validation is performed, and
-    /// any authenticated server is allowed.
-    ///
-    /// * `peer_cert_path` - Path to the certificate(s) of the trusted authorities
-    /// * `local_cert_path` - Path to the client's certificate, and any intermediate ones
-    /// * `private_key_path` - Path to the client's private key
-    /// * `password` - Password of the private key, if it is encrypted
+    /// * `server_name` - Name of the server
+    /// * `ca_cert_path` - Path to the certificate(s) of the trusted authorities
+    /// * `identity` - The client's certificate and private key
     /// * `min_tls_version` - Minimum TLS version the client accepts
-    pub fn full_pki(
-        server_subject_name: Option<String>,
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
+    pub fn trust_ca(
+        server_name: &str,
+        ca_cert_path: &Path,
+        identity: &TlsIdentityFiles,
         min_tls_version: MinTlsVersion,
     ) -> Result<Self, TlsError> {
-        let (name_verifier, server_name) = match server_subject_name {
-            None => (
-                ServerNameVerification::DisableNameVerification,
-                rustls::pki_types::ServerName::IpAddress(rustls::pki_types::IpAddr::V4(
-                    Ipv4Addr::UNSPECIFIED.into(),
-                )),
-            ),
-            Some(x) => {
-                let server_name = rustls::pki_types::ServerName::try_from(x)
-                    .map_err(|_| TlsError::invalid_dns_name())?;
-                (ServerNameVerification::SanOrCommonName, server_name)
-            }
-        };
+        let server_name = ServerName::try_from(server_name.to_string())
+            .map_err(|_| TlsError::invalid_dns_name())?;
+        Self::authority(
+            server_name,
+            ServerNameVerification::SanOrCommonName,
+            ca_cert_path,
+            identity,
+            min_tls_version,
+        )
+    }
 
+    /// Trust any server whose certificate a certificate authority (CA) issued, whatever its name
+    ///
+    /// The server's certificate is checked as in [`trust_ca`](Self::trust_ca), except for its
+    /// name. Any server with a certificate from one of the authorities is accepted, so a client of
+    /// several servers is better off with one configuration for each name.
+    ///
+    /// * `ca_cert_path` - Path to the certificate(s) of the trusted authorities
+    /// * `identity` - The client's certificate and private key
+    /// * `min_tls_version` - Minimum TLS version the client accepts
+    pub fn trust_ca_any_name(
+        ca_cert_path: &Path,
+        identity: &TlsIdentityFiles,
+        min_tls_version: MinTlsVersion,
+    ) -> Result<Self, TlsError> {
+        Self::authority(
+            no_server_name(),
+            ServerNameVerification::DisableNameVerification,
+            ca_cert_path,
+            identity,
+            min_tls_version,
+        )
+    }
+
+    /// Accept only the exact server certificate in `server_cert_path`, commonly used with
+    /// self-signed certificates
+    ///
+    /// The certificate may be self-signed or not. The client validates:
+    ///
+    /// 1) That the server presents a single certificate
+    /// 2) That the certificate is a byte-for-byte match with the one in `server_cert_path`
+    /// 3) That the certificate's Validity (not before / not after) is currently valid
+    ///
+    /// It doesn't check the server's name.
+    ///
+    /// * `server_cert_path` - Path to the server's certificate
+    /// * `identity` - The client's certificate and private key
+    /// * `min_tls_version` - Minimum TLS version the client accepts
+    pub fn pin_certificate(
+        server_cert_path: &Path,
+        identity: &TlsIdentityFiles,
+        min_tls_version: MinTlsVersion,
+    ) -> Result<Self, TlsError> {
+        let config = sfio_rustls_config::client::self_signed(
+            min_tls_version.versions(),
+            server_cert_path,
+            &identity.certificate_path,
+            &identity.private_key_path,
+            identity.password.as_deref(),
+        )
+        .map_err(TlsError::config)?;
+
+        Ok(Self {
+            server_name: no_server_name(),
+            config: Arc::new(config),
+        })
+    }
+
+    fn authority(
+        server_name: ServerName<'static>,
+        name_verification: ServerNameVerification,
+        ca_cert_path: &Path,
+        identity: &TlsIdentityFiles,
+        min_tls_version: MinTlsVersion,
+    ) -> Result<Self, TlsError> {
         let config = sfio_rustls_config::client::authority(
             min_tls_version.versions(),
-            name_verifier,
-            peer_cert_path,
-            local_cert_path,
-            private_key_path,
-            password,
+            name_verification,
+            ca_cert_path,
+            &identity.certificate_path,
+            &identity.private_key_path,
+            identity.password.as_deref(),
         )
         .map_err(TlsError::config)?;
 
         Ok(Self {
             server_name,
-            config: Arc::new(config),
-        })
-    }
-
-    /// Create a TLS client configuration that expects the server to present a single certificate.
-    ///
-    /// In lieu of performing server subject name validation, the client validates:
-    ///
-    /// 1) That the server presents a single certificate
-    /// 2) That the certificate is a byte-for-byte match with the one loaded in `peer_cert_path`.
-    /// 3) That the certificate's Validity (not before / not after) is currently valid.
-    ///
-    /// * `peer_cert_path` - Path to the server's certificate
-    /// * `local_cert_path` - Path to the client's certificate
-    /// * `private_key_path` - Path to the client's private key
-    /// * `password` - Password of the private key, if it is encrypted
-    /// * `min_tls_version` - Minimum TLS version the client accepts
-    pub fn self_signed(
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
-        min_tls_version: MinTlsVersion,
-    ) -> Result<Self, TlsError> {
-        let config = sfio_rustls_config::client::self_signed(
-            min_tls_version.versions(),
-            peer_cert_path,
-            local_cert_path,
-            private_key_path,
-            password,
-        )
-        .map_err(TlsError::config)?;
-
-        Ok(Self {
-            //  it doesn't matter what we put here, it just needs to be an IP so that the client won't send an SNI extension
-            server_name: rustls::pki_types::ServerName::IpAddress(rustls::pki_types::IpAddr::V4(
-                Ipv4Addr::UNSPECIFIED.into(),
-            )),
             config: Arc::new(config),
         })
     }
@@ -170,4 +188,10 @@ impl TlsClientConfig {
         })
         .await
     }
+}
+
+/// The server name of a configuration that doesn't check it: an IP address, so that the client
+/// doesn't send an SNI extension
+fn no_server_name() -> ServerName<'static> {
+    ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED).into())
 }

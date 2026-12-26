@@ -139,12 +139,14 @@ fn create_tls_channel(endpoint: SocketAddr, tls_config: TlsClientConfig) -> Chan
 
 fn get_ca_chain_config() -> Result<TlsClientConfig, Box<dyn Error>> {
     // ANCHOR: tls_ca_chain_config
-    let tls_config = TlsClientConfig::full_pki(
-        Some("test.com".to_string()),
-        Path::new("./certs/ca_chain/ca_cert.pem"),
+    let identity = TlsIdentityFiles::new(
         Path::new("./certs/ca_chain/client_cert.pem"),
         Path::new("./certs/ca_chain/client_key.pem"),
-        None, // no password
+    );
+    let tls_config = TlsClientConfig::trust_ca(
+        "test.com",
+        Path::new("./certs/ca_chain/ca_cert.pem"),
+        &identity,
         MinTlsVersion::V1_2,
     )?;
     // ANCHOR_END: tls_ca_chain_config
@@ -154,11 +156,13 @@ fn get_ca_chain_config() -> Result<TlsClientConfig, Box<dyn Error>> {
 
 fn get_self_signed_config() -> Result<TlsClientConfig, Box<dyn Error>> {
     // ANCHOR: tls_self_signed_config
-    let tls_config = TlsClientConfig::self_signed(
-        Path::new("./certs/self_signed/entity2_cert.pem"),
+    let identity = TlsIdentityFiles::new(
         Path::new("./certs/self_signed/entity1_cert.pem"),
         Path::new("./certs/self_signed/entity1_key.pem"),
-        None, // no password
+    );
+    let tls_config = TlsClientConfig::pin_certificate(
+        Path::new("./certs/self_signed/entity2_cert.pem"),
+        &identity,
         MinTlsVersion::V1_2,
     )?;
     // ANCHOR_END: tls_self_signed_config
