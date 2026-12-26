@@ -2,7 +2,7 @@
 name = "rodbus-ffi-java"
 version = "2.0.0-M1"
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
-edition = "2021"
+edition = "2024"
 build = "build.rs"
 
 [lib]

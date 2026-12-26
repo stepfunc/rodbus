@@ -157,10 +157,10 @@ impl PhysLayer {
             PhysLayerImpl::TlsDuplex(x) => x.read(buffer).await?,
         };
 
-        if logs_reads_and_writes(decode_level) {
-            if let Some(x) = buffer.get(0..length) {
-                tracing::info!("PHYS RX - {}", display_phys(decode_level, x))
-            }
+        if logs_reads_and_writes(decode_level)
+            && let Some(x) = buffer.get(0..length)
+        {
+            tracing::info!("PHYS RX - {}", display_phys(decode_level, x))
         }
 
         Ok(length)

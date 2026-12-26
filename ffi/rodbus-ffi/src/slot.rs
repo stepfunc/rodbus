@@ -26,7 +26,7 @@ impl<T> Slot<T> {
     /// Free an instance, or its shell
     pub(crate) unsafe fn destroy(instance: *mut Self) {
         if !instance.is_null() {
-            drop(Box::from_raw(instance));
+            drop(unsafe { Box::from_raw(instance) });
         }
     }
 
@@ -37,13 +37,13 @@ impl<T> Slot<T> {
         instance: *mut Self,
         change: F,
     ) -> Result<R, ParamError> {
-        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        let slot = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
         slot.0.as_mut().map(change).ok_or(ParamError::Consumed)
     }
 
     /// Take the value, leaving a shell
     pub(crate) unsafe fn take(instance: *mut Self) -> Result<T, ParamError> {
-        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        let slot = unsafe { instance.as_mut() }.ok_or(ParamError::NullParameter)?;
         slot.0.take().ok_or(ParamError::Consumed)
     }
 }
@@ -59,13 +59,13 @@ impl<T> Config<T> {
     /// Free an instance
     pub(crate) unsafe fn destroy(instance: *mut Self) {
         if !instance.is_null() {
-            drop(Box::from_raw(instance));
+            drop(unsafe { Box::from_raw(instance) });
         }
     }
 
     /// Apply `change` to the value, or do nothing if the instance is null
     pub(crate) unsafe fn update<F: FnOnce(&mut T)>(instance: *mut Self, change: F) {
-        if let Some(config) = instance.as_mut() {
+        if let Some(config) = unsafe { instance.as_mut() } {
             change(&mut config.0);
         }
     }
@@ -75,7 +75,7 @@ impl<T> Config<T> {
     where
         T: Clone,
     {
-        let config = instance.as_ref().ok_or(ParamError::NullParameter)?;
+        let config = unsafe { instance.as_ref() }.ok_or(ParamError::NullParameter)?;
         Ok(config.0.clone())
     }
 }

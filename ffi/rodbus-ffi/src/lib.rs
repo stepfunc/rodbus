@@ -61,7 +61,7 @@ static VERSION: LazyLock<CString> = LazyLock::new(|| CString::new(rodbus::VERSIO
 pub(crate) unsafe fn runtime_handle(
     runtime: *mut Runtime,
 ) -> Result<RuntimeHandle, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = unsafe { runtime.as_ref() }.ok_or(ffi::ParamError::NullParameter)?;
     Ok(runtime.handle()?)
 }
 

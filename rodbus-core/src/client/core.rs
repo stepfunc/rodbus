@@ -313,10 +313,10 @@ impl<S: Completions> Client<S> {
         if !broadcast {
             self.timeouts.increment()?;
         }
-        if let Some(request) = self.active.take() {
-            if let Err(err) = request.expire(broadcast) {
-                warn!("request error: {err}");
-            }
+        if let Some(request) = self.active.take()
+            && let Err(err) = request.expire(broadcast)
+        {
+            warn!("request error: {err}");
         }
         Ok(())
     }

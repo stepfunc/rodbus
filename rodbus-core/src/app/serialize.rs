@@ -70,10 +70,10 @@ fn write_packed_bits(
     let mut mask: u8 = 1;
     // each bit position of the bytes counted
     for _ in 0..u16::from(byte_count).saturating_mul(8) {
-        if let Some(bit) = bits.next() {
-            if bit? {
-                byte |= mask;
-            }
+        if let Some(bit) = bits.next()
+            && bit?
+        {
+            byte |= mask;
         }
         mask = mask.rotate_left(1);
         if mask == 1 {

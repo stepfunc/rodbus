@@ -92,30 +92,30 @@ pub(crate) unsafe fn tcp_server_config_create(
 }
 
 pub(crate) unsafe fn tcp_server_config_destroy(config: *mut TcpServerConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_filter(
     config: *mut TcpServerConfig,
     filter: *mut AddressFilter,
 ) {
-    let filter = filter.as_ref().ok_or(ParamError::NullParameter);
-    Config::update(config, |x| x.filter = Some(filter.map(Into::into)))
+    let filter = unsafe { filter.as_ref() }.ok_or(ParamError::NullParameter);
+    unsafe { Config::update(config, |x| x.filter = Some(filter.map(Into::into))) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_max_sessions(config: *mut TcpServerConfig, max: u16) {
-    Config::update(config, |x| x.max_sessions = Some(at_least_one(max)))
+    unsafe { Config::update(config, |x| x.max_sessions = Some(at_least_one(max))) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_max_handshakes(config: *mut TcpServerConfig, max: u16) {
-    Config::update(config, |x| x.max_handshakes = Some(at_least_one(max)))
+    unsafe { Config::update(config, |x| x.max_handshakes = Some(at_least_one(max))) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_decode_level(
     config: *mut TcpServerConfig,
     level: ffi::DecodeLevel,
 ) {
-    Config::update(config, |x| x.decode_level = Some(level.into()))
+    unsafe { Config::update(config, |x| x.decode_level = Some(level.into())) }
 }
 
 pub(crate) unsafe fn rtu_server_config_create(
@@ -128,25 +128,25 @@ pub(crate) unsafe fn rtu_server_config_create(
 }
 
 pub(crate) unsafe fn rtu_server_config_destroy(config: *mut RtuServerConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 pub(crate) unsafe fn rtu_server_config_set_retry_strategy(
     config: *mut RtuServerConfig,
     strategy: ffi::RetryStrategy,
 ) {
-    Config::update(config, |x| x.retry_strategy = Some(strategy))
+    unsafe { Config::update(config, |x| x.retry_strategy = Some(strategy)) }
 }
 
 pub(crate) unsafe fn rtu_server_config_set_decode_level(
     config: *mut RtuServerConfig,
     level: ffi::DecodeLevel,
 ) {
-    Config::update(config, |x| x.decode_level = Some(level.into()))
+    unsafe { Config::update(config, |x| x.decode_level = Some(level.into())) }
 }
 
 pub(crate) unsafe fn tls_server_config_destroy(config: *mut TlsServerConfig) {
-    Config::destroy(config)
+    unsafe { Config::destroy(config) }
 }
 
 /// What the mutex of a device protects
@@ -316,7 +316,7 @@ pub(crate) unsafe fn device_map_create() -> *mut DeviceMap {
 }
 
 pub(crate) unsafe fn device_map_destroy(map: *mut DeviceMap) {
-    Slot::destroy(map)
+    unsafe { Slot::destroy(map) }
 }
 
 pub(crate) unsafe fn device_map_add_device(
@@ -326,7 +326,8 @@ pub(crate) unsafe fn device_map_add_device(
 ) -> Result<*mut Device, ParamError> {
     // a refused handler is destroyed when this returns, not while the map is borrowed
     let handler = Arc::new(handler);
-    let device = Slot::with(map, |devices| devices.add(UnitId::new(unit_id), &handler))??;
+    let device =
+        unsafe { Slot::with(map, |devices| devices.add(UnitId::new(unit_id), &handler)) }??;
     Ok(Box::into_raw(Box::new(device)))
 }
 
@@ -336,7 +337,7 @@ pub struct Device {
 
 pub(crate) unsafe fn device_destroy(device: *mut Device) {
     if !device.is_null() {
-        drop(Box::from_raw(device));
+        drop(unsafe { Box::from_raw(device) });
     }
 }
 
@@ -344,7 +345,7 @@ pub(crate) unsafe fn device_transaction(
     device: *mut Device,
     transaction: ffi::DatabaseTransaction,
 ) -> Result<(), ParamError> {
-    let device = device.as_ref().ok_or(ParamError::NullParameter)?;
+    let device = unsafe { device.as_ref() }.ok_or(ParamError::NullParameter)?;
     let _access = DatabaseAccess::enter().ok_or(ParamError::NestedTransaction)?;
     let mut state = device.state.lock().unwrap();
     transaction.execute(&mut state.database);
@@ -362,8 +363,8 @@ pub(crate) unsafe fn server_start_tcp(
     config: *mut TcpServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
-    let server = Config::copy(config)?.server()?;
-    start_tcp_server(runtime, server, map)
+    let server = unsafe { Config::copy(config) }?.server()?;
+    unsafe { start_tcp_server(runtime, server, map) }
 }
 
 pub(crate) unsafe fn server_start_tls(
@@ -372,7 +373,7 @@ pub(crate) unsafe fn server_start_tls(
     tls_config: *mut TlsServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
-    start_tls_server(runtime, config, tls_config, map, None)
+    unsafe { start_tls_server(runtime, config, tls_config, map, None) }
 }
 
 pub(crate) unsafe fn server_start_tls_with_authorization(
@@ -382,7 +383,7 @@ pub(crate) unsafe fn server_start_tls_with_authorization(
     map: *mut DeviceMap,
     handler: ffi::AuthorizationHandler,
 ) -> Result<*mut Server, ParamError> {
-    start_tls_server(runtime, config, tls_config, map, Some(handler))
+    unsafe { start_tls_server(runtime, config, tls_config, map, Some(handler)) }
 }
 
 pub(crate) unsafe fn server_start_rtu(
@@ -390,15 +391,15 @@ pub(crate) unsafe fn server_start_rtu(
     config: *mut RtuServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
-    let runtime = runtime_handle(runtime)?;
-    let settings = Config::copy(config)?;
-    let devices = Slot::with(map, |x| x.clone())?;
+    let runtime = unsafe { runtime_handle(runtime) }?;
+    let settings = unsafe { Config::copy(config) }?;
+    let devices = unsafe { Slot::with(map, |x| x.clone()) }?;
     let (handle, task) = rtu_server(settings, devices.map);
     let server = Server {
         inner: handle,
         port: 0,
     };
-    run(&runtime, server, task, devices.handlers, map)
+    unsafe { run(&runtime, server, task, devices.handlers, map) }
 }
 
 /// Start a server that authorizes each request if there is a `handler`, and none otherwise
@@ -409,11 +410,11 @@ unsafe fn start_tls_server(
     map: *mut DeviceMap,
     handler: Option<ffi::AuthorizationHandler>,
 ) -> Result<*mut Server, ParamError> {
-    let settings = Config::copy(config)?;
+    let settings = unsafe { Config::copy(config) }?;
     let max_handshakes = settings.max_handshakes;
-    let tls_config = Config::copy(tls_config)?;
+    let tls_config = unsafe { Config::copy(tls_config) }?;
     let server = with_server_tls(settings.server()?, max_handshakes, tls_config, handler);
-    start_tcp_server(runtime, server, map)
+    unsafe { start_tcp_server(runtime, server, map) }
 }
 
 /// Bind `server`, then start it with the devices of `map`
@@ -422,8 +423,8 @@ unsafe fn start_tcp_server(
     server: TcpServer,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
-    let runtime = runtime_handle(runtime)?;
-    let devices = Slot::with(map, |x| x.clone())?;
+    let runtime = unsafe { runtime_handle(runtime) }?;
+    let devices = unsafe { Slot::with(map, |x| x.clone()) }?;
     let (handle, task) = runtime
         .block_on(server.bind(devices.map))?
         .map_err(|_| ParamError::ServerBindError)?;
@@ -431,7 +432,7 @@ unsafe fn start_tcp_server(
         port: handle.local_addr().port(),
         inner: handle.into(),
     };
-    run(&runtime, server, task, devices.handlers, map)
+    unsafe { run(&runtime, server, task, devices.handlers, map) }
 }
 
 /// Spawn the task of `server`, which keeps the write `handlers` alive until it ends, and use up `map`
@@ -447,28 +448,28 @@ unsafe fn run(
         drop(handlers);
     })?;
     // last, so that a start that fails leaves the map as it was
-    drop(Slot::take(map)?);
+    drop(unsafe { Slot::take(map) }?);
     Ok(Box::into_raw(Box::new(server)))
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut Server) {
     if !server.is_null() {
-        drop(Box::from_raw(server));
+        drop(unsafe { Box::from_raw(server) });
     }
 }
 
 pub(crate) unsafe fn server_shutdown(server: *mut Server) {
-    if let Some(server) = server.as_ref() {
+    if let Some(server) = unsafe { server.as_ref() } {
         server.inner.shutdown();
     }
 }
 
 pub(crate) unsafe fn server_get_local_port(server: *mut Server) -> u16 {
-    server.as_ref().map_or(0, |server| server.port)
+    unsafe { server.as_ref() }.map_or(0, |server| server.port)
 }
 
 pub(crate) unsafe fn server_set_decode_level(server: *mut Server, level: ffi::DecodeLevel) {
-    if let Some(server) = server.as_ref() {
+    if let Some(server) = unsafe { server.as_ref() } {
         server.inner.set_decode_level(level.into());
     }
 }
@@ -514,7 +515,7 @@ pub unsafe fn address_filter_add(
     address_filter: *mut AddressFilter,
     address: &CStr,
 ) -> Result<(), ParamError> {
-    let address_filter = address_filter.as_mut().ok_or(ParamError::NullParameter)?;
+    let address_filter = unsafe { address_filter.as_mut() }.ok_or(ParamError::NullParameter)?;
     let address = address.to_str()?.parse()?;
 
     match address_filter {
@@ -535,7 +536,7 @@ pub unsafe fn address_filter_add(
 
 pub unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
     if !address_filter.is_null() {
-        drop(Box::from_raw(address_filter));
+        drop(unsafe { Box::from_raw(address_filter) });
     }
 }
 
