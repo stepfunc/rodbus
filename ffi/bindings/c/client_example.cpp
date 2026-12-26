@@ -36,15 +36,15 @@ struct Endpoint {
     uint16_t port;
 };
 
-rodbus::ClientChannel create_channel(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument);
-rodbus::ClientChannel create_tcp_channel(rodbus::Runtime &runtime, const Endpoint &endpoint);
-rodbus::ClientChannel create_rtu_channel(rodbus::Runtime &runtime, const std::string &path);
-rodbus::ClientChannel create_tls_channel(rodbus::Runtime &runtime, const Endpoint &endpoint, const rodbus::TlsClientConfig &tls_config);
+rodbus::Client create_client(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument);
+rodbus::Client create_tcp_client(rodbus::Runtime &runtime, const Endpoint &endpoint);
+rodbus::Client create_rtu_client(rodbus::Runtime &runtime, const std::string &path);
+rodbus::Client create_tls_client(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsClientConfig tls_config);
 rodbus::TlsClientConfig get_ca_chain_config();
 rodbus::TlsClientConfig get_self_signed_config();
-void run_channel(rodbus::ClientChannel &channel);
+void run_client(rodbus::Client &client);
 void print_help();
-void run_command(rodbus::ClientChannel &channel, const rodbus::RequestParam &param, const std::string &cmd);
+void run_command(rodbus::Client &client, const rodbus::RequestParam &param, const std::string &cmd);
 std::unique_ptr<rodbus::Logger> create_logger();
 std::unique_ptr<rodbus::ClientStateListener> create_client_state_listener();
 std::unique_ptr<rodbus::PortStateListener> create_port_state_listener();
@@ -81,8 +81,8 @@ int main(int argc, char *argv[])
         // ANCHOR_END: runtime_init
 
         // destroyed before the runtime, in reverse order of declaration
-        auto channel = create_channel(runtime, transport, argument);
-        run_channel(channel);
+        auto client = create_client(runtime, transport, argument);
+        run_client(client);
     }
     catch (const std::exception &ex) {
         std::cout << std::string("error: ") + ex.what() + "\n";
@@ -92,86 +92,74 @@ int main(int argc, char *argv[])
     return EXIT_SUCCESS;
 }
 
-rodbus::ClientChannel create_channel(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument)
+rodbus::Client create_client(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument)
 {
     if (transport == "tcp") {
-        return create_tcp_channel(runtime, split_endpoint(argument));
+        return create_tcp_client(runtime, split_endpoint(argument));
     }
     else if (transport == "rtu") {
-        return create_rtu_channel(runtime, argument);
+        return create_rtu_client(runtime, argument);
     }
     else if (transport == "tls-ca") {
-        return create_tls_channel(runtime, split_endpoint(argument), get_ca_chain_config());
+        return create_tls_client(runtime, split_endpoint(argument), get_ca_chain_config());
     }
     else {
         // main only accepts known transports, so this is tls-self-signed
-        return create_tls_channel(runtime, split_endpoint(argument), get_self_signed_config());
+        return create_tls_client(runtime, split_endpoint(argument), get_self_signed_config());
     }
 }
 
-rodbus::ClientChannel create_tcp_channel(rodbus::Runtime &runtime, const Endpoint &endpoint)
+rodbus::Client create_tcp_client(rodbus::Runtime &runtime, const Endpoint &endpoint)
 {
-    // ANCHOR: create_tcp_channel
-    auto channel = rodbus::ClientChannel::create_tcp(
-        runtime,
-        endpoint.host,
-        endpoint.port,
-        MAX_QUEUED_REQUESTS,
-        rodbus::RetryStrategy(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
-        create_client_state_listener()
-    );
-    // ANCHOR_END: create_tcp_channel
+    // ANCHOR: create_tcp_client
+    auto config = rodbus::TcpClientConfig(endpoint.host, endpoint.port);
+    config.set_max_queued_requests(MAX_QUEUED_REQUESTS);
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
-    return channel;
+    auto client = rodbus::Client::create_tcp(runtime, config, create_client_state_listener());
+    // ANCHOR_END: create_tcp_client
+
+    return client;
 }
 
-rodbus::ClientChannel create_rtu_channel(rodbus::Runtime &runtime, const std::string &path)
+rodbus::Client create_rtu_client(rodbus::Runtime &runtime, const std::string &path)
 {
-    // ANCHOR: create_rtu_channel
-    auto channel = rodbus::ClientChannel::create_rtu(
-        runtime,
-        path,
-        rodbus::SerialPortSettings(),
-        MAX_QUEUED_REQUESTS,
-        rodbus::RetryStrategy(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
-        create_port_state_listener()
-    );
-    // ANCHOR_END: create_rtu_channel
+    // ANCHOR: create_rtu_client
+    auto config = rodbus::RtuClientConfig(path, rodbus::SerialPortSettings());
+    config.set_max_queued_requests(MAX_QUEUED_REQUESTS);
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
-    return channel;
+    auto client = rodbus::Client::create_rtu(runtime, config, create_port_state_listener());
+    // ANCHOR_END: create_rtu_client
+
+    return client;
 }
 
-rodbus::ClientChannel create_tls_channel(rodbus::Runtime &runtime, const Endpoint &endpoint, const rodbus::TlsClientConfig &tls_config)
+rodbus::Client create_tls_client(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsClientConfig tls_config)
 {
-    // ANCHOR: create_tls_channel
-    auto channel = rodbus::ClientChannel::create_tls(
-        runtime,
-        endpoint.host,
-        endpoint.port,
-        MAX_QUEUED_REQUESTS,
-        rodbus::RetryStrategy(),
-        tls_config,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing),
-        create_client_state_listener()
-    );
-    // ANCHOR_END: create_tls_channel
+    // ANCHOR: create_tls_client
+    auto config = rodbus::TcpClientConfig(endpoint.host, endpoint.port);
+    config.set_max_queued_requests(MAX_QUEUED_REQUESTS);
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
-    return channel;
+    auto client = rodbus::Client::create_tls(runtime, config, tls_config, create_client_state_listener());
+    // ANCHOR_END: create_tls_client
+
+    return client;
 }
 
 rodbus::TlsClientConfig get_ca_chain_config()
 {
     // ANCHOR: tls_ca_chain_config
-    auto tls_config = rodbus::TlsClientConfig(
-        "test.com",                         // name expected in the server certificate
-        "./certs/ca_chain/ca_cert.pem",     // CA certificate
-        "./certs/ca_chain/client_cert.pem", // client certificate
-        "./certs/ca_chain/client_key.pem",  // client private key
-        ""                                  // no password
+    auto tls_config = rodbus::TlsClientConfig::trust_ca(
+        "test.com",                     // name expected in the server certificate
+        "./certs/ca_chain/ca_cert.pem", // CA certificate
+        rodbus::TlsIdentityFiles(
+            "./certs/ca_chain/client_cert.pem", // client certificate
+            "./certs/ca_chain/client_key.pem"   // client private key
+        ),
+        rodbus::MinTlsVersion::v12
     );
-    tls_config.min_tls_version = rodbus::MinTlsVersion::v12;
     // ANCHOR_END: tls_ca_chain_config
 
     return tls_config;
@@ -180,24 +168,23 @@ rodbus::TlsClientConfig get_ca_chain_config()
 rodbus::TlsClientConfig get_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    auto tls_config = rodbus::TlsClientConfig(
-        "test.com",                             // not checked in self-signed mode
+    auto tls_config = rodbus::TlsClientConfig::pin_certificate(
         "./certs/self_signed/entity2_cert.pem", // server certificate
-        "./certs/self_signed/entity1_cert.pem", // client certificate
-        "./certs/self_signed/entity1_key.pem",  // client private key
-        ""                                      // no password
+        rodbus::TlsIdentityFiles(
+            "./certs/self_signed/entity1_cert.pem", // client certificate
+            "./certs/self_signed/entity1_key.pem"   // client private key
+        ),
+        rodbus::MinTlsVersion::v12
     );
-    tls_config.min_tls_version = rodbus::MinTlsVersion::v12;
-    tls_config.certificate_mode = rodbus::CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
 
     return tls_config;
 }
 
-// enable the channel and run the console until "x" or the end of input
-void run_channel(rodbus::ClientChannel &channel)
+// enable the client and run the console until "x" or the end of input
+void run_client(rodbus::Client &client)
 {
-    channel.enable();
+    client.enable();
 
     // ANCHOR: request_param
     const auto param = rodbus::RequestParam(UNIT_ID, REQUEST_TIMEOUT);
@@ -219,7 +206,7 @@ void run_channel(rodbus::ClientChannel &channel)
         }
         else {
             try {
-                run_command(channel, param, cmd);
+                run_command(client, param, cmd);
             }
             catch (const std::exception &ex) {
                 std::cout << cmd + ": " + ex.what() + "\n";
@@ -234,8 +221,8 @@ void print_help()
     std::cout << "Commands:\n"
                  "  help - print this list\n"
                  "  x - exit\n"
-                 "  ec - enable the channel\n"
-                 "  dc - disable the channel\n"
+                 "  ec - enable the client\n"
+                 "  dc - disable the client\n"
                  "  ed - enable protocol decoding\n"
                  "  dd - disable protocol decoding\n"
                  "  rc - read coils 0 to 4\n"
@@ -249,7 +236,7 @@ void print_help()
 }
 
 // start one command: the request callbacks print the results
-void run_command(rodbus::ClientChannel &channel, const rodbus::RequestParam &param, const std::string &cmd)
+void run_command(rodbus::Client &client, const rodbus::RequestParam &param, const std::string &cmd)
 {
     // ANCHOR: address_range
     const auto range = rodbus::AddressRange(0, // start
@@ -257,51 +244,51 @@ void run_command(rodbus::ClientChannel &channel, const rodbus::RequestParam &par
     );
     // ANCHOR_END: address_range
 
-    // the settings commands only queue the change; the listener shows the channel's state
+    // the settings commands only queue the change; the listener shows the client's state
     if (cmd == "ec") {
-        channel.enable();
+        client.enable();
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "dc") {
-        channel.disable();
+        client.disable();
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "ed") {
-        channel.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
+        client.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::values, rodbus::FrameDecodeLevel::header, rodbus::PhysDecodeLevel::length));
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "dd") {
-        channel.set_decode_level(rodbus::DecodeLevel::nothing());
+        client.set_decode_level(rodbus::DecodeLevel::nothing());
         std::cout << cmd + ": requested\n";
     }
     else if (cmd == "rc") {
         // ANCHOR: read_coils
-        channel.read_coils(param, range, create_bit_read_callback("rc", "coil"));
+        client.read_coils(param, range, create_bit_read_callback("rc", "coil"));
         // ANCHOR_END: read_coils
     }
     else if (cmd == "rdi") {
-        channel.read_discrete_inputs(param, range, create_bit_read_callback("rdi", "discrete input"));
+        client.read_discrete_inputs(param, range, create_bit_read_callback("rdi", "discrete input"));
     }
     else if (cmd == "rhr") {
-        channel.read_holding_registers(param, range, create_register_read_callback("rhr", "holding register"));
+        client.read_holding_registers(param, range, create_register_read_callback("rhr", "holding register"));
     }
     else if (cmd == "rir") {
-        channel.read_input_registers(param, range, create_register_read_callback("rir", "input register"));
+        client.read_input_registers(param, range, create_register_read_callback("rir", "input register"));
     }
     else if (cmd == "wsc") {
         // ANCHOR: write_single_coil
-        channel.write_single_coil(param, rodbus::BitValue(0, true), create_write_callback("wsc"));
+        client.write_single_coil(param, rodbus::BitValue(0, true), create_write_callback("wsc"));
         // ANCHOR_END: write_single_coil
     }
     else if (cmd == "wsr") {
-        channel.write_single_register(param, rodbus::RegisterValue(0, 76), create_write_callback("wsr"));
+        client.write_single_register(param, rodbus::RegisterValue(0, 76), create_write_callback("wsr"));
     }
     else if (cmd == "wmc") {
-        channel.write_multiple_coils(param, 0, std::vector<bool>{true, false}, create_write_callback("wmc"));
+        client.write_multiple_coils(param, 0, std::vector<bool>{true, false}, create_write_callback("wmc"));
     }
     else if (cmd == "wmr") {
         // ANCHOR: write_multiple_registers
-        channel.write_multiple_registers(param, 0, std::vector<uint16_t>{0xCA, 0xFE}, create_write_callback("wmr"));
+        client.write_multiple_registers(param, 0, std::vector<uint16_t>{0xCA, 0xFE}, create_write_callback("wmr"));
         // ANCHOR_END: write_multiple_registers
     }
     else {

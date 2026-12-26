@@ -112,7 +112,7 @@ class IntegrationTest {
         final BlockingClientStateListener listener = new BlockingClientStateListener();
 
         final Server server = Server.createTcp(runtime, ENDPOINT, PORT, AddressFilter.any(), ushort(100), deviceMap, DecodeLevel.nothing());
-        final ClientChannel client = ClientChannel.createTcp(runtime, ENDPOINT, PORT, ushort(10), new RetryStrategy(), DecodeLevel.nothing(), listener);
+        final Client client = Client.createTcp(runtime, new TcpClientConfig(ENDPOINT, PORT), listener);
 
         client.enable();
 
@@ -133,11 +133,11 @@ class IntegrationTest {
         testWriteMultipleRegisters(client);
     }
 
-    private void testReadDiscreteInputs(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testReadDiscreteInputs(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
         AddressRange range = new AddressRange(ushort(2), ushort(3));
 
-        List<BitValue> result = client.readDiscreteInputs(param, range).toCompletableFuture().get();
+        List<BitValue> result = client.readDiscreteInputs(param, range).get();
 
         assertThat(result).hasSize(3);
         assertThat(result.get(0).index).isEqualTo(ushort(2));
@@ -152,15 +152,15 @@ class IntegrationTest {
         assertThatThrownBy(() -> {
             range.start = ushort(9);
             range.count = ushort(2);
-            client.readDiscreteInputs(param, range).toCompletableFuture().get();
+            client.readDiscreteInputs(param, range).get();
         }).isInstanceOf(ExecutionException.class).extracting("getCause.error").isEqualTo(RequestError.MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
     }
 
-    private void testReadInputRegisters(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testReadInputRegisters(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
         AddressRange range = new AddressRange(ushort(3), ushort(3));
 
-        List<RegisterValue> result = client.readInputRegisters(param, range).toCompletableFuture().get();
+        List<RegisterValue> result = client.readInputRegisters(param, range).get();
 
         assertThat(result).hasSize(3);
         assertThat(result.get(0).index).isEqualTo(ushort(3));
@@ -175,21 +175,21 @@ class IntegrationTest {
         assertThatThrownBy(() -> {
             range.start = ushort(10);
             range.count = ushort(1);
-            client.readInputRegisters(param, range).toCompletableFuture().get();
+            client.readInputRegisters(param, range).get();
         }).isInstanceOf(ExecutionException.class).extracting("getCause.error").isEqualTo(RequestError.MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS);
     }
 
-    private void testWriteSingleCoil(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testWriteSingleCoil(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
         BitValue bit = new BitValue(ushort(1), true);
 
-        client.writeSingleCoil(param, bit).toCompletableFuture().get();
+        client.writeSingleCoil(param, bit).get();
 
         // ======
 
         AddressRange range = new AddressRange(ushort(0), ushort(2));
 
-        List<BitValue> readResult = client.readCoils(param, range).toCompletableFuture().get();
+        List<BitValue> readResult = client.readCoils(param, range).get();
 
         assertThat(readResult).hasSize(2);
         assertThat(readResult.get(0).index).isEqualTo(ushort(0));
@@ -198,17 +198,17 @@ class IntegrationTest {
         assertThat(readResult.get(1).value).isTrue();
     }
 
-    private void testWriteSingleRegister(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testWriteSingleRegister(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
         RegisterValue register = new RegisterValue(ushort(1), ushort(22));
 
-        client.writeSingleRegister(param, register).toCompletableFuture().get();
+        client.writeSingleRegister(param, register).get();
 
         // ======
 
         AddressRange range = new AddressRange(ushort(0), ushort(2));
 
-        List<RegisterValue> readResult = client.readHoldingRegisters(param, range).toCompletableFuture().get();
+        List<RegisterValue> readResult = client.readHoldingRegisters(param, range).get();
 
         assertThat(readResult).hasSize(2);
         assertThat(readResult.get(0).index).isEqualTo(ushort(0));
@@ -217,16 +217,16 @@ class IntegrationTest {
         assertThat(readResult.get(1).value).isEqualTo(ushort(22));
     }
 
-    private void testWriteMultipleCoils(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testWriteMultipleCoils(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
 
-        client.writeMultipleCoils(param, ushort(0), Arrays.asList(true, false, true)).toCompletableFuture().get();
+        client.writeMultipleCoils(param, ushort(0), Arrays.asList(true, false, true)).get();
 
         // ======
 
         AddressRange range = new AddressRange(ushort(0), ushort(3));
 
-        List<BitValue> readResult = client.readCoils(param, range).toCompletableFuture().get();
+        List<BitValue> readResult = client.readCoils(param, range).get();
 
         assertThat(readResult).hasSize(3);
         assertThat(readResult.get(0).index).isEqualTo(ushort(0));
@@ -237,16 +237,16 @@ class IntegrationTest {
         assertThat(readResult.get(2).value).isTrue();
     }
 
-    private void testWriteMultipleRegisters(ClientChannel client) throws ExecutionException, InterruptedException {
+    private void testWriteMultipleRegisters(Client client) throws ExecutionException, InterruptedException {
         RequestParam param = new RequestParam(UNIT_ID, TIMEOUT);
 
-        client.writeMultipleRegisters(param, ushort(0), Arrays.asList(ushort(0xCAFE), ushort(21), ushort(0xFFFF))).toCompletableFuture().get();
+        client.writeMultipleRegisters(param, ushort(0), Arrays.asList(ushort(0xCAFE), ushort(21), ushort(0xFFFF))).get();
 
         // ======
 
         AddressRange range = new AddressRange(ushort(0), ushort(3));
 
-        List<RegisterValue> readResult = client.readHoldingRegisters(param, range).toCompletableFuture().get();
+        List<RegisterValue> readResult = client.readHoldingRegisters(param, range).get();
 
         assertThat(readResult).hasSize(3);
         assertThat(readResult.get(0).index).isEqualTo(ushort(0));

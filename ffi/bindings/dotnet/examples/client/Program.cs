@@ -46,11 +46,11 @@ namespace example
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 4 });
             // ANCHOR_END: runtime_init
 
-            ClientChannel channel = null;
+            Client client = null;
             try
             {
-                channel = CreateChannel(runtime, args[0], args.Length == 2 ? args[1] : null);
-                channel.Enable();
+                client = CreateClient(runtime, args[0], args.Length == 2 ? args[1] : null);
+                client.Enable();
 
                 // ANCHOR: request_param
                 var param = new RequestParam(UnitId, RequestTimeout);
@@ -75,7 +75,7 @@ namespace example
                     }
                     else
                     {
-                        await RunCommand(channel, param, range, line);
+                        await RunCommand(client, param, range, line);
                     }
                 }
             }
@@ -86,97 +86,86 @@ namespace example
             }
             finally
             {
-                channel?.Shutdown();
+                client?.Shutdown();
                 // ANCHOR: runtime_shutdown
                 runtime.Shutdown();
                 // ANCHOR_END: runtime_shutdown
             }
         }
 
-        private static ClientChannel CreateChannel(Runtime runtime, string transport, string endpoint)
+        private static Client CreateClient(Runtime runtime, string transport, string endpoint)
         {
             // Main has already checked the transport word
             if (transport == "tcp")
             {
-                return CreateTcpChannel(runtime, endpoint ?? TcpEndpoint);
+                return CreateTcpClient(runtime, endpoint ?? TcpEndpoint);
             }
             if (transport == "rtu")
             {
-                return CreateRtuChannel(runtime, endpoint ?? SerialPort);
+                return CreateRtuClient(runtime, endpoint ?? SerialPort);
             }
             if (transport == "tls-ca")
             {
-                return CreateTlsChannel(runtime, endpoint ?? TlsEndpoint, GetCaChainConfig());
+                return CreateTlsClient(runtime, endpoint ?? TlsEndpoint, GetCaChainConfig());
             }
-            return CreateTlsChannel(runtime, endpoint ?? TlsEndpoint, GetSelfSignedConfig());
+            return CreateTlsClient(runtime, endpoint ?? TlsEndpoint, GetSelfSignedConfig());
         }
 
-        private static ClientChannel CreateTcpChannel(Runtime runtime, string endpoint)
+        private static Client CreateTcpClient(Runtime runtime, string endpoint)
         {
             var (host, port) = SplitEndpoint(endpoint);
 
-            // ANCHOR: create_tcp_channel
-            var channel = ClientChannel.CreateTcp(
-                runtime,
-                host,
-                port,
-                MaxQueuedRequests,
-                new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
-                new ClientStateListener()
-            );
-            // ANCHOR_END: create_tcp_channel
+            // ANCHOR: create_tcp_client
+            var config = new TcpClientConfig(host, port);
+            config.SetMaxQueuedRequests(MaxQueuedRequests);
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
 
-            return channel;
+            var client = Client.CreateTcp(runtime, config, new ClientStateListener());
+            // ANCHOR_END: create_tcp_client
+
+            return client;
         }
 
-        private static ClientChannel CreateRtuChannel(Runtime runtime, string path)
+        private static Client CreateRtuClient(Runtime runtime, string path)
         {
-            // ANCHOR: create_rtu_channel
-            var channel = ClientChannel.CreateRtu(
-                runtime,
+            // ANCHOR: create_rtu_client
+            var config = new RtuClientConfig(
                 path,
-                new SerialPortSettings(), // 9600 baud, 8 data bits, no parity, 1 stop bit
-                MaxQueuedRequests,
-                new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
-                new PortStateListener()
+                new SerialPortSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
             );
-            // ANCHOR_END: create_rtu_channel
+            config.SetMaxQueuedRequests(MaxQueuedRequests);
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
 
-            return channel;
+            var client = Client.CreateRtu(runtime, config, new PortStateListener());
+            // ANCHOR_END: create_rtu_client
+
+            return client;
         }
 
-        private static ClientChannel CreateTlsChannel(Runtime runtime, string endpoint, TlsClientConfig tlsConfig)
+        private static Client CreateTlsClient(Runtime runtime, string endpoint, TlsClientConfig tlsConfig)
         {
             var (host, port) = SplitEndpoint(endpoint);
 
-            // ANCHOR: create_tls_channel
-            var channel = ClientChannel.CreateTls(
-                runtime,
-                host,
-                port,
-                MaxQueuedRequests,
-                new RetryStrategy(),
-                tlsConfig,
-                new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing),
-                new ClientStateListener()
-            );
-            // ANCHOR_END: create_tls_channel
+            // ANCHOR: create_tls_client
+            var config = new TcpClientConfig(host, port);
+            config.SetMaxQueuedRequests(MaxQueuedRequests);
+            config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
 
-            return channel;
+            var client = Client.CreateTls(runtime, config, tlsConfig, new ClientStateListener());
+            // ANCHOR_END: create_tls_client
+
+            return client;
         }
 
         private static TlsClientConfig GetCaChainConfig()
         {
             // ANCHOR: tls_ca_chain_config
-            var tlsConfig = new TlsClientConfig(
-                "test.com",
+            var tlsConfig = TlsClientConfig.TrustCa(
+                "test.com", // name expected in the server certificate
                 "./certs/ca_chain/ca_cert.pem",
-                "./certs/ca_chain/client_cert.pem",
-                "./certs/ca_chain/client_key.pem",
-                "" // no password
-            ).WithMinTlsVersion(MinTlsVersion.V12);
+                new TlsIdentityFiles("./certs/ca_chain/client_cert.pem", "./certs/ca_chain/client_key.pem"),
+                MinTlsVersion.V12
+            );
             // ANCHOR_END: tls_ca_chain_config
 
             return tlsConfig;
@@ -185,13 +174,11 @@ namespace example
         private static TlsClientConfig GetSelfSignedConfig()
         {
             // ANCHOR: tls_self_signed_config
-            var tlsConfig = new TlsClientConfig(
-                "test.com",
-                "./certs/self_signed/entity2_cert.pem",
-                "./certs/self_signed/entity1_cert.pem",
-                "./certs/self_signed/entity1_key.pem",
-                "" // no password
-            ).WithMinTlsVersion(MinTlsVersion.V12).WithCertificateMode(CertificateMode.SelfSigned);
+            var tlsConfig = TlsClientConfig.PinCertificate(
+                "./certs/self_signed/entity2_cert.pem", // server certificate
+                new TlsIdentityFiles("./certs/self_signed/entity1_cert.pem", "./certs/self_signed/entity1_key.pem"),
+                MinTlsVersion.V12
+            );
             // ANCHOR_END: tls_self_signed_config
 
             return tlsConfig;
@@ -202,8 +189,8 @@ namespace example
             Console.WriteLine("Commands:");
             Console.WriteLine("  help - print this list");
             Console.WriteLine("  x - exit");
-            Console.WriteLine("  ec - enable the channel");
-            Console.WriteLine("  dc - disable the channel");
+            Console.WriteLine("  ec - enable the client");
+            Console.WriteLine("  dc - disable the client");
             Console.WriteLine("  ed - enable protocol decoding");
             Console.WriteLine("  dd - disable protocol decoding");
             Console.WriteLine("  rc - read coils 0 to 4");
@@ -216,75 +203,75 @@ namespace example
             Console.WriteLine("  wmr - write holding registers 0 and 1 = 0xCA, 0xFE");
         }
 
-        private static async Task RunCommand(ClientChannel channel, RequestParam param, AddressRange range, string cmd)
+        private static async Task RunCommand(Client client, RequestParam param, AddressRange range, string cmd)
         {
             // a failed request throws a RequestException, a rejected argument a ParamException
             try
             {
-                // the settings commands only queue the change; the listener shows the channel's state
+                // the settings commands only queue the change; the listener shows the client's state
                 if (cmd == "ec")
                 {
-                    channel.Enable();
+                    client.Enable();
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "dc")
                 {
-                    channel.Disable();
+                    client.Disable();
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "ed")
                 {
-                    channel.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Values, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
+                    client.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Values, FrameDecodeLevel.Header, PhysDecodeLevel.Length));
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "dd")
                 {
-                    channel.SetDecodeLevel(DecodeLevel.Nothing());
+                    client.SetDecodeLevel(DecodeLevel.Nothing());
                     Console.WriteLine($"{cmd}: requested");
                 }
                 else if (cmd == "rc")
                 {
                     // ANCHOR: read_coils
-                    var coils = await channel.ReadCoils(param, range);
+                    var coils = await client.ReadCoils(param, range);
                     // ANCHOR_END: read_coils
                     PrintValues(cmd, "coil", coils);
                 }
                 else if (cmd == "rdi")
                 {
-                    var inputs = await channel.ReadDiscreteInputs(param, range);
+                    var inputs = await client.ReadDiscreteInputs(param, range);
                     PrintValues(cmd, "discrete input", inputs);
                 }
                 else if (cmd == "rhr")
                 {
-                    var registers = await channel.ReadHoldingRegisters(param, range);
+                    var registers = await client.ReadHoldingRegisters(param, range);
                     PrintValues(cmd, "holding register", registers);
                 }
                 else if (cmd == "rir")
                 {
-                    var registers = await channel.ReadInputRegisters(param, range);
+                    var registers = await client.ReadInputRegisters(param, range);
                     PrintValues(cmd, "input register", registers);
                 }
                 else if (cmd == "wsc")
                 {
                     // ANCHOR: write_single_coil
-                    await channel.WriteSingleCoil(param, new BitValue(0, true));
+                    await client.WriteSingleCoil(param, new BitValue(0, true));
                     // ANCHOR_END: write_single_coil
                     Console.WriteLine($"{cmd}: success");
                 }
                 else if (cmd == "wsr")
                 {
-                    await channel.WriteSingleRegister(param, new RegisterValue(0, 76));
+                    await client.WriteSingleRegister(param, new RegisterValue(0, 76));
                     Console.WriteLine($"{cmd}: success");
                 }
                 else if (cmd == "wmc")
                 {
-                    await channel.WriteMultipleCoils(param, 0, new List<bool>() { true, false });
+                    await client.WriteMultipleCoils(param, 0, new List<bool>() { true, false });
                     Console.WriteLine($"{cmd}: success");
                 }
                 else if (cmd == "wmr")
                 {
                     // ANCHOR: write_multiple_registers
-                    await channel.WriteMultipleRegisters(param, 0, new List<ushort>() { 0xCA, 0xFE });
+                    await client.WriteMultipleRegisters(param, 0, new List<ushort>() { 0xCA, 0xFE });
                     // ANCHOR_END: write_multiple_registers
                     Console.WriteLine($"{cmd}: success");
                 }

@@ -71,9 +71,10 @@ void run()
     auto filter = rodbus::AddressFilter::any();
     auto server = rodbus::Server::create_tcp(runtime, "127.0.0.1", port, filter, 1, map, rodbus::DecodeLevel::nothing());
 
+    rodbus::TcpClientConfig client_config("127.0.0.1", port);
     bool refused = false;
     try {
-        rodbus::ClientChannel::create_tcp(runtime, "127.0.0.1", port, 1, rodbus::RetryStrategy(), rodbus::DecodeLevel::nothing(), nullptr);
+        rodbus::Client::create_tcp(runtime, client_config, nullptr);
     }
     catch (const std::invalid_argument &) {
         refused = true;
@@ -90,7 +91,7 @@ void run()
             disconnected.set_value(true);
         }
     });
-    auto client = rodbus::ClientChannel::create_tcp(runtime, "127.0.0.1", port, 10, rodbus::RetryStrategy(), rodbus::DecodeLevel::nothing(), std::move(listener));
+    auto client = rodbus::Client::create_tcp(runtime, client_config, std::move(listener));
     client.enable();
     auto is_connected = connected.get_future();
     wait_for(is_connected, "connect");

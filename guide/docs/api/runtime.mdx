@@ -9,7 +9,7 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 The library runs on the [Tokio](https://tokio.rs/) asynchronous runtime: a pool of worker threads that runs every client
-channel and server and calls your callbacks. You create one `Runtime` and share it across them.
+and server and calls your callbacks. You create one `Runtime` and share it across them.
 
 ## Lifetime
 
@@ -87,7 +87,7 @@ a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter err
 :::
 
 :::warning
-In C and C++, destroying a server or a client channel frees it without waiting for a callback that is running. Don't use it after
+In C and C++, destroying a server or a client frees it without waiting for a callback that is running. Don't use it after
 that, not even from such a callback. Shutting it down doesn't free it.
 :::
 
@@ -104,7 +104,7 @@ caused them instead, so there it isn't refused and can wait forever.
 :::
 
 :::warning
-A blocked worker thread can cause shutdown to deadlock. For example, if a communication channel makes a callback to user code
+A blocked worker thread can cause shutdown to deadlock. For example, if a client makes a callback to user code
 that permanently blocks, `shutdown` will cause a deadlock.
 
 If you cannot ensure a clean shutdown, use `Runtime.set_shutdown_timeout(..)` to set an upper
@@ -114,7 +114,7 @@ time limit on shutdown. Call this method immediately after creating the Runtime.
 use this method if you are exiting the process anyway.
 :::
 
-In the bindings, client channels and servers outlive the runtime they were created on, and behave as if they had been shut down.
+In the bindings, clients and servers outlive the runtime they were created on, and behave as if they had been shut down.
 Creating a new one on it fails with `RUNTIME_DESTROYED`. A server's `update_database` still works until the server itself is shut down. If
 the shutdown reached its timeout, a task that was still blocked can take a request afterwards, which fails later.
 

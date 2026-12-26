@@ -34,9 +34,9 @@ rodbus_server_t *create_server(rodbus_runtime_t *runtime, const char *transport,
 rodbus_device_map_t *create_device_map(void);
 rodbus_server_t *create_tcp_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
 rodbus_server_t *create_rtu_server(rodbus_runtime_t *runtime, const char *path);
-rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t tls_config);
-rodbus_tls_server_config_t get_ca_chain_config(void);
-rodbus_tls_server_config_t get_self_signed_config(void);
+rodbus_server_t *create_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
+rodbus_server_t *create_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port);
+rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config);
 void run_server(rodbus_server_t *server);
 void print_help(void);
 void run_command(rodbus_server_t *server, const char *cmd);
@@ -116,11 +116,11 @@ rodbus_server_t *create_server(rodbus_runtime_t *runtime, const char *transport,
         return create_tcp_server(runtime, host, port);
     }
     else if (strcmp(transport, "tls-ca") == 0) {
-        return create_tls_server(runtime, host, port, get_ca_chain_config());
+        return create_tls_ca_server(runtime, host, port);
     }
     else {
         // main only accepts known transports, so this is tls-self-signed
-        return create_tls_server(runtime, host, port, get_self_signed_config());
+        return create_tls_self_signed_server(runtime, host, port);
     }
 }
 
@@ -176,11 +176,61 @@ rodbus_server_t *create_rtu_server(rodbus_runtime_t *runtime, const char *path)
     return server;
 }
 
-rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t tls_config)
+// ANCHOR: create_tls_ca_server
+rodbus_server_t *create_tls_ca_server(rodbus_runtime_t *runtime, const char *host, uint16_t port)
+{
+    rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
+        "./certs/ca_chain/server_cert.pem", // server certificate
+        "./certs/ca_chain/server_key.pem"   // server private key
+    );
+    rodbus_tls_server_config_t *tls_config = NULL;
+    rodbus_param_error_t err = rodbus_tls_server_config_trust_ca(
+        "./certs/ca_chain/ca_cert.pem", // CA certificate
+        identity,
+        RODBUS_MIN_TLS_VERSION_V12,
+        &tls_config
+    );
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+
+    rodbus_server_t *server = create_tls_server(runtime, host, port, tls_config);
+    rodbus_tls_server_config_destroy(tls_config); // the server has its own copy
+    return server;
+}
+// ANCHOR_END: create_tls_ca_server
+
+// ANCHOR: create_tls_self_signed_server
+rodbus_server_t *create_tls_self_signed_server(rodbus_runtime_t *runtime, const char *host, uint16_t port)
+{
+    rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
+        "./certs/self_signed/entity2_cert.pem", // server certificate
+        "./certs/self_signed/entity2_key.pem"   // server private key
+    );
+    rodbus_tls_server_config_t *tls_config = NULL;
+    rodbus_param_error_t err = rodbus_tls_server_config_pin_certificate(
+        "./certs/self_signed/entity1_cert.pem", // client certificate
+        identity,
+        RODBUS_MIN_TLS_VERSION_V12,
+        &tls_config
+    );
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+
+    rodbus_server_t *server = create_tls_server(runtime, host, port, tls_config);
+    rodbus_tls_server_config_destroy(tls_config); // the server has its own copy
+    return server;
+}
+// ANCHOR_END: create_tls_self_signed_server
+
+// ANCHOR: create_tls_server
+rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_server_config_t *tls_config)
 {
     rodbus_device_map_t *map = create_device_map();
 
-    // ANCHOR: tls_server_create
     rodbus_server_t *server = NULL;
     rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
     rodbus_address_filter_t *filter = rodbus_address_filter_any();
@@ -191,41 +241,10 @@ rodbus_server_t *create_tls_server(rodbus_runtime_t *runtime, const char *host, 
         printf("unable to create server: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: tls_server_create
 
     return server;
 }
-
-rodbus_tls_server_config_t get_ca_chain_config(void)
-{
-    // ANCHOR: tls_ca_chain_config
-    rodbus_tls_server_config_t tls_config = rodbus_tls_server_config_init(
-        "./certs/ca_chain/ca_cert.pem",     // CA certificate
-        "./certs/ca_chain/server_cert.pem", // server certificate
-        "./certs/ca_chain/server_key.pem",  // server private key
-        ""                                  // no password
-    );
-    tls_config.min_tls_version = RODBUS_MIN_TLS_VERSION_V12;
-    // ANCHOR_END: tls_ca_chain_config
-
-    return tls_config;
-}
-
-rodbus_tls_server_config_t get_self_signed_config(void)
-{
-    // ANCHOR: tls_self_signed_config
-    rodbus_tls_server_config_t tls_config = rodbus_tls_server_config_init(
-        "./certs/self_signed/entity1_cert.pem", // client certificate
-        "./certs/self_signed/entity2_cert.pem", // server certificate
-        "./certs/self_signed/entity2_key.pem",  // server private key
-        ""                                      // no password
-    );
-    tls_config.min_tls_version = RODBUS_MIN_TLS_VERSION_V12;
-    tls_config.certificate_mode = RODBUS_CERTIFICATE_MODE_SELF_SIGNED;
-    // ANCHOR_END: tls_self_signed_config
-
-    return tls_config;
-}
+// ANCHOR_END: create_tls_server
 
 // run the console until "x" or the end of input
 void run_server(rodbus_server_t *server)

@@ -40,7 +40,6 @@ static void add_to(void *ctx)
 static int listeners_released = 0;
 
 static void on_state(rodbus_client_state_t state, void *ctx) {}
-static void on_port_state(rodbus_port_state_t state, void *ctx) {}
 
 // a refused request reports nothing else
 static void on_bits(rodbus_bit_value_iterator_t *it, void *ctx)
@@ -73,11 +72,22 @@ static rodbus_write_handler_t write_handler(void)
     return handler;
 }
 
+static rodbus_tcp_client_config_t *tcp_config(void)
+{
+    rodbus_tcp_client_config_t *config = NULL;
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_tcp_client_config_create("127.0.0.1", PORT, &config), "create a client's configuration");
+    return config;
+}
+
 // `released` counts how often the listener is
-static rodbus_param_error_t create_client(rodbus_runtime_t *runtime, const char *host, rodbus_client_channel_t **channel, int *released)
+static rodbus_param_error_t create_client(rodbus_runtime_t *runtime, rodbus_client_t **client, int *released)
 {
     rodbus_client_state_listener_t listener = {on_state, add_to, released};
-    return rodbus_client_channel_create_tcp(runtime, host, PORT, 1, rodbus_retry_strategy_init(), rodbus_decode_level_nothing(), listener, channel);
+    rodbus_tcp_client_config_t *config = tcp_config();
+    rodbus_param_error_t err = rodbus_client_create_tcp(runtime, config, listener, client);
+    // the client has its own copy
+    rodbus_tcp_client_config_destroy(config);
+    return err;
 }
 
 static rodbus_param_error_t create_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_server_t **server)
@@ -90,35 +100,35 @@ static rodbus_param_error_t create_server(rodbus_runtime_t *runtime, rodbus_devi
 
 static void test_client(rodbus_runtime_t *runtime)
 {
-    rodbus_client_channel_t *channel = NULL;
+    rodbus_client_t *client = NULL;
     int refused = 0;
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, NULL, &channel, &refused), "a null host");
-    check(refused == 1, "a null host releases the listener once");
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, "127.0.0.1", NULL, &refused), "a null output pointer");
-    check(refused == 2, "a null output pointer releases the listener once");
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(NULL, "127.0.0.1", &channel, &refused), "a null runtime");
-    check(refused == 3, "a null runtime releases the listener once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(runtime, NULL, &refused), "a null output pointer");
+    check(refused == 1, "a null output pointer releases the listener once");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, create_client(NULL, &client, &refused), "a null runtime");
+    check(refused == 2, "a null runtime releases the listener once");
     rodbus_client_state_listener_t listener = {on_state, add_to, &refused};
-    rodbus_tls_client_config_t tls = rodbus_tls_client_config_init("test.com", NULL, "", "", "");
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER,
-                rodbus_client_channel_create_tls(runtime, "127.0.0.1", PORT, 1, rodbus_retry_strategy_init(), tls, rodbus_decode_level_nothing(), listener, &channel),
-                "a null string in a struct");
-    check(refused == 4, "a null string in a struct releases the listener once");
-    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client");
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_client_create_tcp(runtime, NULL, listener, &client), "a null configuration");
+    check(refused == 3, "a null configuration releases the listener once");
+    rodbus_tcp_client_config_t *config = tcp_config();
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_client_create_tls(runtime, config, NULL, listener, &client), "a null TLS configuration");
+    check(refused == 4, "a null TLS configuration releases the listener once");
+    rodbus_tcp_client_config_destroy(config);
+    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, &client, &listeners_released), "create a client");
 
-    rodbus_client_channel_shutdown(channel);
-    rodbus_client_channel_shutdown(channel);
-    rodbus_client_channel_shutdown(NULL);
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_client_channel_enable(channel), "enable after a shutdown");
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_client_channel_set_decode_level(channel, rodbus_decode_level_nothing()), "set a level after a shutdown");
+    rodbus_client_shutdown(client);
+    rodbus_client_shutdown(client);
+    rodbus_client_shutdown(NULL);
+    rodbus_client_enable(client);
+    rodbus_client_disable(client);
+    rodbus_client_set_decode_level(client, rodbus_decode_level_nothing());
 
     int destroyed = 0;
     rodbus_bit_read_callback_t callback = {on_bits, on_failure, add_to, &destroyed};
     check_error(RODBUS_PARAM_ERROR_SHUTDOWN,
-                rodbus_client_channel_read_coils(channel, rodbus_request_param_init(1, 1000), rodbus_address_range_init(0, 1), callback),
+                rodbus_client_read_coils(client, rodbus_request_param_init(1, 1000), rodbus_address_range_init(0, 1), callback),
                 "a request after a shutdown");
     check(destroyed == 1, "a refused request releases its callback once");
-    rodbus_client_channel_destroy(channel);
+    rodbus_client_destroy(client);
 }
 
 static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
@@ -141,81 +151,75 @@ static void test_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
 
 static void test_runtime_shutdown(rodbus_runtime_t *runtime)
 {
-    rodbus_client_channel_t *channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client");
+    rodbus_client_t *client = NULL;
+    check_error(RODBUS_PARAM_ERROR_OK, create_client(runtime, &client, &listeners_released), "create a client");
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_runtime_shutdown(runtime), "shut down the runtime");
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_runtime_shutdown(runtime), "shut down the runtime again");
 
     int destroyed = 0;
     rodbus_bit_read_callback_t callback = {on_bits, on_failure, add_to, &destroyed};
     check_error(RODBUS_PARAM_ERROR_SHUTDOWN,
-                rodbus_client_channel_read_coils(channel, rodbus_request_param_init(1, 1000), rodbus_address_range_init(0, 1), callback),
+                rodbus_client_read_coils(client, rodbus_request_param_init(1, 1000), rodbus_address_range_init(0, 1), callback),
                 "a request after a runtime shutdown");
     check(destroyed == 1, "a request refused by a stopped runtime releases its callback once");
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_client_channel_enable(channel), "enable after a runtime shutdown");
-    rodbus_client_channel_shutdown(channel);
-    rodbus_client_channel_destroy(channel);
+    rodbus_client_enable(client);
+    rodbus_client_shutdown(client);
+    rodbus_client_destroy(client);
 
-    channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_client(runtime, "127.0.0.1", &channel, &listeners_released), "create a client on a stopped runtime");
+    client = NULL;
+    check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, create_client(runtime, &client, &listeners_released), "create a client on a stopped runtime");
 }
 
 // 0xFC is an accented letter in a common code page of Windows, and never part of UTF-8
 #define NOT_UTF8 "\xFC"
 
-static void check_tls_server(rodbus_runtime_t *runtime, rodbus_device_map_t *map, rodbus_tls_server_config_t config, const char *what)
+static void check_identity(rodbus_param_error_t expected, const char *certificate, const char *key, const char *password, const char *what)
 {
-    rodbus_server_t *server = NULL;
-    rodbus_address_filter_t *filter = rodbus_address_filter_any();
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
-                rodbus_server_create_tls(runtime, "127.0.0.1", PORT, filter, 1, map, config, rodbus_decode_level_nothing(), &server), what);
-    rodbus_address_filter_destroy(filter);
+    rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init_with_password(certificate, key, password);
+    rodbus_tls_client_config_t *client = NULL;
+    check_error(expected, rodbus_tls_client_config_trust_ca("test.com", "", identity, RODBUS_MIN_TLS_VERSION_V12, &client), what);
+    rodbus_tls_server_config_t *server = NULL;
+    check_error(expected, rodbus_tls_server_config_trust_ca("", identity, RODBUS_MIN_TLS_VERSION_V12, &server), what);
 }
 
-static void check_tls_client(rodbus_runtime_t *runtime, const char *host, rodbus_tls_client_config_t config, const char *what)
+// the text of a configuration is checked when it's created
+static void test_config_text(void)
 {
-    int released = 0;
-    rodbus_client_channel_t *channel = NULL;
-    rodbus_client_state_listener_t listener = {on_state, add_to, &released};
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
-                rodbus_client_channel_create_tls(runtime, host, PORT, 1, rodbus_retry_strategy_init(), config, rodbus_decode_level_nothing(), listener, &channel),
-                what);
-    check(released == 1, "a refused TLS client releases its listener once");
+    const rodbus_serial_port_settings_t serial = rodbus_serial_port_settings_init();
+    rodbus_tcp_client_config_t *tcp = NULL;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_tcp_client_config_create(NULL, PORT, &tcp), "a null host");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_client_config_create(NOT_UTF8, PORT, &tcp), "a host");
+    rodbus_rtu_client_config_t *rtu = NULL;
+    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_rtu_client_config_create(NULL, serial, &rtu), "a null path");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_rtu_client_config_create(NOT_UTF8, serial, &rtu), "the path of a client's port");
+
+    const rodbus_min_tls_version_t v12 = RODBUS_MIN_TLS_VERSION_V12;
+    const rodbus_tls_identity_files_t empty = rodbus_tls_identity_files_init("", "");
+    rodbus_tls_client_config_t *client = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_client_config_trust_ca(NOT_UTF8, "", empty, v12, &client), "a server name");
+    check_error(RODBUS_PARAM_ERROR_INVALID_SERVER_NAME, rodbus_tls_client_config_trust_ca("not a name", "", empty, v12, &client), "a bad server name");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_client_config_trust_ca("test.com", NOT_UTF8, empty, v12, &client), "a client's CA certificate");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_client_config_trust_ca_any_name(NOT_UTF8, empty, v12, &client), "a client's CA certificate");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_client_config_pin_certificate(NOT_UTF8, empty, v12, &client), "a pinned server certificate");
+    rodbus_tls_server_config_t *server = NULL;
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_server_config_trust_ca(NOT_UTF8, empty, v12, &server), "a server's CA certificate");
+    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tls_server_config_pin_certificate(NOT_UTF8, empty, v12, &server), "a pinned client certificate");
+
+    check_identity(RODBUS_PARAM_ERROR_NULL_PARAMETER, NULL, "", "", "a null certificate");
+    check_identity(RODBUS_PARAM_ERROR_NULL_PARAMETER, "", NULL, "", "a null key");
+    check_identity(RODBUS_PARAM_ERROR_NULL_PARAMETER, "", "", NULL, "a null password");
+    check_identity(RODBUS_PARAM_ERROR_INVALID_UTF8, NOT_UTF8, "", "", "the path of a certificate");
+    check_identity(RODBUS_PARAM_ERROR_INVALID_UTF8, "", NOT_UTF8, "", "the path of a key");
+    check_identity(RODBUS_PARAM_ERROR_INVALID_UTF8, "", "", NOT_UTF8, "a password");
 }
 
 static void test_not_utf8(rodbus_runtime_t *runtime, rodbus_device_map_t *map)
 {
-    int released = 0;
-    rodbus_client_channel_t *channel = NULL;
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, create_client(runtime, NOT_UTF8, &channel, &released), "a host");
-    check(released == 1, "a refused host releases the listener once");
-    rodbus_port_state_listener_t port_listener = {on_port_state, add_to, &released};
-    check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
-                rodbus_client_channel_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), 1, rodbus_retry_strategy_init(),
-                                                 rodbus_decode_level_nothing(), port_listener, &channel),
-                "the path of a client's port");
-    check(released == 2, "a refused port releases the listener once");
-
-    check_tls_client(runtime, NOT_UTF8, rodbus_tls_client_config_init("", "", "", "", ""), "the host of a TLS client");
-    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init(NOT_UTF8, "", "", "", ""), "the DNS name of a client");
-    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", NOT_UTF8, "", "", ""), "the path of a client's CA certificate");
-    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", NOT_UTF8, "", ""), "the path of a client's certificate");
-    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", NOT_UTF8, ""), "the path of a client's key");
-    check_tls_client(runtime, "127.0.0.1", rodbus_tls_client_config_init("", "", "", "", NOT_UTF8), "the password of a client");
-    // a self-signed client doesn't use its DNS name
-    rodbus_tls_client_config_t self_signed = rodbus_tls_client_config_init(NOT_UTF8, "", "", "", "");
-    self_signed.certificate_mode = RODBUS_CERTIFICATE_MODE_SELF_SIGNED;
-    check_tls_client(runtime, "127.0.0.1", self_signed, "the DNS name of a self-signed client");
-
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8,
                 rodbus_server_create_rtu(runtime, NOT_UTF8, rodbus_serial_port_settings_init(), rodbus_retry_strategy_init(), map, rodbus_decode_level_nothing(),
                                          &server),
                 "the path of a server's port");
-    check_tls_server(runtime, map, rodbus_tls_server_config_init(NOT_UTF8, "", "", ""), "the path of a server's CA certificate");
-    check_tls_server(runtime, map, rodbus_tls_server_config_init("", NOT_UTF8, "", ""), "the path of a server's certificate");
-    check_tls_server(runtime, map, rodbus_tls_server_config_init("", "", NOT_UTF8, ""), "the path of a server's key");
-    check_tls_server(runtime, map, rodbus_tls_server_config_init("", "", "", NOT_UTF8), "the password of a server");
 
     rodbus_address_filter_t *filter = NULL;
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_address_filter_create(NOT_UTF8, &filter), "an address filter");
@@ -243,6 +247,7 @@ int main(void)
     check(rodbus_device_map_add_endpoint(map, 1, write_handler(), configure_map), "add an endpoint");
 
     test_client(runtime);
+    test_config_text();
     test_not_utf8(runtime, map);
     test_runtime_shutdown(runtime);
     rodbus_server_t *server = NULL;

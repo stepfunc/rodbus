@@ -12,8 +12,17 @@ mod database;
 mod error;
 mod iterator;
 mod list;
+#[cfg(not(feature = "serial"))]
+mod no_serial;
+#[cfg(not(feature = "tls"))]
+mod no_tls;
 mod runtime;
+#[cfg(feature = "serial")]
+mod serial;
 mod server;
+mod slot;
+#[cfg(feature = "tls")]
+mod tls;
 mod tracing;
 
 pub(crate) mod helpers {
@@ -30,6 +39,16 @@ pub use iterator::*;
 pub use list::*;
 pub use runtime::*;
 pub use server::*;
+
+#[cfg(not(feature = "serial"))]
+pub(crate) use no_serial::*;
+#[cfg(not(feature = "tls"))]
+pub use no_tls::*;
+#[cfg(feature = "serial")]
+pub(crate) use serial::*;
+#[cfg(feature = "tls")]
+pub use tls::*;
+
 use std::ffi::CString;
 use std::str::Utf8Error;
 use std::sync::LazyLock;

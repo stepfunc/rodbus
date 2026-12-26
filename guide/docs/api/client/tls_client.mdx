@@ -9,7 +9,8 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 Creating a TLS client is exactly the same process as a [TCP client](./tcp_client.mdx),
-except that an extra `TlsClientConfig` is required, which `TcpClient::tls` takes in Rust. For more details about TLS support and the configuration options,
+except that an extra `TlsClientConfig` is required. In the bindings, pass both configurations to `Client.create_tls`. In Rust, pass
+it to `TcpClient::tls`. For more details about TLS support and the configuration options,
 check the [TLS general information](../tls.mdx) page.
 
 ## Certificate chain configuration
@@ -36,9 +37,9 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/client_example.c:tls_ca_chain_config}}
+{{#include ../ffi/bindings/c/client_example.c:create_tls_client}}
 
-{{#include ../ffi/bindings/c/client_example.c:create_tls_channel}}
+{{#include ../ffi/bindings/c/client_example.c:create_tls_ca_client}}
 ```
 
 </TabItem>
@@ -47,7 +48,7 @@ values={[
 ```cpp
 {{#include ../ffi/bindings/c/client_example.cpp:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/c/client_example.cpp:create_tls_channel}}
+{{#include ../ffi/bindings/c/client_example.cpp:create_tls_client}}
 ```
 
 </TabItem>
@@ -56,7 +57,7 @@ values={[
 ```java
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tls_channel}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tls_client}}
 ```
 
 </TabItem>
@@ -65,7 +66,7 @@ values={[
 ```csharp
 {{#include ../ffi/bindings/dotnet/examples/client/Program.cs:tls_ca_chain_config}}
 
-{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tls_channel}}
+{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tls_client}}
 ```
 
 </TabItem>
@@ -95,9 +96,9 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/client_example.c:tls_self_signed_config}}
+{{#include ../ffi/bindings/c/client_example.c:create_tls_client}}
 
-{{#include ../ffi/bindings/c/client_example.c:create_tls_channel}}
+{{#include ../ffi/bindings/c/client_example.c:create_tls_self_signed_client}}
 ```
 
 </TabItem>
@@ -106,7 +107,7 @@ values={[
 ```cpp
 {{#include ../ffi/bindings/c/client_example.cpp:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/c/client_example.cpp:create_tls_channel}}
+{{#include ../ffi/bindings/c/client_example.cpp:create_tls_client}}
 ```
 
 </TabItem>
@@ -115,7 +116,7 @@ values={[
 ```java
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tls_channel}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tls_client}}
 ```
 
 </TabItem>
@@ -124,7 +125,7 @@ values={[
 ```csharp
 {{#include ../ffi/bindings/dotnet/examples/client/Program.cs:tls_self_signed_config}}
 
-{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tls_channel}}
+{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tls_client}}
 ```
 
 </TabItem>

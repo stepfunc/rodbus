@@ -97,12 +97,18 @@ values={[
 </TabItem>
 <TabItem value="C">
 
+`create_device_map` builds the device map and returns it:
+
 ```c
 {{#include ../ffi/bindings/c/server_example.c:device_map_init}}
+```
 
-{{#include ../ffi/bindings/c/server_example.c:tls_ca_chain_config}}
+The server is created once the `TlsServerConfig` has loaded its files:
 
-{{#include ../ffi/bindings/c/server_example.c:tls_server_create}}
+```c
+{{#include ../ffi/bindings/c/server_example.c:create_tls_server}}
+
+{{#include ../ffi/bindings/c/server_example.c:create_tls_ca_server}}
 ```
 
 </TabItem>
@@ -167,9 +173,9 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/server_example.c:tls_self_signed_config}}
+{{#include ../ffi/bindings/c/server_example.c:create_tls_server}}
 
-{{#include ../ffi/bindings/c/server_example.c:tls_server_create}}
+{{#include ../ffi/bindings/c/server_example.c:create_tls_self_signed_server}}
 ```
 
 </TabItem>

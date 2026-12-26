@@ -8,12 +8,15 @@ slug: /api/client/tcp_client
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-The `ClientChannel` class represents a communication channel for making requests to server devices. The channel presents the same interface regardless of underlying transport. Create a TCP client channel using the `create_tcp` method.
+A client makes requests to a server device. Its methods are the same for TCP, TLS and serial ports.
 
-:::note
-In Rust, build a `TcpClient`, whose `task` method returns the `Channel` and the client's task, and spawn the `run()` future of
-that task. Apart from the endpoint, the settings below are optional; the API docs describe each one.
-:::
+In the bindings, the client is a `Client`. Create a `TcpClientConfig` for the server's endpoint, set the options you need, and pass it
+to `Client.create_tcp` with a listener. The client copies the configuration, so you can use one for several clients and change it in between.
+
+In Rust, build a `TcpClient`, whose `task` method returns a `Channel`, which makes the requests, and the client's task. Spawn the
+`run()` future of that task.
+
+Apart from the endpoint, the settings below are optional. The API docs describe each one.
 
 <Tabs
 groupId="language"
@@ -35,28 +38,28 @@ values={[
 <TabItem value="C">
 
 ```c
-{{#include ../ffi/bindings/c/client_example.c:create_tcp_channel}}
+{{#include ../ffi/bindings/c/client_example.c:create_tcp_client}}
 ```
 
 </TabItem>
 <TabItem value="C++">
 
 ```cpp
-{{#include ../ffi/bindings/c/client_example.cpp:create_tcp_channel}}
+{{#include ../ffi/bindings/c/client_example.cpp:create_tcp_client}}
 ```
 
 </TabItem>
 <TabItem value="Java">
 
 ```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tcp_channel}}
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/rodbus/examples/ClientExample.java:create_tcp_client}}
 ```
 
 </TabItem>
 <TabItem value="C#">
 
 ```csharp
-{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tcp_channel}}
+{{#include ../ffi/bindings/dotnet/examples/client/Program.cs:create_tcp_client}}
 ```
 
 </TabItem>
@@ -64,7 +67,7 @@ values={[
 
 ## Enabling
 
-The channel is created disabled: it doesn't connect until you call `enable`. Once enabled, it keeps a connection open,
+The client is created disabled: it doesn't connect until you call `enable`. Once enabled, it keeps a connection open,
 reconnecting when it fails. Requests made while it has no connection fail with a `NoConnection` error, but one that is still
 queued when it connects is sent.
 
@@ -86,12 +89,12 @@ wait from `min_delay` up to `max_delay`; after an established connection closes,
 ## Connect timeout
 
 A server that is switched off, or behind a firewall that drops packets, doesn't answer a connection attempt at all. By default the
-attempt then lasts until the operating system gives up, which can take minutes. In Rust, `TcpClient::connect_timeout` sets a shorter
-limit, which applies to each address that a DNS name resolves to.
+attempt then lasts until the operating system gives up, which can take minutes. `connect_timeout` sets a shorter
+limit, which applies to each address that a DNS name resolves to. In the bindings, a timeout of zero removes the limit again.
 
 ## Maximum queued requests
 
-The channel handles one request or read set at a time and queues the rest, up to `max_queued_requests`. When the queue is full, a request
+The client handles one request or read set at a time and queues the rest, up to `max_queued_requests`. When the queue is full, a request
 made in the bindings fails with the `TOO_MANY_REQUESTS` error, while one made in Rust waits for room.
 
 ## Decode level

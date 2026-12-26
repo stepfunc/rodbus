@@ -93,13 +93,14 @@ Each field has a `with<FieldName>` method that sets the field and returns the st
 
 Classes are mapped to Java classes. They have a private pointer to the underlying native resource. There are two types of generated classes in Java:
 * Generated classes without a `shutdown()` method: their native resources are released once the garbage collector finds them unreachable. These are
-short-lived objects such as `DeviceMap` and `AddressFilter`.
-* Generated classes that also provide a public `shutdown()` method: `Runtime`, `ClientChannel` and `Server`. They map to asynchronous Rust tasks executing on the Tokio
-runtime, and `shutdown()` stops them when you choose. Afterwards, a request on a `ClientChannel` throws a `ParamException` with `ParamError.SHUTDOWN`, so does `Server.updateDatabase()`, and
+objects such as `TcpClientConfig`, `DeviceMap` and `AddressFilter`.
+* Generated classes that also provide a public `shutdown()` method: `Runtime`, `Client` and `Server`. They map to asynchronous Rust tasks executing on the Tokio
+runtime, and `shutdown()` stops them when you choose. Afterwards, a request on a `Client` throws a `ParamException` with `ParamError.SHUTDOWN`, so does `Server.updateDatabase()`, and
 calling `shutdown()`, `enable()`, `disable()` or `setDecodeLevel()` has no effect. Garbage collection also stops the object, so keep a reference to it for as long as it should run,
 including while a request is pending. Call `shutdown()` on a server whose write handler refers to it: until then, neither is ever collected.
 
 ### Asynchronous methods
 
-Asynchronous methods are transformed into methods that return `CompletionStage<T>`. You can then chain and use the object in an asynchronous
-workflow, or transform it into a `CompletableFuture<T>` and call `get()`.
+Asynchronous methods are transformed into methods that return `CompletableFuture<T>`. You can chain it in an asynchronous workflow, or call
+`get()` or `join()` to wait for the result. It completes on its default executor, normally the common pool, not on a thread of the library.
+Cancelling it doesn't stop the request.

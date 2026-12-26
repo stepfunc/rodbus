@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::ffi;
+use crate::slot::Config;
 use crate::Database;
 use rodbus::server::ServerHandle;
 use rodbus::{Bits, ExceptionCode, Indexed, Registers, UnitId};
@@ -387,7 +388,7 @@ pub(crate) unsafe fn server_create_tls(
     filter: *mut crate::AddressFilter,
     max_sessions: u16,
     endpoints: *mut crate::DeviceMap,
-    tls_config: ffi::TlsServerConfig,
+    tls_config: *mut crate::TlsServerConfig,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
     server_create_tls_impl(
@@ -411,7 +412,7 @@ pub(crate) unsafe fn server_create_tls_with_authz(
     filter: *mut crate::AddressFilter,
     max_sessions: u16,
     endpoints: *mut crate::DeviceMap,
-    tls_config: ffi::TlsServerConfig,
+    tls_config: *mut crate::TlsServerConfig,
     auth_handler: ffi::AuthorizationHandler,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
@@ -437,7 +438,7 @@ pub(crate) unsafe fn server_create_tls_impl(
     _filter: *mut crate::AddressFilter,
     _max_sessions: u16,
     _endpoints: *mut crate::DeviceMap,
-    _tls_config: ffi::TlsServerConfig,
+    _tls_config: *mut crate::TlsServerConfig,
     _auth_handler: Option<ffi::AuthorizationHandler>,
     _decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
@@ -453,37 +454,15 @@ pub(crate) unsafe fn server_create_tls_impl(
     filter: *mut crate::AddressFilter,
     max_sessions: u16,
     endpoints: *mut crate::DeviceMap,
-    tls_config: ffi::TlsServerConfig,
+    tls_config: *mut crate::TlsServerConfig,
     auth_handler: Option<ffi::AuthorizationHandler>,
     decode_level: ffi::DecodeLevel,
 ) -> Result<*mut crate::Server, ffi::ParamError> {
-    use std::path::Path;
-
     let runtime = crate::runtime_handle(runtime)?;
     let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = get_socket_addr(ip_addr, port)?;
     let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-
-    let local_cert_path = Path::new(tls_config.local_cert_path().to_str()?);
-    let private_key_path = Path::new(tls_config.private_key_path().to_str()?);
-    let identity = match tls_config.password().to_str()? {
-        "" => TlsIdentityFiles::new(local_cert_path, private_key_path),
-        password => TlsIdentityFiles::with_password(local_cert_path, private_key_path, password),
-    };
-
-    let create = match tls_config.certificate_mode() {
-        ffi::CertificateMode::AuthorityBased => TlsServerConfig::trust_ca,
-        ffi::CertificateMode::SelfSigned => TlsServerConfig::pin_certificate,
-    };
-    let tls_config = create(
-        Path::new(tls_config.peer_cert_path().to_str()?),
-        &identity,
-        tls_config.min_tls_version().into(),
-    )
-    .map_err(|err| {
-        tracing::error!("TLS error: {}", err);
-        err
-    })?;
+    let tls_config = Config::copy(tls_config)?;
 
     let server = TcpServer::new(address)
         .filter(filter.into())
@@ -495,6 +474,10 @@ pub(crate) unsafe fn server_create_tls_impl(
         None => server.tls(tls_config),
     };
     spawn_tcp_server(&runtime, server, max_sessions, endpoints)
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(config: *mut crate::TlsServerConfig) {
+    Config::destroy(config)
 }
 
 pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {

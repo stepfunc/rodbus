@@ -18,7 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 
@@ -113,8 +113,8 @@ class LifecycleTest {
         return Server.createTcp(runtime, HOST, ushort(port), AddressFilter.any(), ushort(1), map, DecodeLevel.nothing());
     }
 
-    private static ClientChannel tcpClient(Runtime runtime, int port, ClientStateListener listener) {
-        return ClientChannel.createTcp(runtime, HOST, ushort(port), ushort(10), new RetryStrategy(), DecodeLevel.nothing(), listener);
+    private static Client tcpClient(Runtime runtime, int port, ClientStateListener listener) {
+        return Client.createTcp(runtime, new TcpClientConfig(HOST, ushort(port)), listener);
     }
 
     private static class Listener implements ClientStateListener {
@@ -145,8 +145,8 @@ class LifecycleTest {
         return new WeakReference<>(device.server);
     }
 
-    private static void assertFails(CompletionStage<?> request, RequestError error) {
-        assertThatThrownBy(() -> request.toCompletableFuture().get())
+    private static void assertFails(CompletableFuture<?> request, RequestError error) {
+        assertThatThrownBy(() -> request.get())
                 .isInstanceOf(ExecutionException.class)
                 .extracting("cause.error")
                 .isEqualTo(error);
@@ -165,18 +165,22 @@ class LifecycleTest {
         return dir.resolve("certs/ca_chain").resolve(name).toString();
     }
 
+    private static TlsIdentityFiles identity(String name) {
+        return new TlsIdentityFiles(cert(name + "_cert.pem"), cert(name + "_key.pem"));
+    }
+
     @Test
     void aWriteHandlerThatThrowsFailsTheWrite() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
         Server server = tcpServer(runtime, 50020, deviceMap());
         Listener listener = new Listener();
-        ClientChannel client = tcpClient(runtime, 50020, listener);
+        Client client = tcpClient(runtime, 50020, listener);
         client.enable();
         listener.connected.await();
 
         assertFails(client.writeSingleCoil(PARAM, new BitValue(ushort(0), false)), RequestError.MODBUS_EXCEPTION_SERVER_DEVICE_FAILURE);
         // the server goes on
-        assertThat(client.readCoils(PARAM, FIRST).toCompletableFuture().get().get(0).value).isTrue();
+        assertThat(client.readCoils(PARAM, FIRST).get().get(0).value).isTrue();
 
         server.shutdown();
         listener.disconnected.await();
@@ -199,17 +203,36 @@ class LifecycleTest {
     void anAuthorizationHandlerThatThrowsDeniesTheRequest() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
         Server server = Server.createTlsWithAuthz(runtime, HOST, ushort(50021), AddressFilter.any(), ushort(1), deviceMap(),
-                new TlsServerConfig(cert("ca_cert.pem"), cert("server_cert.pem"), cert("server_key.pem"), ""),
+                TlsServerConfig.trustCa(cert("ca_cert.pem"), identity("server"), MinTlsVersion.V12),
                 new ThrowingAuthorizationHandler(), DecodeLevel.nothing());
         Listener listener = new Listener();
-        ClientChannel client = ClientChannel.createTls(runtime, HOST, ushort(50021), ushort(10), new RetryStrategy(),
-                new TlsClientConfig("test.com", cert("ca_cert.pem"), cert("client_cert.pem"), cert("client_key.pem"), ""),
-                DecodeLevel.nothing(), listener);
+        TlsClientConfig tlsConfig = TlsClientConfig.trustCaAnyName(cert("ca_cert.pem"), identity("client"), MinTlsVersion.V12);
+        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, ushort(50021)), tlsConfig, listener);
         client.enable();
         listener.connected.await();
 
         assertFails(client.readDiscreteInputs(PARAM, FIRST), RequestError.MODBUS_EXCEPTION_ILLEGAL_FUNCTION);
-        assertThat(client.readCoils(PARAM, FIRST).toCompletableFuture().get().get(0).value).isTrue();
+        assertThat(client.readCoils(PARAM, FIRST).get().get(0).value).isTrue();
+
+        client.shutdown();
+        server.shutdown();
+        runtime.shutdown();
+    }
+
+    // catches a factory that treats a pinned certificate as an authority: neither one issued itself
+    @Test
+    void aClientAndAServerThatPinEachOthersCertificateConnect() throws Exception {
+        Runtime runtime = new Runtime(new RuntimeConfig());
+        Server server = Server.createTls(runtime, HOST, ushort(50025), AddressFilter.any(), ushort(1), deviceMap(),
+                TlsServerConfig.pinCertificate(cert("client_cert.pem"), identity("server"), MinTlsVersion.V12), DecodeLevel.nothing());
+        TlsClientConfig tlsConfig = TlsClientConfig.pinCertificate(cert("server_cert.pem"), identity("client"), MinTlsVersion.V12);
+        Listener listener = new Listener();
+        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, ushort(50025)), tlsConfig, listener);
+        client.enable();
+        listener.connected.await();
+
+        // the server has accepted the client's certificate once it answers
+        assertThat(client.readCoils(PARAM, FIRST).get().get(0).value).isTrue();
 
         client.shutdown();
         server.shutdown();
@@ -220,7 +243,7 @@ class LifecycleTest {
     void aClientAndAServerCanBeUsedAfterTheirShutdown() {
         Runtime runtime = new Runtime(new RuntimeConfig());
         Server server = tcpServer(runtime, 50022, deviceMap());
-        ClientChannel client = tcpClient(runtime, 50022, state -> { });
+        Client client = tcpClient(runtime, 50022, state -> { });
 
         client.shutdown();
         client.shutdown();
@@ -239,7 +262,7 @@ class LifecycleTest {
     @Test
     void aStoppedRuntimeRefusesNewObjectsAndStopsExistingOnes() {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        ClientChannel client = tcpClient(runtime, 50023, state -> { });
+        Client client = tcpClient(runtime, 50023, state -> { });
         Server stopped = tcpServer(runtime, 50023, deviceMap());
         runtime.shutdown();
         runtime.shutdown();
