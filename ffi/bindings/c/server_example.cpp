@@ -20,7 +20,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 constexpr const char *USAGE = "usage: server <tcp|rtu|tls-ca|tls-self-signed> [endpoint|serial-port]";
 constexpr uint8_t UNIT_ID = 1;
@@ -36,16 +35,16 @@ struct Endpoint {
     uint16_t port;
 };
 
-rodbus::Server create_server(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument);
-rodbus::DeviceMap create_device_map();
-rodbus::Server create_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoint);
-rodbus::Server create_rtu_server(rodbus::Runtime &runtime, const std::string &path);
-rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config);
+rodbus::Device add_device(rodbus::DeviceMap &map);
+rodbus::Server start_server(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument, rodbus::DeviceMap &map);
+rodbus::Server start_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::DeviceMap &map);
+rodbus::Server start_rtu_server(rodbus::Runtime &runtime, const std::string &path, rodbus::DeviceMap &map);
+rodbus::Server start_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config, rodbus::DeviceMap &map);
 rodbus::TlsServerConfig get_ca_chain_config();
 rodbus::TlsServerConfig get_self_signed_config();
-void run_server(rodbus::Server &server);
+void run_server(rodbus::Server &server, rodbus::Device &device);
 void print_help();
-void run_command(rodbus::Server &server, const std::string &cmd);
+void run_command(rodbus::Server &server, rodbus::Device &device, const std::string &cmd);
 std::unique_ptr<rodbus::Logger> create_logger();
 std::unique_ptr<rodbus::WriteHandler> create_write_handler();
 std::unique_ptr<rodbus::AuthorizationHandler> create_auth_handler();
@@ -73,8 +72,13 @@ int main(int argc, char *argv[])
         auto runtime = rodbus::Runtime(runtime_config);
 
         // destroyed before the runtime, in reverse order of declaration
-        auto server = create_server(runtime, transport, argument);
-        run_server(server);
+        // ANCHOR: device_map_create
+        auto map = rodbus::DeviceMap();
+        // ANCHOR_END: device_map_create
+        auto device = add_device(map);
+        auto server = start_server(runtime, transport, argument, map);
+        run_server(server, device);
+        server.shutdown();
     }
     catch (const std::exception &ex) {
         std::cout << std::string("error: ") + ex.what() + "\n";
@@ -84,28 +88,13 @@ int main(int argc, char *argv[])
     return EXIT_SUCCESS;
 }
 
-rodbus::Server create_server(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument)
+rodbus::Device add_device(rodbus::DeviceMap &map)
 {
-    if (transport == "tcp") {
-        return create_tcp_server(runtime, split_endpoint(argument));
-    }
-    else if (transport == "rtu") {
-        return create_rtu_server(runtime, argument);
-    }
-    else if (transport == "tls-ca") {
-        return create_tls_server(runtime, split_endpoint(argument), get_ca_chain_config());
-    }
-    else {
-        // main only accepts known transports, so this is tls-self-signed
-        return create_tls_server(runtime, split_endpoint(argument), get_self_signed_config());
-    }
-}
+    // ANCHOR: add_device
+    auto device = map.add_device(UNIT_ID, create_write_handler());
 
-rodbus::DeviceMap create_device_map()
-{
-    // ANCHOR: device_map_init
     // POINT_COUNT points of each type, starting at index 0
-    auto init_transaction = rodbus::functional::database_callback([](rodbus::Database &db) {
+    auto add_points = rodbus::functional::database_transaction([](rodbus::Database &db) {
         for (uint16_t i = 0; i < POINT_COUNT; ++i) {
             db.add_coil(i, false);
             db.add_discrete_input(i, false);
@@ -113,69 +102,63 @@ rodbus::DeviceMap create_device_map()
             db.add_input_register(i, 0);
         }
     });
-    auto map = rodbus::DeviceMap();
-    map.add_endpoint(UNIT_ID, create_write_handler(), init_transaction);
-    // ANCHOR_END: device_map_init
+    device.transaction(add_points);
+    // ANCHOR_END: add_device
 
-    return map;
+    return device;
 }
 
-rodbus::Server create_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoint)
+rodbus::Server start_server(rodbus::Runtime &runtime, const std::string &transport, const std::string &argument, rodbus::DeviceMap &map)
 {
-    auto map = create_device_map();
+    if (transport == "tcp") {
+        return start_tcp_server(runtime, split_endpoint(argument), map);
+    }
+    else if (transport == "rtu") {
+        return start_rtu_server(runtime, argument, map);
+    }
+    else if (transport == "tls-ca") {
+        return start_tls_server(runtime, split_endpoint(argument), get_ca_chain_config(), map);
+    }
+    else {
+        // main only accepts known transports, so this is tls-self-signed
+        return start_tls_server(runtime, split_endpoint(argument), get_self_signed_config(), map);
+    }
+}
 
-    // ANCHOR: tcp_server_create
-    auto filter = rodbus::AddressFilter::any();
-    auto server = rodbus::Server::create_tcp(
-        runtime,
-        endpoint.host,
-        endpoint.port,
-        filter,
-        MAX_SESSIONS,
-        map,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
-    );
-    // ANCHOR_END: tcp_server_create
+rodbus::Server start_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::DeviceMap &map)
+{
+    // ANCHOR: start_tcp_server
+    auto config = rodbus::TcpServerConfig(endpoint.host, endpoint.port);
+    config.set_max_sessions(MAX_SESSIONS);
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
+
+    auto server = rodbus::Server::start_tcp(runtime, config, map);
+    // ANCHOR_END: start_tcp_server
 
     return server;
 }
 
-rodbus::Server create_rtu_server(rodbus::Runtime &runtime, const std::string &path)
+rodbus::Server start_rtu_server(rodbus::Runtime &runtime, const std::string &path, rodbus::DeviceMap &map)
 {
-    auto map = create_device_map();
+    // ANCHOR: start_rtu_server
+    auto config = rodbus::RtuServerConfig(path, rodbus::SerialPortSettings());
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
-    // ANCHOR: rtu_server_create
-    auto server = rodbus::Server::create_rtu(
-        runtime,
-        path,
-        rodbus::SerialPortSettings(),
-        rodbus::RetryStrategy(),
-        map,
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
-    );
-    // ANCHOR_END: rtu_server_create
+    auto server = rodbus::Server::start_rtu(runtime, config, map);
+    // ANCHOR_END: start_rtu_server
 
     return server;
 }
 
-rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config)
+rodbus::Server start_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config, rodbus::DeviceMap &map)
 {
-    auto map = create_device_map();
+    // ANCHOR: start_tls_server
+    auto config = rodbus::TcpServerConfig(endpoint.host, endpoint.port);
+    config.set_max_sessions(MAX_SESSIONS);
+    config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
-    // ANCHOR: tls_server_create
-    auto filter = rodbus::AddressFilter::any();
-    auto server = rodbus::Server::create_tls_with_authz(
-        runtime,
-        endpoint.host,
-        endpoint.port,
-        filter,
-        MAX_SESSIONS,
-        map,
-        tls_config,
-        create_auth_handler(),
-        rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing)
-    );
-    // ANCHOR_END: tls_server_create
+    auto server = rodbus::Server::start_tls_with_authorization(runtime, config, tls_config, map, create_auth_handler());
+    // ANCHOR_END: start_tls_server
 
     return server;
 }
@@ -213,7 +196,7 @@ rodbus::TlsServerConfig get_self_signed_config()
 }
 
 // run the console until "x" or the end of input
-void run_server(rodbus::Server &server)
+void run_server(rodbus::Server &server, rodbus::Device &device)
 {
     print_help();
 
@@ -231,7 +214,7 @@ void run_server(rodbus::Server &server)
         }
         else {
             try {
-                run_command(server, cmd);
+                run_command(server, device, cmd);
             }
             catch (const std::exception &ex) {
                 std::cout << cmd + ": " + ex.what() + "\n";
@@ -254,9 +237,9 @@ void print_help()
                  "  uir - increment every input register\n";
 }
 
-// the update transactions run while the database is locked, so client writes in between
+// the update transactions run with the device locked, so client writes in between
 // aren't lost; every point below POINT_COUNT exists, so the getters don't throw
-void run_command(rodbus::Server &server, const std::string &cmd)
+void run_command(rodbus::Server &server, rodbus::Device &device, const std::string &cmd)
 {
     // the decode level commands only queue the change
     if (cmd == "ed") {
@@ -269,40 +252,40 @@ void run_command(rodbus::Server &server, const std::string &cmd)
     }
     else if (cmd == "uc") {
         // ANCHOR: update_coil
-        auto transaction = rodbus::functional::database_callback([](rodbus::Database &db) {
+        auto transaction = rodbus::functional::database_transaction([](rodbus::Database &db) {
             for (uint16_t i = 0; i < POINT_COUNT; ++i) {
                 db.update_coil(i, !db.get_coil(i));
             }
         });
-        server.update_database(UNIT_ID, transaction);
+        device.transaction(transaction);
         // ANCHOR_END: update_coil
         std::cout << cmd + ": success\n";
     }
     else if (cmd == "udi") {
-        auto transaction = rodbus::functional::database_callback([](rodbus::Database &db) {
+        auto transaction = rodbus::functional::database_transaction([](rodbus::Database &db) {
             for (uint16_t i = 0; i < POINT_COUNT; ++i) {
                 db.update_discrete_input(i, !db.get_discrete_input(i));
             }
         });
-        server.update_database(UNIT_ID, transaction);
+        device.transaction(transaction);
         std::cout << cmd + ": success\n";
     }
     else if (cmd == "uhr") {
-        auto transaction = rodbus::functional::database_callback([](rodbus::Database &db) {
+        auto transaction = rodbus::functional::database_transaction([](rodbus::Database &db) {
             for (uint16_t i = 0; i < POINT_COUNT; ++i) {
                 db.update_holding_register(i, static_cast<uint16_t>(db.get_holding_register(i) + 1)); // 65535 wraps to 0
             }
         });
-        server.update_database(UNIT_ID, transaction);
+        device.transaction(transaction);
         std::cout << cmd + ": success\n";
     }
     else if (cmd == "uir") {
-        auto transaction = rodbus::functional::database_callback([](rodbus::Database &db) {
+        auto transaction = rodbus::functional::database_transaction([](rodbus::Database &db) {
             for (uint16_t i = 0; i < POINT_COUNT; ++i) {
                 db.update_input_register(i, static_cast<uint16_t>(db.get_input_register(i) + 1)); // 65535 wraps to 0
             }
         });
-        server.update_database(UNIT_ID, transaction);
+        device.transaction(transaction);
         std::cout << cmd + ": success\n";
     }
     else {
@@ -324,67 +307,36 @@ std::unique_ptr<rodbus::Logger> create_logger()
 }
 
 // ANCHOR: write_handler
+// each callback prints the values, which the server then stores if all the points exist
 class WriteHandler : public rodbus::WriteHandler {
     rodbus::WriteResult write_single_coil(uint16_t index, bool value, rodbus::Database &db) override
     {
-        if (!db.update_coil(index, value)) {
-            return rodbus::WriteResult::exception_init(rodbus::ModbusException::illegal_data_address);
-        }
         std::cout << "write coil " + std::to_string(index) + ": " + (value ? "true" : "false") + "\n";
-        return rodbus::WriteResult::success_init();
+        return rodbus::WriteResult::store();
     }
 
     rodbus::WriteResult write_single_register(uint16_t index, uint16_t value, rodbus::Database &db) override
     {
-        if (!db.update_holding_register(index, value)) {
-            return rodbus::WriteResult::exception_init(rodbus::ModbusException::illegal_data_address);
-        }
         std::cout << "write holding register " + std::to_string(index) + ": " + std::to_string(value) + "\n";
-        return rodbus::WriteResult::success_init();
+        return rodbus::WriteResult::store();
     }
 
     rodbus::WriteResult write_multiple_coils(uint16_t start, rodbus::BitValueIterator &it, rodbus::Database &db) override
     {
-        // buffer the values, checking every coil exists, before changing any
-        std::vector<rodbus::BitValue> values;
-        try {
-            while (it.next()) {
-                const auto value = it.get();
-                db.get_coil(value.index); // throws if the coil doesn't exist
-                values.push_back(value);
-            }
-        }
-        catch (const std::exception &) { // a missing point, or no memory for the buffer
-            return rodbus::WriteResult::exception_init(rodbus::ModbusException::illegal_data_address);
-        }
-
-        for (const auto &value : values) {
-            db.update_coil(value.index, value.value);
+        while (it.next()) {
+            const auto value = it.get();
             std::cout << "write coil " + std::to_string(value.index) + ": " + (value.value ? "true" : "false") + "\n";
         }
-        return rodbus::WriteResult::success_init();
+        return rodbus::WriteResult::store();
     }
 
     rodbus::WriteResult write_multiple_registers(uint16_t start, rodbus::RegisterValueIterator &it, rodbus::Database &db) override
     {
-        // buffer the values, checking every register exists, before changing any
-        std::vector<rodbus::RegisterValue> values;
-        try {
-            while (it.next()) {
-                const auto value = it.get();
-                db.get_holding_register(value.index); // throws if the register doesn't exist
-                values.push_back(value);
-            }
-        }
-        catch (const std::exception &) { // a missing point, or no memory for the buffer
-            return rodbus::WriteResult::exception_init(rodbus::ModbusException::illegal_data_address);
-        }
-
-        for (const auto &value : values) {
-            db.update_holding_register(value.index, value.value);
+        while (it.next()) {
+            const auto value = it.get();
             std::cout << "write holding register " + std::to_string(value.index) + ": " + std::to_string(value.value) + "\n";
         }
-        return rodbus::WriteResult::success_init();
+        return rodbus::WriteResult::store();
     }
 };
 

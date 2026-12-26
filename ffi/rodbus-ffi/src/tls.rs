@@ -7,11 +7,15 @@
 //! TLS configurations, whose factories load the files
 
 use std::ffi::CStr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use rodbus::client::{TcpClient, TlsError, TlsIdentityFiles};
+use rodbus::server::{Authorization, AuthorizationHandler, TcpServer};
+use rodbus::UnitId;
 
 use crate::ffi::{self, ParamError};
+use crate::set;
 use crate::slot::Config;
 
 pub type TlsClientConfig = Config<rodbus::client::TlsClientConfig>;
@@ -84,6 +88,22 @@ pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfi
     client.tls(config)
 }
 
+/// Serve with TLS, to clients that `handler` authorizes if there is one
+pub(crate) fn with_server_tls(
+    server: TcpServer,
+    max_handshakes: Option<NonZeroUsize>,
+    config: rodbus::server::TlsServerConfig,
+    handler: Option<ffi::AuthorizationHandler>,
+) -> TcpServer {
+    let server = set(server, max_handshakes, TcpServer::max_handshakes);
+    match handler {
+        Some(handler) => {
+            server.tls_with_authorization(config, AuthorizationHandlerWrapper::new(handler).wrap())
+        }
+        None => server.tls(config),
+    }
+}
+
 /// A class instance holding a configuration, or the error that its files gave
 fn create<T>(config: Result<T, TlsError>) -> Result<*mut Config<T>, ParamError> {
     match config {
@@ -128,5 +148,111 @@ impl From<ffi::MinTlsVersion> for rodbus::client::MinTlsVersion {
             ffi::MinTlsVersion::V12 => Self::V1_2,
             ffi::MinTlsVersion::V13 => Self::V1_3,
         }
+    }
+}
+
+struct AuthorizationHandlerWrapper {
+    inner: ffi::AuthorizationHandler,
+}
+
+impl AuthorizationHandlerWrapper {
+    fn new(inner: ffi::AuthorizationHandler) -> Self {
+        Self { inner }
+    }
+}
+
+impl AuthorizationHandler for AuthorizationHandlerWrapper {
+    fn read_coils(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .read_coils(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn read_discrete_inputs(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .read_discrete_inputs(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn read_holding_registers(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .read_holding_registers(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn read_input_registers(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .read_input_registers(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn write_single_coil(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .write_single_coil(unit_id.value, idx, role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn write_single_register(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .write_single_register(unit_id.value, idx, role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn write_multiple_coils(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .write_multiple_coils(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
+    }
+
+    fn write_multiple_registers(
+        &self,
+        unit_id: UnitId,
+        range: rodbus::AddressRange,
+        role: &str,
+    ) -> Authorization {
+        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
+        self.inner
+            .write_multiple_registers(unit_id.value, range.into(), role)
+            .map(|result| result.into())
+            .unwrap_or(Authorization::Deny)
     }
 }

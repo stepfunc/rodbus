@@ -6,10 +6,47 @@
 
 //! What binding classes hold.
 //!
+//! A [`Slot`] holds a value that is configured in place, until the call that starts something on it
+//! takes it. What's left is a shell: its methods fail with [`ParamError::Consumed`], and its
+//! destructor frees it.
+//!
 //! A [`Config`] holds a value that is only ever copied into what it configures, so it can be used any
 //! number of times.
 
 use crate::ffi::ParamError;
+
+pub struct Slot<T>(Option<T>);
+
+impl<T> Slot<T> {
+    /// A class instance holding `value`
+    pub(crate) fn create(value: T) -> *mut Self {
+        Box::into_raw(Box::new(Self(Some(value))))
+    }
+
+    /// Free an instance, or its shell
+    pub(crate) unsafe fn destroy(instance: *mut Self) {
+        if !instance.is_null() {
+            drop(Box::from_raw(instance));
+        }
+    }
+
+    /// Apply `change` to the value, and return what it returns
+    ///
+    /// `change` must not call foreign code, which could use the instance.
+    pub(crate) unsafe fn with<R, F: FnOnce(&mut T) -> R>(
+        instance: *mut Self,
+        change: F,
+    ) -> Result<R, ParamError> {
+        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        slot.0.as_mut().map(change).ok_or(ParamError::Consumed)
+    }
+
+    /// Take the value, leaving a shell
+    pub(crate) unsafe fn take(instance: *mut Self) -> Result<T, ParamError> {
+        let slot = instance.as_mut().ok_or(ParamError::NullParameter)?;
+        slot.0.take().ok_or(ParamError::Consumed)
+    }
+}
 
 pub struct Config<T>(T);
 

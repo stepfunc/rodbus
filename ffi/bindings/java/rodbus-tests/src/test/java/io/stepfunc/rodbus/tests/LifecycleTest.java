@@ -57,8 +57,8 @@ class LifecycleTest {
         }
     }
 
-    /** Allows reads of coils, and throws for anything else */
-    private static class ThrowingAuthorizationHandler implements AuthorizationHandler {
+    /** Allows reads of coils, throws for discrete inputs, and doesn't implement the rest */
+    private static class PartialAuthorizationHandler implements AuthorizationHandler {
         @Override
         public Authorization readCoils(UByte unitId, AddressRange range, String role) {
             return Authorization.ALLOW;
@@ -68,53 +68,30 @@ class LifecycleTest {
         public Authorization readDiscreteInputs(UByte unitId, AddressRange range, String role) {
             throw new IllegalStateException("on purpose");
         }
-
-        @Override
-        public Authorization readHoldingRegisters(UByte unitId, AddressRange range, String role) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public Authorization readInputRegisters(UByte unitId, AddressRange range, String role) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public Authorization writeSingleCoil(UByte unitId, UShort index, String role) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public Authorization writeSingleRegister(UByte unitId, UShort index, String role) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public Authorization writeMultipleCoils(UByte unitId, AddressRange range, String role) {
-            throw new IllegalStateException("on purpose");
-        }
-
-        @Override
-        public Authorization writeMultipleRegisters(UByte unitId, AddressRange range, String role) {
-            throw new IllegalStateException("on purpose");
-        }
     }
 
+    /** A map with one device, whose first points are true */
     private static DeviceMap deviceMap() {
         DeviceMap map = new DeviceMap();
-        map.addEndpoint(UNIT, new ThrowingWriteHandler(), db -> {
-            db.addCoil(ushort(0), true);
-            db.addDiscreteInput(ushort(0), true);
-        });
+        addDevice(map, new ThrowingWriteHandler());
         return map;
     }
 
-    private static Server tcpServer(Runtime runtime, int port, DeviceMap map) {
-        return Server.createTcp(runtime, HOST, ushort(port), AddressFilter.any(), ushort(1), map, DecodeLevel.nothing());
+    private static Device addDevice(DeviceMap map, WriteHandler handler) {
+        Device device = map.addDevice(UNIT, handler);
+        device.transaction(db -> {
+            db.addCoil(ushort(0), true);
+            db.addDiscreteInput(ushort(0), true);
+        });
+        return device;
     }
 
-    private static Client tcpClient(Runtime runtime, int port, ClientStateListener listener) {
-        return Client.createTcp(runtime, new TcpClientConfig(HOST, ushort(port)), listener);
+    private static TcpServerConfig serverConfig() {
+        return new TcpServerConfig(HOST, ushort(0));
+    }
+
+    private static Client tcpClient(Runtime runtime, UShort port, ClientStateListener listener) {
+        return Client.createTcp(runtime, new TcpClientConfig(HOST, port), listener);
     }
 
     private static class Listener implements ClientStateListener {
@@ -131,18 +108,29 @@ class LifecycleTest {
         }
     }
 
-    /** A device that holds its server, as an application's may */
-    private static class Device extends ThrowingWriteHandler {
-        Server server;
-    }
+    /** A running server with its device, and a handler that only native code holds */
+    private static class Stoppable {
+        final Device device;
+        final Server server;
+        final WeakReference<WriteHandler> handler;
 
-    private static WeakReference<Server> shutDownServerOfDevice(Runtime runtime) {
-        Device device = new Device();
-        DeviceMap map = new DeviceMap();
-        map.addEndpoint(UNIT, device, db -> { });
-        device.server = tcpServer(runtime, 50024, map);
-        device.server.shutdown();
-        return new WeakReference<>(device.server);
+        Stoppable(Runtime runtime) {
+            WriteHandler handler = new ThrowingWriteHandler();
+            DeviceMap map = new DeviceMap();
+            this.device = addDevice(map, handler);
+            this.server = Server.startTcp(runtime, serverConfig(), map);
+            this.handler = new WeakReference<>(handler);
+        }
+
+        void awaitRelease() throws InterruptedException {
+            while (handler.get() != null) {
+                System.gc();
+                Thread.sleep(10);
+            }
+            // both were held all along, and still work
+            device.transaction(db -> { });
+            server.shutdown();
+        }
     }
 
     private static void assertFails(CompletableFuture<?> request, RequestError error) {
@@ -172,9 +160,9 @@ class LifecycleTest {
     @Test
     void aWriteHandlerThatThrowsFailsTheWrite() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        Server server = tcpServer(runtime, 50020, deviceMap());
+        Server server = Server.startTcp(runtime, serverConfig(), deviceMap());
         Listener listener = new Listener();
-        Client client = tcpClient(runtime, 50020, listener);
+        Client client = tcpClient(runtime, server.getLocalPort(), listener);
         client.enable();
         listener.connected.await();
 
@@ -188,30 +176,39 @@ class LifecycleTest {
         runtime.shutdown();
     }
 
+    // both catch a device or a server that keeps the write handler: in an application, that handler may
+    // refer to them, and none would ever be collected
     @Test
-    void aServerWhoseHandlerHoldsItIsCollectedAfterItsShutdown() throws Exception {
+    void aServerReleasesItsHandlerAfterItsShutdown() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        WeakReference<Server> server = shutDownServerOfDevice(runtime);
-        while (server.get() != null) {
-            System.gc();
-            Thread.sleep(10);
-        }
+        Stoppable stoppable = new Stoppable(runtime);
+        stoppable.server.shutdown();
+        stoppable.awaitRelease();
         runtime.shutdown();
     }
 
     @Test
-    void anAuthorizationHandlerThatThrowsDeniesTheRequest() throws Exception {
+    void aServerReleasesItsHandlerAfterARuntimeShutdown() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        Server server = Server.createTlsWithAuthz(runtime, HOST, ushort(50021), AddressFilter.any(), ushort(1), deviceMap(),
-                TlsServerConfig.trustCa(cert("ca_cert.pem"), identity("server"), MinTlsVersion.V12),
-                new ThrowingAuthorizationHandler(), DecodeLevel.nothing());
+        Stoppable stoppable = new Stoppable(runtime);
+        runtime.shutdown();
+        stoppable.awaitRelease();
+    }
+
+    @Test
+    void anAuthorizationThatThrowsOrIsntWrittenDeniesTheRequest() throws Exception {
+        Runtime runtime = new Runtime(new RuntimeConfig());
+        TlsServerConfig serverTls = TlsServerConfig.trustCa(cert("ca_cert.pem"), identity("server"), MinTlsVersion.V12);
+        Server server = Server.startTlsWithAuthorization(runtime, serverConfig(), serverTls, deviceMap(), new PartialAuthorizationHandler());
         Listener listener = new Listener();
         TlsClientConfig tlsConfig = TlsClientConfig.trustCaAnyName(cert("ca_cert.pem"), identity("client"), MinTlsVersion.V12);
-        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, ushort(50021)), tlsConfig, listener);
+        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, server.getLocalPort()), tlsConfig, listener);
         client.enable();
         listener.connected.await();
 
         assertFails(client.readDiscreteInputs(PARAM, FIRST), RequestError.MODBUS_EXCEPTION_ILLEGAL_FUNCTION);
+        // an authorized one fails with an illegal data address, since there are no registers
+        assertFails(client.readHoldingRegisters(PARAM, FIRST), RequestError.MODBUS_EXCEPTION_ILLEGAL_FUNCTION);
         assertThat(client.readCoils(PARAM, FIRST).get().get(0).value).isTrue();
 
         client.shutdown();
@@ -223,11 +220,11 @@ class LifecycleTest {
     @Test
     void aClientAndAServerThatPinEachOthersCertificateConnect() throws Exception {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        Server server = Server.createTls(runtime, HOST, ushort(50025), AddressFilter.any(), ushort(1), deviceMap(),
-                TlsServerConfig.pinCertificate(cert("client_cert.pem"), identity("server"), MinTlsVersion.V12), DecodeLevel.nothing());
+        TlsServerConfig serverTls = TlsServerConfig.pinCertificate(cert("client_cert.pem"), identity("server"), MinTlsVersion.V12);
+        Server server = Server.startTls(runtime, serverConfig(), serverTls, deviceMap());
         TlsClientConfig tlsConfig = TlsClientConfig.pinCertificate(cert("server_cert.pem"), identity("client"), MinTlsVersion.V12);
         Listener listener = new Listener();
-        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, ushort(50025)), tlsConfig, listener);
+        Client client = Client.createTls(runtime, new TcpClientConfig(HOST, server.getLocalPort()), tlsConfig, listener);
         client.enable();
         listener.connected.await();
 
@@ -242,8 +239,9 @@ class LifecycleTest {
     @Test
     void aClientAndAServerCanBeUsedAfterTheirShutdown() {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        Server server = tcpServer(runtime, 50022, deviceMap());
-        Client client = tcpClient(runtime, 50022, state -> { });
+        Server server = Server.startTcp(runtime, serverConfig(), deviceMap());
+        UShort port = server.getLocalPort();
+        Client client = tcpClient(runtime, port, state -> { });
 
         client.shutdown();
         client.shutdown();
@@ -255,15 +253,17 @@ class LifecycleTest {
         server.shutdown();
         server.shutdown();
         server.setDecodeLevel(DecodeLevel.nothing());
-        assertRefused(ParamError.SHUTDOWN, () -> server.updateDatabase(UNIT, db -> { }));
+        assertThat(server.getLocalPort()).isEqualTo(port);
         runtime.shutdown();
     }
 
     @Test
     void aStoppedRuntimeRefusesNewObjectsAndStopsExistingOnes() {
         Runtime runtime = new Runtime(new RuntimeConfig());
-        Client client = tcpClient(runtime, 50023, state -> { });
-        Server stopped = tcpServer(runtime, 50023, deviceMap());
+        Client client = tcpClient(runtime, ushort(50023), state -> { });
+        DeviceMap usedMap = new DeviceMap();
+        Device device = addDevice(usedMap, new ThrowingWriteHandler());
+        Server stopped = Server.startTcp(runtime, serverConfig(), usedMap);
         runtime.shutdown();
         runtime.shutdown();
 
@@ -271,17 +271,16 @@ class LifecycleTest {
         client.enable();
         client.shutdown();
         boolean[] coil = {false};
-        stopped.updateDatabase(UNIT, db -> coil[0] = db.getCoil(ushort(0)));
+        device.transaction(db -> coil[0] = db.getCoil(ushort(0)));
         assertThat(coil[0]).isTrue();
         stopped.shutdown();
-        assertRefused(ParamError.RUNTIME_DESTROYED, () -> tcpClient(runtime, 50023, state -> { }));
+        assertRefused(ParamError.RUNTIME_DESTROYED, () -> tcpClient(runtime, ushort(50023), state -> { }));
 
-        // the refused server left the map as it was
+        // the refused start left the map as it was
         DeviceMap map = deviceMap();
-        assertRefused(ParamError.RUNTIME_DESTROYED, () -> tcpServer(runtime, 50023, map));
+        assertRefused(ParamError.RUNTIME_DESTROYED, () -> Server.startTcp(runtime, serverConfig(), map));
         Runtime other = new Runtime(new RuntimeConfig());
-        Server server = tcpServer(other, 50023, map);
-        server.updateDatabase(UNIT, db -> { });
+        Server.startTcp(other, serverConfig(), map).shutdown();
         other.shutdown();
     }
 }

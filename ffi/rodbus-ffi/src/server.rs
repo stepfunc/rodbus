@@ -4,45 +4,199 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::ffi;
-use crate::slot::Config;
-use crate::Database;
-use rodbus::server::ServerHandle;
-use rodbus::{Bits, ExceptionCode, Indexed, Registers, UnitId};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Weak};
 
-use rodbus::server::*;
-use rodbus::server::{RequestHandler, ServerHandlerMap};
+use rodbus::server::{
+    BadIpv4Wildcard, RequestHandler, ServerHandle, ServerHandlerMap, ServerHandlerType, ServerTask,
+    TcpServer, WildcardIPv4,
+};
+use rodbus::{Bits, DecodeLevel, ExceptionCode, Indexed, Registers, UnitId};
 
-struct RequestHandlerWrapper {
-    database: Database,
-    write_handler: ffi::WriteHandler,
+use crate::ffi::{self, ParamError};
+use crate::slot::{Config, Slot};
+use crate::{
+    at_least_one, rtu_server, runtime_handle, serial_settings, set, with_server_tls, Database,
+    Runtime, RuntimeHandle, SerialSettings, TlsServerConfig,
+};
+
+pub type TcpServerConfig = Config<TcpServerSettings>;
+pub type RtuServerConfig = Config<RtuServerSettings>;
+pub type DeviceMap = Slot<Devices>;
+
+/// What a [`TcpServerConfig`] holds, where an option that isn't set keeps the default of [`TcpServer`]
+#[derive(Clone)]
+pub struct TcpServerSettings {
+    address: SocketAddr,
+    /// a null filter is an error of the start, since it must not mean any address
+    filter: Option<Result<rodbus::server::AddressFilter, ParamError>>,
+    max_sessions: Option<NonZeroUsize>,
+    max_handshakes: Option<NonZeroUsize>,
+    decode_level: Option<DecodeLevel>,
 }
 
-impl RequestHandlerWrapper {
-    pub(crate) fn new(handler: ffi::WriteHandler) -> Self {
+impl TcpServerSettings {
+    fn new(address: SocketAddr) -> Self {
         Self {
-            database: Database::new(),
-            write_handler: handler,
+            address,
+            filter: None,
+            max_sessions: None,
+            max_handshakes: None,
+            decode_level: None,
+        }
+    }
+
+    /// The server without its options for TLS
+    fn server(self) -> Result<TcpServer, ParamError> {
+        let server = TcpServer::new(self.address);
+        let server = set(server, self.filter.transpose()?, TcpServer::filter);
+        let server = set(server, self.max_sessions, TcpServer::max_sessions);
+        Ok(set(server, self.decode_level, TcpServer::decode_level))
+    }
+}
+
+/// What an [`RtuServerConfig`] holds, where an option that isn't set keeps the default of
+/// `RtuServer`
+///
+/// There is none in a library built without serial support, since the serial settings have no values.
+#[derive(Clone)]
+pub struct RtuServerSettings {
+    pub(crate) path: String,
+    pub(crate) serial_settings: SerialSettings,
+    pub(crate) retry_strategy: Option<ffi::RetryStrategy>,
+    pub(crate) decode_level: Option<DecodeLevel>,
+}
+
+impl RtuServerSettings {
+    fn new(path: String, serial_settings: SerialSettings) -> Self {
+        Self {
+            path,
+            serial_settings,
+            retry_strategy: None,
+            decode_level: None,
         }
     }
 }
 
-pub struct DeviceMap {
-    inner: ServerHandlerMap<RequestHandlerWrapper>,
+pub(crate) unsafe fn tcp_server_config_create(
+    address: &CStr,
+    port: u16,
+) -> Result<*mut TcpServerConfig, ParamError> {
+    let address = address.to_str()?.parse::<IpAddr>()?;
+    let address = SocketAddr::new(address, port);
+    Ok(Config::create(TcpServerSettings::new(address)))
 }
 
-impl DeviceMap {
-    /// Take every endpoint, once the server that serves them exists
-    fn take(&mut self) -> ServerHandlerMap<RequestHandlerWrapper> {
-        std::mem::replace(&mut self.inner, ServerHandlerMap::new())
+pub(crate) unsafe fn tcp_server_config_destroy(config: *mut TcpServerConfig) {
+    Config::destroy(config)
+}
+
+pub(crate) unsafe fn tcp_server_config_set_filter(
+    config: *mut TcpServerConfig,
+    filter: *mut AddressFilter,
+) {
+    let filter = filter.as_ref().ok_or(ParamError::NullParameter);
+    Config::update(config, |x| x.filter = Some(filter.map(Into::into)))
+}
+
+pub(crate) unsafe fn tcp_server_config_set_max_sessions(config: *mut TcpServerConfig, max: u16) {
+    Config::update(config, |x| x.max_sessions = Some(at_least_one(max)))
+}
+
+pub(crate) unsafe fn tcp_server_config_set_max_handshakes(config: *mut TcpServerConfig, max: u16) {
+    Config::update(config, |x| x.max_handshakes = Some(at_least_one(max)))
+}
+
+pub(crate) unsafe fn tcp_server_config_set_decode_level(
+    config: *mut TcpServerConfig,
+    level: ffi::DecodeLevel,
+) {
+    Config::update(config, |x| x.decode_level = Some(level.into()))
+}
+
+pub(crate) unsafe fn rtu_server_config_create(
+    path: &CStr,
+    settings: ffi::SerialPortSettings,
+) -> Result<*mut RtuServerConfig, ParamError> {
+    let settings = serial_settings(settings)?;
+    let path = path.to_str()?.to_owned();
+    Ok(Config::create(RtuServerSettings::new(path, settings)))
+}
+
+pub(crate) unsafe fn rtu_server_config_destroy(config: *mut RtuServerConfig) {
+    Config::destroy(config)
+}
+
+pub(crate) unsafe fn rtu_server_config_set_retry_strategy(
+    config: *mut RtuServerConfig,
+    strategy: ffi::RetryStrategy,
+) {
+    Config::update(config, |x| x.retry_strategy = Some(strategy))
+}
+
+pub(crate) unsafe fn rtu_server_config_set_decode_level(
+    config: *mut RtuServerConfig,
+    level: ffi::DecodeLevel,
+) {
+    Config::update(config, |x| x.decode_level = Some(level.into()))
+}
+
+pub(crate) unsafe fn tls_server_config_destroy(config: *mut TlsServerConfig) {
+    Config::destroy(config)
+}
+
+/// What the mutex of a device protects
+pub struct DeviceState {
+    database: Database,
+    /// Held by the map, then by the server's task, so that a [`Device`] keeps only the database. In
+    /// .NET and Java, a handler that native code holds is never collected, nor is what it refers to.
+    write_handler: Weak<ffi::WriteHandler>,
+}
+
+impl DeviceState {
+    /// Run the write handler, then `store` the request's values if it says so
+    fn write<C, S>(&mut self, call: C, store: S) -> Result<(), ExceptionCode>
+    where
+        C: FnOnce(&ffi::WriteHandler, &mut Database) -> Option<ffi::WriteResult>,
+        S: FnOnce(&mut Database) -> Result<(), ExceptionCode>,
+    {
+        let result = {
+            // declared first, so it still covers the handler's destructor if this is the last reference
+            let _access = DatabaseAccess::enter();
+            // there is none only once the runtime has dropped the server's task
+            let handler = self
+                .write_handler
+                .upgrade()
+                .ok_or(ExceptionCode::ServerDeviceFailure)?;
+            call(&handler, &mut self.database)
+        };
+        // a callback that isn't written means that the device doesn't support the request
+        let result = result.ok_or(ExceptionCode::IllegalFunction)?;
+        match result.outcome() {
+            ffi::WriteOutcome::Store => store(&mut self.database),
+            ffi::WriteOutcome::Handled => Ok(()),
+            ffi::WriteOutcome::Exception => Err(result.exception_code()),
+        }
     }
 }
 
-impl RequestHandler for RequestHandlerWrapper {
+/// Store every value, or none of them if a point doesn't exist
+fn store<T, I>(points: &mut HashMap<u16, T>, values: I) -> Result<(), ExceptionCode>
+where
+    I: Iterator<Item = Indexed<T>> + Clone,
+{
+    if !values.clone().all(|x| points.contains_key(&x.index)) {
+        return Err(ExceptionCode::IllegalDataAddress);
+    }
+    points.extend(values.map(|x| (x.index, x.value)));
+    Ok(())
+}
+
+impl RequestHandler for DeviceState {
     fn read_coil(&self, address: u16) -> Result<bool, ExceptionCode> {
         match self.database.coils.get(&address) {
             Some(x) => Ok(*x),
@@ -72,449 +226,257 @@ impl RequestHandler for RequestHandlerWrapper {
     }
 
     fn write_single_coil(&mut self, value: Indexed<bool>) -> Result<(), ExceptionCode> {
-        match self
-            .write_handler
-            .write_single_coil(value.index, value.value, &mut self.database)
-        {
-            Some(x) => x.convert_to_result(),
-            None => Err(ExceptionCode::IllegalFunction),
-        }
+        self.write(
+            |handler, database| handler.write_single_coil(value.index, value.value, database),
+            |database| store(&mut database.coils, std::iter::once(value)),
+        )
     }
 
     fn write_single_register(&mut self, value: Indexed<u16>) -> Result<(), ExceptionCode> {
-        match self
-            .write_handler
-            .write_single_register(value.index, value.value, &mut self.database)
-        {
-            Some(x) => x.convert_to_result(),
-            None => Err(ExceptionCode::IllegalFunction),
-        }
+        self.write(
+            |handler, database| handler.write_single_register(value.index, value.value, database),
+            |database| store(&mut database.holding_registers, std::iter::once(value)),
+        )
     }
 
     fn write_multiple_coils(&mut self, values: Bits) -> Result<(), ExceptionCode> {
         let mut iterator = crate::BitValueIterator::new(values.iter());
-
-        match self.write_handler.write_multiple_coils(
-            values.range().start(),
-            &mut iterator,
-            &mut self.database,
-        ) {
-            Some(x) => x.convert_to_result(),
-            None => Err(ExceptionCode::IllegalFunction),
-        }
+        self.write(
+            |handler, database| {
+                handler.write_multiple_coils(values.range().start(), &mut iterator, database)
+            },
+            |database| store(&mut database.coils, values.iter()),
+        )
     }
 
     fn write_multiple_registers(&mut self, values: Registers) -> Result<(), ExceptionCode> {
         let mut iterator = crate::RegisterValueIterator::new(values.iter());
+        self.write(
+            |handler, database| {
+                handler.write_multiple_registers(values.range().start(), &mut iterator, database)
+            },
+            |database| store(&mut database.holding_registers, values.iter()),
+        )
+    }
+}
 
-        match self.write_handler.write_multiple_registers(
-            values.range().start(),
-            &mut iterator,
-            &mut self.database,
-        ) {
-            Some(x) => x.convert_to_result(),
-            None => Err(ExceptionCode::IllegalFunction),
+thread_local! {
+    static ACCESSING_DATABASE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks this thread as running a write handler or a transaction, in which another transaction would
+/// wait for a lock that this thread holds, or that a thread waiting for this one does
+struct DatabaseAccess;
+
+impl DatabaseAccess {
+    /// `None` if the thread is marked already, which it then stays when this returns
+    fn enter() -> Option<Self> {
+        if ACCESSING_DATABASE.replace(true) {
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for DatabaseAccess {
+    fn drop(&mut self) {
+        ACCESSING_DATABASE.set(false);
+    }
+}
+
+/// What a [`DeviceMap`] holds until a server takes it
+#[derive(Clone)]
+pub struct Devices {
+    map: ServerHandlerMap<DeviceState>,
+    /// what keeps the write handlers alive
+    handlers: Vec<Arc<ffi::WriteHandler>>,
+}
+
+impl Devices {
+    fn new() -> Self {
+        Self {
+            map: ServerHandlerMap::new(),
+            handlers: Vec::new(),
         }
     }
-}
 
-#[cfg(feature = "tls")]
-struct AuthorizationHandlerWrapper {
-    inner: ffi::AuthorizationHandler,
-}
-
-#[cfg(feature = "tls")]
-impl AuthorizationHandlerWrapper {
-    fn new(inner: ffi::AuthorizationHandler) -> Self {
-        Self { inner }
-    }
-}
-
-#[cfg(feature = "tls")]
-impl AuthorizationHandler for AuthorizationHandlerWrapper {
-    fn read_coils(
-        &self,
+    fn add(
+        &mut self,
         unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .read_coils(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn read_discrete_inputs(
-        &self,
-        unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .read_discrete_inputs(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn read_holding_registers(
-        &self,
-        unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .read_holding_registers(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn read_input_registers(
-        &self,
-        unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .read_input_registers(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn write_single_coil(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .write_single_coil(unit_id.value, idx, role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn write_single_register(&self, unit_id: UnitId, idx: u16, role: &str) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .write_single_register(unit_id.value, idx, role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn write_multiple_coils(
-        &self,
-        unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .write_multiple_coils(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-
-    fn write_multiple_registers(
-        &self,
-        unit_id: UnitId,
-        range: rodbus::AddressRange,
-        role: &str,
-    ) -> Authorization {
-        let role = unsafe { &std::ffi::CString::from_vec_unchecked(role.into()) };
-        self.inner
-            .write_multiple_registers(unit_id.value, range.into(), role)
-            .map(|result| result.into())
-            .unwrap_or(Authorization::Deny)
-    }
-}
-
-pub struct Server {
-    inner: ServerHandle,
-    /// Taken by a shutdown. In .NET and Java, a handler here is reachable for the garbage collector, and
-    /// it may refer to its server, which would then never be collected.
-    map: Mutex<Option<ServerHandlerMap<RequestHandlerWrapper>>>,
-}
-
-impl Server {
-    fn create(inner: ServerHandle, map: ServerHandlerMap<RequestHandlerWrapper>) -> *mut Self {
-        let map = Mutex::new(Some(map));
-        Box::into_raw(Box::new(Self { inner, map }))
-    }
-
-    fn shutdown(&self) {
-        self.inner.shutdown();
-        // dropped once the lock is released, since destroying a handler calls the application
-        let map = self.map.lock().unwrap().take();
-        drop(map);
-    }
-
-    /// The handler of the unit `id`, without keeping the map locked while it's used
-    fn handler(
-        &self,
-        id: UnitId,
-    ) -> Result<ServerHandlerType<RequestHandlerWrapper>, ffi::ParamError> {
-        let map = self.map.lock().unwrap();
-        let map = map.as_ref().ok_or(ffi::ParamError::Shutdown)?;
-        map.get(id).cloned().ok_or(ffi::ParamError::InvalidUnitId)
+        handler: &Arc<ffi::WriteHandler>,
+    ) -> Result<Device, ParamError> {
+        if self.map.get(unit_id).is_some() {
+            return Err(ParamError::DuplicateUnitId);
+        }
+        let state = DeviceState {
+            database: Database::new(),
+            write_handler: Arc::downgrade(handler),
+        }
+        .wrap();
+        self.map.add(unit_id, state.clone());
+        self.handlers.push(handler.clone());
+        Ok(Device { state })
     }
 }
 
 pub(crate) unsafe fn device_map_create() -> *mut DeviceMap {
-    Box::into_raw(Box::new(DeviceMap {
-        inner: ServerHandlerMap::new(),
-    }))
+    Slot::create(Devices::new())
 }
 
 pub(crate) unsafe fn device_map_destroy(map: *mut DeviceMap) {
-    if !map.is_null() {
-        drop(Box::from_raw(map));
-    }
+    Slot::destroy(map)
 }
 
-pub(crate) unsafe fn device_map_add_endpoint(
+pub(crate) unsafe fn device_map_add_device(
     map: *mut DeviceMap,
     unit_id: u8,
     handler: ffi::WriteHandler,
-    configure: ffi::DatabaseCallback,
-) -> bool {
-    let map = match map.as_mut() {
-        Some(x) => x,
-        None => return false,
-    };
+) -> Result<*mut Device, ParamError> {
+    // a refused handler is destroyed when this returns, not while the map is borrowed
+    let handler = Arc::new(handler);
+    let device = Slot::with(map, |devices| devices.add(UnitId::new(unit_id), &handler))??;
+    Ok(Box::into_raw(Box::new(device)))
+}
 
-    let unit_id = UnitId::new(unit_id);
-    if map.inner.get(unit_id).is_some() {
-        return false;
+pub struct Device {
+    state: ServerHandlerType<DeviceState>,
+}
+
+pub(crate) unsafe fn device_destroy(device: *mut Device) {
+    if !device.is_null() {
+        drop(Box::from_raw(device));
     }
-
-    let mut handler = RequestHandlerWrapper::new(handler);
-
-    configure.callback(&mut handler.database);
-
-    map.inner.add(unit_id, handler.wrap());
-
-    true
 }
 
-fn get_socket_addr(ip: &std::ffi::CStr, port: u16) -> Result<SocketAddr, ffi::ParamError> {
-    let ip = ip.to_str()?.parse::<IpAddr>()?;
-    Ok(SocketAddr::new(ip, port))
+pub(crate) unsafe fn device_transaction(
+    device: *mut Device,
+    transaction: ffi::DatabaseTransaction,
+) -> Result<(), ParamError> {
+    let device = device.as_ref().ok_or(ParamError::NullParameter)?;
+    let _access = DatabaseAccess::enter().ok_or(ParamError::NestedTransaction)?;
+    let mut state = device.state.lock().unwrap();
+    transaction.execute(&mut state.database);
+    Ok(())
 }
 
-/// Bind `server` and spawn its task, which serves `endpoints` in up to `max_sessions` sessions,
-/// where zero is treated as one
-fn spawn_tcp_server(
-    runtime: &crate::RuntimeHandle,
-    server: TcpServer,
-    max_sessions: u16,
-    endpoints: &mut crate::DeviceMap,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    let server =
-        server.max_sessions(NonZeroUsize::new(max_sessions.into()).unwrap_or(NonZeroUsize::MIN));
-    let handlers = endpoints.inner.clone();
-    let create_server = async move {
-        let (handle, task) = server.bind(handlers).await?;
-        if max_sessions == 0 {
-            tracing::warn!("Max sessions to 0, defaulting to 1");
-        }
-        tokio::spawn(task.run());
-        Ok::<_, std::io::Error>(ServerHandle::from(handle))
-    };
-
-    let inner = runtime
-        .block_on(create_server)?
-        .map_err(|_| ffi::ParamError::ServerBindError)?;
-
-    let map = endpoints.take();
-    Ok(Server::create(inner, map))
-}
-
-pub(crate) unsafe fn server_create_tcp(
-    runtime: *mut crate::Runtime,
-    ip_addr: &std::ffi::CStr,
+pub struct Server {
+    inner: ServerHandle,
+    /// zero for a serial port
     port: u16,
-    filter: *mut crate::AddressFilter,
-    max_sessions: u16,
-    endpoints: *mut crate::DeviceMap,
-    decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let address = get_socket_addr(ip_addr, port)?;
-    let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-
-    let server = TcpServer::new(address)
-        .filter(filter.into())
-        .decode_level(decode_level.into());
-    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn server_create_rtu(
-    _runtime: *mut crate::Runtime,
-    _path: &std::ffi::CStr,
-    _serial_params: ffi::SerialPortSettings,
-    _port_retry_delay: ffi::RetryStrategy,
-    _endpoints: *mut crate::DeviceMap,
-    _decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
+pub(crate) unsafe fn server_start_tcp(
+    runtime: *mut Runtime,
+    config: *mut TcpServerConfig,
+    map: *mut DeviceMap,
+) -> Result<*mut Server, ParamError> {
+    let server = Config::copy(config)?.server()?;
+    start_tcp_server(runtime, server, map)
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn server_create_rtu(
-    runtime: *mut crate::Runtime,
-    path: &std::ffi::CStr,
-    serial_params: ffi::SerialPortSettings,
-    retry: ffi::RetryStrategy,
-    endpoints: *mut crate::DeviceMap,
-    decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let (handle, task) = RtuServer::new(path.to_str()?, serial_params.into())
-        .retry(retry.into())
-        .decode_level(decode_level.into())
-        .task(endpoints.inner.clone());
-    runtime.spawn(task.run())?;
-
-    let map = endpoints.take();
-    Ok(Server::create(handle, map))
-}
-
-pub(crate) unsafe fn server_create_tls(
-    runtime: *mut crate::Runtime,
-    ip_addr: &std::ffi::CStr,
-    port: u16,
-    filter: *mut crate::AddressFilter,
-    max_sessions: u16,
-    endpoints: *mut crate::DeviceMap,
-    tls_config: *mut crate::TlsServerConfig,
-    decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    server_create_tls_impl(
-        runtime,
-        ip_addr,
-        port,
-        filter,
-        max_sessions,
-        endpoints,
-        tls_config,
-        None,
-        decode_level,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn server_create_tls_with_authz(
-    runtime: *mut crate::Runtime,
-    ip_addr: &std::ffi::CStr,
-    port: u16,
-    filter: *mut crate::AddressFilter,
-    max_sessions: u16,
-    endpoints: *mut crate::DeviceMap,
-    tls_config: *mut crate::TlsServerConfig,
-    auth_handler: ffi::AuthorizationHandler,
-    decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    server_create_tls_impl(
-        runtime,
-        ip_addr,
-        port,
-        filter,
-        max_sessions,
-        endpoints,
-        tls_config,
-        Some(auth_handler),
-        decode_level,
-    )
-}
-
-#[cfg(not(feature = "tls"))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn server_create_tls_impl(
-    _runtime: *mut crate::Runtime,
-    _ip_addr: &std::ffi::CStr,
-    _port: u16,
-    _filter: *mut crate::AddressFilter,
-    _max_sessions: u16,
-    _endpoints: *mut crate::DeviceMap,
-    _tls_config: *mut crate::TlsServerConfig,
-    _auth_handler: Option<ffi::AuthorizationHandler>,
-    _decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "tls")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn server_create_tls_impl(
-    runtime: *mut crate::Runtime,
-    ip_addr: &std::ffi::CStr,
-    port: u16,
-    filter: *mut crate::AddressFilter,
-    max_sessions: u16,
-    endpoints: *mut crate::DeviceMap,
-    tls_config: *mut crate::TlsServerConfig,
-    auth_handler: Option<ffi::AuthorizationHandler>,
-    decode_level: ffi::DecodeLevel,
-) -> Result<*mut crate::Server, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-    let filter = filter.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let address = get_socket_addr(ip_addr, port)?;
-    let endpoints = endpoints.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+pub(crate) unsafe fn server_start_tls(
+    runtime: *mut Runtime,
+    config: *mut TcpServerConfig,
+    tls_config: *mut TlsServerConfig,
+    map: *mut DeviceMap,
+) -> Result<*mut Server, ParamError> {
+    let settings = Config::copy(config)?;
+    let max_handshakes = settings.max_handshakes;
     let tls_config = Config::copy(tls_config)?;
+    let server = with_server_tls(settings.server()?, max_handshakes, tls_config, None);
+    start_tcp_server(runtime, server, map)
+}
 
-    let server = TcpServer::new(address)
-        .filter(filter.into())
-        .decode_level(decode_level.into());
-    let server = match auth_handler {
-        Some(auth) => {
-            server.tls_with_authorization(tls_config, AuthorizationHandlerWrapper::new(auth).wrap())
-        }
-        None => server.tls(tls_config),
+pub(crate) unsafe fn server_start_tls_with_authorization(
+    runtime: *mut Runtime,
+    config: *mut TcpServerConfig,
+    tls_config: *mut TlsServerConfig,
+    map: *mut DeviceMap,
+    handler: ffi::AuthorizationHandler,
+) -> Result<*mut Server, ParamError> {
+    let settings = Config::copy(config)?;
+    let max_handshakes = settings.max_handshakes;
+    let tls_config = Config::copy(tls_config)?;
+    let server = with_server_tls(
+        settings.server()?,
+        max_handshakes,
+        tls_config,
+        Some(handler),
+    );
+    start_tcp_server(runtime, server, map)
+}
+
+pub(crate) unsafe fn server_start_rtu(
+    runtime: *mut Runtime,
+    config: *mut RtuServerConfig,
+    map: *mut DeviceMap,
+) -> Result<*mut Server, ParamError> {
+    let runtime = runtime_handle(runtime)?;
+    let settings = Config::copy(config)?;
+    let devices = Slot::with(map, |x| x.clone())?;
+    let (handle, task) = rtu_server(settings, devices.map);
+    let server = Server {
+        inner: handle,
+        port: 0,
     };
-    spawn_tcp_server(&runtime, server, max_sessions, endpoints)
+    run(&runtime, server, task, devices.handlers, map)
 }
 
-pub(crate) unsafe fn tls_server_config_destroy(config: *mut crate::TlsServerConfig) {
-    Config::destroy(config)
+/// Bind `server`, then start it with the devices of `map`
+unsafe fn start_tcp_server(
+    runtime: *mut Runtime,
+    server: TcpServer,
+    map: *mut DeviceMap,
+) -> Result<*mut Server, ParamError> {
+    let runtime = runtime_handle(runtime)?;
+    let devices = Slot::with(map, |x| x.clone())?;
+    let (handle, task) = runtime
+        .block_on(server.bind(devices.map))?
+        .map_err(|_| ParamError::ServerBindError)?;
+    let server = Server {
+        port: handle.local_addr().port(),
+        inner: handle.into(),
+    };
+    run(&runtime, server, task, devices.handlers, map)
 }
 
-pub(crate) unsafe fn server_destroy(server: *mut crate::Server) {
+/// Spawn the task of `server`, which keeps the write `handlers` alive until it ends, and use up `map`
+unsafe fn run(
+    runtime: &RuntimeHandle,
+    server: Server,
+    task: ServerTask<DeviceState>,
+    handlers: Vec<Arc<ffi::WriteHandler>>,
+    map: *mut DeviceMap,
+) -> Result<*mut Server, ParamError> {
+    runtime.spawn(async move {
+        task.run().await;
+        drop(handlers);
+    })?;
+    // last, so that a start that fails leaves the map as it was
+    drop(Slot::take(map)?);
+    Ok(Box::into_raw(Box::new(server)))
+}
+
+pub(crate) unsafe fn server_destroy(server: *mut Server) {
     if !server.is_null() {
         drop(Box::from_raw(server));
     }
 }
 
-pub(crate) unsafe fn server_shutdown(server: *mut crate::Server) {
+pub(crate) unsafe fn server_shutdown(server: *mut Server) {
     if let Some(server) = server.as_ref() {
-        server.shutdown();
+        server.inner.shutdown();
     }
 }
 
-pub(crate) unsafe fn server_update_database(
-    server: *mut crate::Server,
-    unit_id: u8,
-    transaction: ffi::DatabaseCallback,
-) -> Result<(), ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let handler = server.handler(UnitId::new(unit_id))?;
-
-    {
-        let mut lock = handler.lock().unwrap();
-        transaction.callback(&mut lock.database);
-    }
-
-    Ok(())
+pub(crate) unsafe fn server_get_local_port(server: *mut Server) -> u16 {
+    server.as_ref().map_or(0, |server| server.port)
 }
 
-pub(crate) unsafe fn server_set_decode_level(
-    server: *mut crate::Server,
-    level: ffi::DecodeLevel,
-) -> Result<(), ffi::ParamError> {
-    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    server.inner.set_decode_level(level.into());
-    Ok(())
+pub(crate) unsafe fn server_set_decode_level(server: *mut Server, level: ffi::DecodeLevel) {
+    if let Some(server) = server.as_ref() {
+        server.inner.set_decode_level(level.into());
+    }
 }
 
 pub enum AddressFilter {
@@ -527,7 +489,7 @@ pub fn address_filter_any() -> *mut AddressFilter {
     Box::into_raw(Box::new(AddressFilter::Any))
 }
 
-fn parse_address_filter(s: &str) -> Result<AddressFilter, ffi::ParamError> {
+fn parse_address_filter(s: &str) -> Result<AddressFilter, ParamError> {
     // first try to parse it as a normal IP
     match s.parse::<IpAddr>() {
         Ok(x) => {
@@ -543,13 +505,13 @@ fn parse_address_filter(s: &str) -> Result<AddressFilter, ffi::ParamError> {
     }
 }
 
-impl From<BadIpv4Wildcard> for ffi::ParamError {
+impl From<BadIpv4Wildcard> for ParamError {
     fn from(_: BadIpv4Wildcard) -> Self {
-        ffi::ParamError::InvalidIpAddress
+        ParamError::InvalidIpAddress
     }
 }
 
-pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::ParamError> {
+pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ParamError> {
     let address = parse_address_filter(address.to_str()?)?;
     Ok(Box::into_raw(Box::new(address)))
 }
@@ -557,23 +519,21 @@ pub fn address_filter_create(address: &CStr) -> Result<*mut AddressFilter, ffi::
 pub unsafe fn address_filter_add(
     address_filter: *mut AddressFilter,
     address: &CStr,
-) -> Result<(), ffi::ParamError> {
-    let address_filter = address_filter
-        .as_mut()
-        .ok_or(ffi::ParamError::NullParameter)?;
+) -> Result<(), ParamError> {
+    let address_filter = address_filter.as_mut().ok_or(ParamError::NullParameter)?;
     let address = address.to_str()?.parse()?;
 
     match address_filter {
         AddressFilter::Any => {
             // can't add addresses to an "any" specification
-            return Err(ffi::ParamError::InvalidIpAddress);
+            return Err(ParamError::InvalidIpAddress);
         }
         AddressFilter::AnyOf(set) => {
             set.insert(address);
         }
         AddressFilter::WildcardIpv4(_) => {
             // can't add addresses to a wildcard specification
-            return Err(ffi::ParamError::InvalidIpAddress);
+            return Err(ParamError::InvalidIpAddress);
         }
     }
     Ok(())

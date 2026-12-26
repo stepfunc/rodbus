@@ -51,8 +51,11 @@ public class ServerExample {
 
         Server server = null;
         try {
-            final DeviceMap map = createDeviceMap();
-            server = createServer(runtime, transport, argument, map);
+            // ANCHOR: device_map_create
+            final DeviceMap map = new DeviceMap();
+            // ANCHOR_END: device_map_create
+            final Device device = addDevice(map);
+            server = startServer(runtime, transport, argument, map);
 
             printHelp();
 
@@ -65,13 +68,14 @@ public class ServerExample {
                 } else if (line.equals("help")) {
                     printHelp();
                 } else {
-                    runCommand(server, line);
+                    runCommand(server, device, line);
                 }
             }
         } catch (Exception ex) {
             System.err.println("error: " + ex.getMessage());
         } finally {
             if (server != null) {
+                // also keeps the server reachable until here: one that is collected stops
                 server.shutdown();
             }
             runtime.shutdown();
@@ -81,10 +85,10 @@ public class ServerExample {
         System.exit(1);
     }
 
-    private static DeviceMap createDeviceMap() {
-        // ANCHOR: device_map_init
-        DeviceMap map = new DeviceMap();
-        map.addEndpoint(ubyte(UNIT_ID), new ExampleWriteHandler(), db -> {
+    private static Device addDevice(DeviceMap map) {
+        // ANCHOR: add_device
+        Device device = map.addDevice(ubyte(UNIT_ID), new ExampleWriteHandler());
+        device.transaction(db -> {
             for (int i = 0; i < POINT_COUNT; i++) {
                 db.addCoil(ushort(i), false);
                 db.addDiscreteInput(ushort(i), false);
@@ -92,72 +96,58 @@ public class ServerExample {
                 db.addInputRegister(ushort(i), ushort(0));
             }
         });
-        // ANCHOR_END: device_map_init
+        // ANCHOR_END: add_device
 
-        return map;
+        return device;
     }
 
-    private static Server createServer(Runtime runtime, String transport, String argument, DeviceMap map) {
+    private static Server startServer(Runtime runtime, String transport, String argument, DeviceMap map) {
         if (transport.equals("tcp")) {
             final String endpoint = argument != null ? argument : TCP_ENDPOINT;
-            return createTcpServer(runtime, getHost(endpoint), getPort(endpoint), map);
+            return startTcpServer(runtime, getHost(endpoint), getPort(endpoint), map);
         } else if (transport.equals("rtu")) {
-            return createRtuServer(runtime, argument != null ? argument : SERIAL_PORT, map);
+            return startRtuServer(runtime, argument != null ? argument : SERIAL_PORT, map);
         } else if (transport.equals("tls-ca")) {
             final String endpoint = argument != null ? argument : TLS_ENDPOINT;
-            return createTlsServer(runtime, getHost(endpoint), getPort(endpoint), map, getCaTlsConfig());
+            return startTlsServer(runtime, getHost(endpoint), getPort(endpoint), getCaTlsConfig(), map);
         } else {
             // tls-self-signed, the only transport left after the check in main
             final String endpoint = argument != null ? argument : TLS_ENDPOINT;
-            return createTlsServer(runtime, getHost(endpoint), getPort(endpoint), map, getSelfSignedTlsConfig());
+            return startTlsServer(runtime, getHost(endpoint), getPort(endpoint), getSelfSignedTlsConfig(), map);
         }
     }
 
-    private static Server createTcpServer(Runtime runtime, String host, UShort port, DeviceMap map) {
-        // ANCHOR: tcp_server_create
-        Server server = Server.createTcp(
-                runtime,
-                host,
-                port,
-                AddressFilter.any(),
-                ushort(MAX_SESSIONS),
-                map,
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
-        );
-        // ANCHOR_END: tcp_server_create
+    private static Server startTcpServer(Runtime runtime, String host, UShort port, DeviceMap map) {
+        // ANCHOR: start_tcp_server
+        TcpServerConfig config = new TcpServerConfig(host, port);
+        config.setMaxSessions(ushort(MAX_SESSIONS));
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
+
+        Server server = Server.startTcp(runtime, config, map);
+        // ANCHOR_END: start_tcp_server
 
         return server;
     }
 
-    private static Server createRtuServer(Runtime runtime, String path, DeviceMap map) {
-        // ANCHOR: rtu_server_create
-        Server server = Server.createRtu(
-                runtime,
-                path,
-                new SerialPortSettings(),
-                new RetryStrategy(),
-                map,
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
-        );
-        // ANCHOR_END: rtu_server_create
+    private static Server startRtuServer(Runtime runtime, String path, DeviceMap map) {
+        // ANCHOR: start_rtu_server
+        RtuServerConfig config = new RtuServerConfig(path, new SerialPortSettings());
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
+
+        Server server = Server.startRtu(runtime, config, map);
+        // ANCHOR_END: start_rtu_server
 
         return server;
     }
 
-    private static Server createTlsServer(Runtime runtime, String host, UShort port, DeviceMap map, TlsServerConfig tlsConfig) {
-        // ANCHOR: tls_server_create
-        Server server = Server.createTlsWithAuthz(
-                runtime,
-                host,
-                port,
-                AddressFilter.any(),
-                ushort(MAX_SESSIONS),
-                map,
-                tlsConfig,
-                new ExampleAuthorizationHandler(),
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING)
-        );
-        // ANCHOR_END: tls_server_create
+    private static Server startTlsServer(Runtime runtime, String host, UShort port, TlsServerConfig tlsConfig, DeviceMap map) {
+        // ANCHOR: start_tls_server
+        TcpServerConfig config = new TcpServerConfig(host, port);
+        config.setMaxSessions(ushort(MAX_SESSIONS));
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
+
+        Server server = Server.startTlsWithAuthorization(runtime, config, tlsConfig, map, new ExampleAuthorizationHandler());
+        // ANCHOR_END: start_tls_server
 
         return server;
     }
@@ -198,7 +188,7 @@ public class ServerExample {
         System.out.println("  uir - increment every input register");
     }
 
-    private static void runCommand(Server server, String cmd) {
+    private static void runCommand(Server server, Device device, String cmd) {
         try {
             // the decode level commands only queue the change
             if (cmd.equals("ed")) {
@@ -210,7 +200,7 @@ public class ServerExample {
             } else if (cmd.equals("uc")) {
                 // ANCHOR: update_coil
                 // toggle every coil, reading the current value inside the transaction
-                server.updateDatabase(ubyte(UNIT_ID), db -> {
+                device.transaction(db -> {
                     for (int i = 0; i < POINT_COUNT; i++) {
                         db.updateCoil(ushort(i), !db.getCoil(ushort(i)));
                     }
@@ -218,21 +208,21 @@ public class ServerExample {
                 // ANCHOR_END: update_coil
                 System.out.println(cmd + ": success");
             } else if (cmd.equals("udi")) {
-                server.updateDatabase(ubyte(UNIT_ID), db -> {
+                device.transaction(db -> {
                     for (int i = 0; i < POINT_COUNT; i++) {
                         db.updateDiscreteInput(ushort(i), !db.getDiscreteInput(ushort(i)));
                     }
                 });
                 System.out.println(cmd + ": success");
             } else if (cmd.equals("uhr")) {
-                server.updateDatabase(ubyte(UNIT_ID), db -> {
+                device.transaction(db -> {
                     for (int i = 0; i < POINT_COUNT; i++) {
                         db.updateHoldingRegister(ushort(i), increment(db.getHoldingRegister(ushort(i))));
                     }
                 });
                 System.out.println(cmd + ": success");
             } else if (cmd.equals("uir")) {
-                server.updateDatabase(ubyte(UNIT_ID), db -> {
+                device.transaction(db -> {
                     for (int i = 0; i < POINT_COUNT; i++) {
                         db.updateInputRegister(ushort(i), increment(db.getInputRegister(ushort(i))));
                     }
@@ -255,71 +245,34 @@ public class ServerExample {
     }
 
     // ANCHOR: write_handler
+    // each method prints the values, which the server then stores if all the points exist
     private static class ExampleWriteHandler implements WriteHandler {
         @Override
         public WriteResult writeSingleCoil(UShort index, boolean value, Database database) {
-            if (!database.updateCoil(index, value)) {
-                return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-            }
             System.out.println("write coil " + index.intValue() + ": " + value);
-            return WriteResult.successInit();
+            return WriteResult.store();
         }
 
         @Override
         public WriteResult writeSingleRegister(UShort index, UShort value, Database database) {
-            if (!database.updateHoldingRegister(index, value)) {
-                return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-            }
             System.out.println("write holding register " + index.intValue() + ": " + value.intValue());
-            return WriteResult.successInit();
+            return WriteResult.store();
         }
 
         @Override
         public WriteResult writeMultipleCoils(UShort start, List<BitValue> values, Database database) {
-            // check every coil exists before changing any
             for (BitValue value : values) {
-                if (!hasCoil(database, value.index)) {
-                    return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-                }
-            }
-            for (BitValue value : values) {
-                database.updateCoil(value.index, value.value);
                 System.out.println("write coil " + value.index.intValue() + ": " + value.value);
             }
-            return WriteResult.successInit();
+            return WriteResult.store();
         }
 
         @Override
         public WriteResult writeMultipleRegisters(UShort start, List<RegisterValue> values, Database database) {
-            // check every register exists before changing any
             for (RegisterValue value : values) {
-                if (!hasHoldingRegister(database, value.index)) {
-                    return WriteResult.exceptionInit(ModbusException.ILLEGAL_DATA_ADDRESS);
-                }
-            }
-            for (RegisterValue value : values) {
-                database.updateHoldingRegister(value.index, value.value);
                 System.out.println("write holding register " + value.index.intValue() + ": " + value.value.intValue());
             }
-            return WriteResult.successInit();
-        }
-
-        private static boolean hasCoil(Database database, UShort index) {
-            try {
-                database.getCoil(index);
-                return true;
-            } catch (ParamException ex) {
-                return false;
-            }
-        }
-
-        private static boolean hasHoldingRegister(Database database, UShort index) {
-            try {
-                database.getHoldingRegister(index);
-                return true;
-            } catch (ParamException ex) {
-                return false;
-            }
+            return WriteResult.store();
         }
     }
     // ANCHOR_END: write_handler

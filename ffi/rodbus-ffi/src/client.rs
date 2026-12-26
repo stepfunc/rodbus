@@ -98,16 +98,16 @@ impl RtuClientSettings {
     }
 }
 
-/// Set an option of `client` with `setter`, if the application set it
-pub(crate) fn set<C, T, F: FnOnce(C, T) -> C>(client: C, value: Option<T>, setter: F) -> C {
+/// Set an option of a client or a server with `setter`, if the application set it
+pub(crate) fn set<B, T, F: FnOnce(B, T) -> B>(builder: B, value: Option<T>, setter: F) -> B {
     match value {
-        Some(value) => setter(client, value),
-        None => client,
+        Some(value) => setter(builder, value),
+        None => builder,
     }
 }
 
 /// A count that must be at least one, where zero is treated as one
-fn at_least_one(count: u16) -> NonZeroUsize {
+pub(crate) fn at_least_one(count: u16) -> NonZeroUsize {
     NonZeroUsize::new(count.into()).unwrap_or(NonZeroUsize::MIN)
 }
 

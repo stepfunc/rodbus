@@ -125,15 +125,23 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "Server failed to bind to the specified port",
         )?
         .add_error(
-            "invalid_unit_id",
-            "The specified unit id is not associated to this server",
-        )?
-        .add_error(
             "invalid_server_name",
             "The server name is neither a DNS name nor an IP address",
         )?
         .add_error("bad_tls_config", "Bad TLS configuration")?
         .add_error("shutdown", "The object was already shut down")?
+        .add_error(
+            "consumed",
+            "A server that was started with this object has used it up",
+        )?
+        .add_error(
+            "duplicate_unit_id",
+            "The map already has a device with this unit ID",
+        )?
+        .add_error(
+            "nested_transaction",
+            "This thread is already in a write handler or a transaction",
+        )?
         .add_error("invalid_utf8", "String argument was not valid UTF-8")?
         .add_error(
             "too_many_requests",

@@ -16,55 +16,10 @@ namespace rodbus_tests
 {
     class WriteHandler : IWriteHandler
     {
-        public WriteResult WriteSingleCoil(ushort index, bool value, Database database)
-        {
-            if (database.UpdateCoil(index, value))
-            {
-                return WriteResult.SuccessInit();
-            }
-            else
-            {
-                return WriteResult.ExceptionInit(rodbus.ModbusException.IllegalDataAddress);
-            }
-        }
-
-        public WriteResult WriteSingleRegister(ushort index, ushort value, Database database)
-        {
-            if (database.UpdateHoldingRegister(index, value))
-            {
-                return WriteResult.SuccessInit();
-            }
-            else
-            {
-                return WriteResult.ExceptionInit(rodbus.ModbusException.IllegalDataAddress);
-            }
-        }
-
-        public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database)
-        {
-            foreach (var bit in it)
-            {
-                if (!database.UpdateCoil(bit.Index, bit.Value))
-                {
-                    return WriteResult.ExceptionInit(rodbus.ModbusException.IllegalDataAddress);
-                }
-            }
-
-            return WriteResult.SuccessInit();
-        }
-
-        public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database)
-        {
-            foreach (var bit in it)
-            {
-                if (!database.UpdateHoldingRegister(bit.Index, bit.Value))
-                {
-                    return WriteResult.ExceptionInit(rodbus.ModbusException.IllegalDataAddress);
-                }
-            }
-
-            return WriteResult.SuccessInit();
-        }
+        public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => WriteResult.Store();
+        public WriteResult WriteSingleRegister(ushort index, ushort value, Database database) => WriteResult.Store();
+        public WriteResult WriteMultipleCoils(ushort start, ICollection<BitValue> it, Database database) => WriteResult.Store();
+        public WriteResult WriteMultipleRegisters(ushort start, ICollection<RegisterValue> it, Database database) => WriteResult.Store();
     }
 
     class ClientStateListener : IClientStateListener
@@ -93,9 +48,7 @@ namespace rodbus_tests
     {
         private static readonly byte UNIT_ID = 1;
         private static readonly ushort NUM_POINTS = 10;
-        // we use 50001 here since it's a large enough port it doesn't require root on Linux
         private static readonly string ENDPOINT = "127.0.0.1";
-        private static readonly ushort PORT = 50001;
         private static readonly RequestParam param = new RequestParam(UNIT_ID, TimeSpan.FromSeconds(1));
 
         static void TestReadDiscreteInputs(Client client)
@@ -199,7 +152,8 @@ namespace rodbus_tests
         {
             var runtime = new Runtime(new RuntimeConfig());
             var map = new DeviceMap();
-            map.AddEndpoint(UNIT_ID, new WriteHandler(), db =>
+            var device = map.AddDevice(UNIT_ID, new WriteHandler());
+            device.Transaction(db =>
             {
                 for (ushort i = 0; i < NUM_POINTS; ++i)
                 {
@@ -211,14 +165,14 @@ namespace rodbus_tests
             });
 
             var listener = new ClientStateListener();
-            var server = Server.CreateTcp(runtime, ENDPOINT, PORT, AddressFilter.Any(), 100, map, DecodeLevel.Nothing());
-            var client = Client.CreateTcp(runtime, new TcpClientConfig(ENDPOINT, PORT), listener);
+            var server = Server.StartTcp(runtime, new TcpServerConfig(ENDPOINT, 0), map);
+            var client = Client.CreateTcp(runtime, new TcpClientConfig(ENDPOINT, server.GetLocalPort()), listener);
 
             client.Enable();
             listener.WaitForState(ClientState.Connected);
 
             // set a unique pattern to test reads
-            server.UpdateDatabase(UNIT_ID, db =>
+            device.Transaction(db =>
             {
                 db.UpdateDiscreteInput(3, true);
                 db.UpdateInputRegister(4, 42);
@@ -230,6 +184,11 @@ namespace rodbus_tests
             TestWriteSingleRegister(client);
             TestWriteMultipeCoils(client);
             TestWriteMultipeRegisters(client);
+
+            // also keeps both reachable until here: one that is collected stops
+            client.Shutdown();
+            server.Shutdown();
+            runtime.Shutdown();
         }
     }
 }
