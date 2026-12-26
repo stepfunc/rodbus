@@ -40,7 +40,7 @@ rodbus::Server create_server(rodbus::Runtime &runtime, const std::string &transp
 rodbus::DeviceMap create_device_map();
 rodbus::Server create_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoint);
 rodbus::Server create_rtu_server(rodbus::Runtime &runtime, const std::string &path);
-rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, const rodbus::TlsServerConfig &tls_config);
+rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config);
 rodbus::TlsServerConfig get_ca_chain_config();
 rodbus::TlsServerConfig get_self_signed_config();
 void run_server(rodbus::Server &server);
@@ -158,7 +158,7 @@ rodbus::Server create_rtu_server(rodbus::Runtime &runtime, const std::string &pa
     return server;
 }
 
-rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, const rodbus::TlsServerConfig &tls_config)
+rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpoint, rodbus::TlsServerConfig tls_config)
 {
     auto map = create_device_map();
 
@@ -183,13 +183,14 @@ rodbus::Server create_tls_server(rodbus::Runtime &runtime, const Endpoint &endpo
 rodbus::TlsServerConfig get_ca_chain_config()
 {
     // ANCHOR: tls_ca_chain_config
-    auto tls_config = rodbus::TlsServerConfig(
-        "./certs/ca_chain/ca_cert.pem",     // CA certificate
-        "./certs/ca_chain/server_cert.pem", // server certificate
-        "./certs/ca_chain/server_key.pem",  // server private key
-        ""                                  // no password
+    auto tls_config = rodbus::TlsServerConfig::trust_ca(
+        "./certs/ca_chain/ca_cert.pem", // CA certificate
+        rodbus::TlsIdentityFiles(
+            "./certs/ca_chain/server_cert.pem", // server certificate
+            "./certs/ca_chain/server_key.pem"   // server private key
+        ),
+        rodbus::MinTlsVersion::v12
     );
-    tls_config.min_tls_version = rodbus::MinTlsVersion::v12;
     // ANCHOR_END: tls_ca_chain_config
 
     return tls_config;
@@ -198,14 +199,14 @@ rodbus::TlsServerConfig get_ca_chain_config()
 rodbus::TlsServerConfig get_self_signed_config()
 {
     // ANCHOR: tls_self_signed_config
-    auto tls_config = rodbus::TlsServerConfig(
+    auto tls_config = rodbus::TlsServerConfig::pin_certificate(
         "./certs/self_signed/entity1_cert.pem", // client certificate
-        "./certs/self_signed/entity2_cert.pem", // server certificate
-        "./certs/self_signed/entity2_key.pem",  // server private key
-        ""                                      // no password
+        rodbus::TlsIdentityFiles(
+            "./certs/self_signed/entity2_cert.pem", // server certificate
+            "./certs/self_signed/entity2_key.pem"   // server private key
+        ),
+        rodbus::MinTlsVersion::v12
     );
-    tls_config.min_tls_version = rodbus::MinTlsVersion::v12;
-    tls_config.certificate_mode = rodbus::CertificateMode::self_signed;
     // ANCHOR_END: tls_self_signed_config
 
     return tls_config;

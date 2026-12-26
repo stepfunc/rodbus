@@ -6,6 +6,13 @@
 
 use oo_bindgen::model::*;
 
+/// Documentation of the parameter for the trusted authorities of a TLS configuration
+pub(crate) const CA_CERT_PATH: &str =
+    "Path to the PEM-encoded certificate(s) of the trusted authorities";
+
+/// The errors that every function creating a TLS configuration documents
+pub(crate) const TLS_FACTORY_ERRORS: &str = "This reads the files, and fails with {enum:param_error.bad_tls_config} if there is a problem with them, which is logged. Fails with {enum:param_error.no_support} if the library was built without TLS.";
+
 pub(crate) struct CommonDefinitions {
     pub(crate) error_type: ErrorTypeHandle,
     pub(crate) nothing: EnumHandle,
@@ -21,7 +28,7 @@ pub(crate) struct CommonDefinitions {
     pub(crate) exception: EnumHandle,
     pub(crate) serial_port_settings: FunctionArgStructHandle,
     pub(crate) min_tls_version: EnumHandle,
-    pub(crate) certificate_mode: EnumHandle,
+    pub(crate) tls_identity_files: FunctionArgStructHandle,
     pub(crate) retry_strategy: UniversalStructHandle,
 }
 
@@ -48,7 +55,7 @@ impl CommonDefinitions {
             exception: build_exception(lib)?,
             serial_port_settings: build_serial_params(lib)?,
             min_tls_version: build_min_tls_version(lib)?,
-            certificate_mode: build_certificate_mode(lib)?,
+            tls_identity_files: build_tls_identity_files(lib)?,
             retry_strategy: build_retry_strategy(lib)?,
         })
     }
@@ -121,7 +128,10 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "invalid_unit_id",
             "The specified unit id is not associated to this server",
         )?
-        .add_error("invalid_dns_name", "Invalid DNS name")?
+        .add_error(
+            "invalid_server_name",
+            "The server name is neither a DNS name nor an IP address",
+        )?
         .add_error("bad_tls_config", "Bad TLS configuration")?
         .add_error("shutdown", "The object was already shut down")?
         .add_error("invalid_utf8", "String argument was not valid UTF-8")?
@@ -194,7 +204,7 @@ fn build_request_param(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStruct
         .add(
             "timeout",
             DurationType::Milliseconds,
-            "Response timeout for the request. It starts once the request was sent, which on a serial port is after the delay between frames and the time the request takes on the line, estimated from the baud rate. A response that doesn't arrive in time is a response timeout. Sending has a limit of its own: a request that can't be written within 30 seconds fails with an I/O error, and the connection (or serial port) is closed and reopened, whatever the channel's limit on consecutive response timeouts. A zero timeout is replaced by one millisecond; any other duration is used as given.",
+            "Response timeout for the request. It starts once the request was sent, which on a serial port is after the delay between frames and the time the request takes on the line, estimated from the baud rate. A response that doesn't arrive in time is a response timeout. Sending has a limit of its own: a request that can't be written within 30 seconds fails with an I/O error, and the connection (or serial port) is closed and reopened, whatever the client's limit on consecutive response timeouts. A zero timeout is replaced by one millisecond; any other duration is used as given.",
         )?
         .doc("Address and timeout parameters for requests")?
         .end_fields()?
@@ -227,9 +237,9 @@ fn build_request_error(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> 
         )?
         .add_error(
             "shutdown",
-            "The channel was shutdown before the operation could complete",
+            "The client was shut down before the operation could complete",
         )?
-        .add_error("no_connection", "The channel had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry")?
+        .add_error("no_connection", "The client had no connection (or open serial port) for the request: it was disabled, connecting, or waiting to retry")?
         .add_error(
             "response_timeout",
             "No valid response was received before the timeout",
@@ -290,23 +300,50 @@ fn build_min_tls_version(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     Ok(definition)
 }
 
-fn build_certificate_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
-    let definition = lib.define_enum("certificate_mode")?
-        .push("authority_based",
-        doc("Validates the peer certificate against one or more configured trust anchors")
-            .details("This mode uses the default certificate verifier in `rustls` to ensure that the chain of certificates presented by the peer is valid against one of the configured trust anchors.")
-            .details("A client checks {struct:tls_client_config.dns_name} against the SAN extension of the certificate or, if the certificate has no SAN extension, against its Common Name, unless {struct:tls_client_config.allow_server_name_wildcard} is set and the name is '*', which skips the name check. A server doesn't check the client's name.")
+fn build_tls_identity_files(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
+    let password_field = Name::create("password")?;
+
+    let files = lib.declare_function_argument_struct("tls_identity_files")?;
+    let files = lib
+        .define_function_argument_struct(files)?
+        .add(
+            "certificate_path",
+            StringType,
+            doc("Path to the PEM-encoded certificate, and any intermediate ones")
+                .details("A configuration that pins the peer's certificate needs exactly one certificate in this file too."),
         )?
-        .push("self_signed",
-            doc("Validates that the peer presents a single certificate which is a byte-for-byte match against the configured peer certificate")
-                .details("The certificate is parsed only to ensure that the `NotBefore` and `NotAfter` are valid for the current system time.")
+        .add(
+            "private_key_path",
+            StringType,
+            "Path to the PEM-encoded private key of the certificate",
+        )?
+        .add(
+            &password_field,
+            StringType,
+            doc("Password of the private key, or an empty string if it isn't encrypted")
+                .details("Only PKCS#8 encrypted files are supported."),
         )?
         .doc(
-            doc("Determines how the certificate(s) presented by the peer are validated")
-                .details("The certificate is validated when the peer presents it during the handshake, before the peer's handshake signature is verified. The handshake fails if either check fails."))?
+            doc("Files that identify this side of a TLS connection: its certificate and private key")
+                .details("The files are read when a {class:tls_client_config} or {class:tls_server_config} is created from it."),
+        )?
+        .end_fields()?
+        .begin_initializer(
+            "init",
+            InitializerType::Normal,
+            "A certificate with a private key that isn't encrypted",
+        )?
+        .default_string(&password_field, "")?
+        .end_initializer()?
+        .begin_initializer(
+            "init_with_password",
+            InitializerType::Normal,
+            "A certificate with an encrypted private key and the password that decrypts it",
+        )?
+        .end_initializer()?
         .build()?;
 
-    Ok(definition)
+    Ok(files)
 }
 
 fn build_serial_params(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {

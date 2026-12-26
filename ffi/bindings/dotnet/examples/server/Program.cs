@@ -175,12 +175,11 @@ namespace example
         private static TlsServerConfig GetCaChainConfig()
         {
             // ANCHOR: tls_ca_chain_config
-            var tlsConfig = new TlsServerConfig(
+            var tlsConfig = TlsServerConfig.TrustCa(
                 "./certs/ca_chain/ca_cert.pem",
-                "./certs/ca_chain/server_cert.pem",
-                "./certs/ca_chain/server_key.pem",
-                "" // no password
-            ).WithMinTlsVersion(MinTlsVersion.V12);
+                new TlsIdentityFiles("./certs/ca_chain/server_cert.pem", "./certs/ca_chain/server_key.pem"),
+                MinTlsVersion.V12
+            );
             // ANCHOR_END: tls_ca_chain_config
 
             return tlsConfig;
@@ -189,12 +188,11 @@ namespace example
         private static TlsServerConfig GetSelfSignedConfig()
         {
             // ANCHOR: tls_self_signed_config
-            var tlsConfig = new TlsServerConfig(
-                "./certs/self_signed/entity1_cert.pem",
-                "./certs/self_signed/entity2_cert.pem",
-                "./certs/self_signed/entity2_key.pem",
-                "" // no password
-            ).WithMinTlsVersion(MinTlsVersion.V12).WithCertificateMode(CertificateMode.SelfSigned);
+            var tlsConfig = TlsServerConfig.PinCertificate(
+                "./certs/self_signed/entity1_cert.pem", // client certificate
+                new TlsIdentityFiles("./certs/self_signed/entity2_cert.pem", "./certs/self_signed/entity2_key.pem"),
+                MinTlsVersion.V12
+            );
             // ANCHOR_END: tls_self_signed_config
 
             return tlsConfig;

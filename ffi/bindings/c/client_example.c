@@ -37,22 +37,22 @@ typedef struct read_context_t {
 } read_context_t;
 // ANCHOR_END: read_context
 
-rodbus_client_channel_t *create_channel(rodbus_runtime_t *runtime, const char *transport, const char *argument);
-rodbus_client_channel_t *create_tcp_channel(rodbus_runtime_t *runtime, const char *host, uint16_t port);
-rodbus_client_channel_t *create_rtu_channel(rodbus_runtime_t *runtime, const char *path);
-rodbus_client_channel_t *create_tls_channel(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t tls_config);
-rodbus_tls_client_config_t get_ca_chain_config(void);
-rodbus_tls_client_config_t get_self_signed_config(void);
-int run_channel(rodbus_client_channel_t *channel);
+rodbus_client_t *create_client(rodbus_runtime_t *runtime, const char *transport, const char *argument);
+rodbus_client_t *create_tcp_client(rodbus_runtime_t *runtime, const char *host, uint16_t port);
+rodbus_client_t *create_rtu_client(rodbus_runtime_t *runtime, const char *path);
+rodbus_client_t *create_tls_client(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t *tls_config);
+rodbus_tls_client_config_t *create_ca_chain_config(void);
+rodbus_tls_client_config_t *create_self_signed_config(void);
+void run_client(rodbus_client_t *client);
 void print_help(void);
-void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param, const char *cmd);
+void run_command(rodbus_client_t *client, rodbus_request_param_t param, const char *cmd);
 rodbus_logger_t get_logger(void);
 rodbus_client_state_listener_t get_client_state_listener(void);
 rodbus_port_state_listener_t get_port_state_listener(void);
 rodbus_bit_read_callback_t get_bit_read_callback(const read_context_t *context);
 rodbus_register_read_callback_t get_register_read_callback(const read_context_t *context);
 rodbus_write_callback_t get_write_callback(const char *cmd);
-void print_requested(const char *cmd, rodbus_param_error_t err);
+void print_requested(const char *cmd);
 void print_if_error(const char *cmd, rodbus_param_error_t err);
 const char *client_state_name(rodbus_client_state_t state);
 const char *port_state_name(rodbus_port_state_t state);
@@ -95,10 +95,11 @@ int main(int argc, char *argv[])
     // ANCHOR_END: runtime_init
 
     int result = EXIT_FAILURE;
-    rodbus_client_channel_t *channel = create_channel(runtime, transport, argument);
-    if (channel) {
-        result = run_channel(channel);
-        rodbus_client_channel_destroy(channel);
+    rodbus_client_t *client = create_client(runtime, transport, argument);
+    if (client) {
+        run_client(client);
+        rodbus_client_destroy(client);
+        result = EXIT_SUCCESS;
     }
 
     // ANCHOR: runtime_destroy
@@ -108,11 +109,11 @@ int main(int argc, char *argv[])
     return result;
 }
 
-// create the channel for the transport, or print the error and return NULL
-rodbus_client_channel_t *create_channel(rodbus_runtime_t *runtime, const char *transport, const char *argument)
+// create the client for the transport, or print the error and return NULL
+rodbus_client_t *create_client(rodbus_runtime_t *runtime, const char *transport, const char *argument)
 {
     if (strcmp(transport, "rtu") == 0) {
-        return create_rtu_channel(runtime, argument);
+        return create_rtu_client(runtime, argument);
     }
 
     // the other transports connect to an endpoint
@@ -124,128 +125,142 @@ rodbus_client_channel_t *create_channel(rodbus_runtime_t *runtime, const char *t
     }
 
     if (strcmp(transport, "tcp") == 0) {
-        return create_tcp_channel(runtime, host, port);
+        return create_tcp_client(runtime, host, port);
     }
-    else if (strcmp(transport, "tls-ca") == 0) {
-        return create_tls_channel(runtime, host, port, get_ca_chain_config());
-    }
-    else {
-        // main only accepts known transports, so this is tls-self-signed
-        return create_tls_channel(runtime, host, port, get_self_signed_config());
-    }
-}
 
-rodbus_client_channel_t *create_tcp_channel(rodbus_runtime_t *runtime, const char *host, uint16_t port)
-{
-    // ANCHOR: create_tcp_channel
-    rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_param_error_t err = rodbus_client_channel_create_tcp(runtime,
-        host,                         // host
-        port,                         // port
-        MAX_QUEUED_REQUESTS,          // max queued requests
-        rodbus_retry_strategy_init(), // retry delays
-        decode_level,                 // decode level
-        get_client_state_listener(),  // listener
-        &channel
-    );
-    if (err) {
-        printf("unable to create channel: %s\n", rodbus_param_error_to_string(err));
+    // main only accepts known transports, so this is tls-ca or tls-self-signed
+    rodbus_tls_client_config_t *tls_config = strcmp(transport, "tls-ca") == 0 ? create_ca_chain_config() : create_self_signed_config();
+    if (!tls_config) {
         return NULL;
     }
-    // ANCHOR_END: create_tcp_channel
-
-    return channel;
+    rodbus_client_t *client = create_tls_client(runtime, host, port, tls_config);
+    rodbus_tls_client_config_destroy(tls_config);
+    return client;
 }
 
-rodbus_client_channel_t *create_rtu_channel(rodbus_runtime_t *runtime, const char *path)
+rodbus_client_t *create_tcp_client(rodbus_runtime_t *runtime, const char *host, uint16_t port)
 {
-    // ANCHOR: create_rtu_channel
-    rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_param_error_t err = rodbus_client_channel_create_rtu(runtime,
-        path,                               // path
-        rodbus_serial_port_settings_init(), // serial settings
-        MAX_QUEUED_REQUESTS,                // max queued requests
-        rodbus_retry_strategy_init(),       // retry delays
-        decode_level,                       // decode level
-        get_port_state_listener(),          // listener
-        &channel
-    );
+    // ANCHOR: create_tcp_client
+    rodbus_tcp_client_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_tcp_client_config_create(host, port, &config);
     if (err) {
-        printf("unable to create channel: %s\n", rodbus_param_error_to_string(err));
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: create_rtu_channel
+    rodbus_tcp_client_config_set_max_queued_requests(config, MAX_QUEUED_REQUESTS);
+    rodbus_tcp_client_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
 
-    return channel;
-}
-
-rodbus_client_channel_t *create_tls_channel(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t tls_config)
-{
-    // ANCHOR: create_tls_channel
-    rodbus_client_channel_t *channel = NULL;
-    rodbus_decode_level_t decode_level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING);
-    rodbus_param_error_t err = rodbus_client_channel_create_tls(runtime,
-        host,                         // host
-        port,                         // port
-        MAX_QUEUED_REQUESTS,          // max queued requests
-        rodbus_retry_strategy_init(), // retry delays
-        tls_config,                   // TLS configuration
-        decode_level,                 // decode level
-        get_client_state_listener(),  // listener
-        &channel
-    );
+    rodbus_client_t *client = NULL;
+    err = rodbus_client_create_tcp(runtime, config, get_client_state_listener(), &client);
+    rodbus_tcp_client_config_destroy(config); // the client has its own copy
     if (err) {
-        printf("unable to create channel: %s\n", rodbus_param_error_to_string(err));
+        printf("unable to create client: %s\n", rodbus_param_error_to_string(err));
         return NULL;
     }
-    // ANCHOR_END: create_tls_channel
+    // ANCHOR_END: create_tcp_client
 
-    return channel;
+    return client;
 }
 
-rodbus_tls_client_config_t get_ca_chain_config(void)
+rodbus_client_t *create_rtu_client(rodbus_runtime_t *runtime, const char *path)
+{
+    // ANCHOR: create_rtu_client
+    rodbus_rtu_client_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_rtu_client_config_create(path, rodbus_serial_port_settings_init(), &config);
+    if (err) {
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    rodbus_rtu_client_config_set_max_queued_requests(config, MAX_QUEUED_REQUESTS);
+    rodbus_rtu_client_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
+
+    rodbus_client_t *client = NULL;
+    err = rodbus_client_create_rtu(runtime, config, get_port_state_listener(), &client);
+    rodbus_rtu_client_config_destroy(config); // the client has its own copy
+    if (err) {
+        printf("unable to create client: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    // ANCHOR_END: create_rtu_client
+
+    return client;
+}
+
+rodbus_client_t *create_tls_client(rodbus_runtime_t *runtime, const char *host, uint16_t port, rodbus_tls_client_config_t *tls_config)
+{
+    // ANCHOR: create_tls_client
+    rodbus_tcp_client_config_t *config = NULL;
+    rodbus_param_error_t err = rodbus_tcp_client_config_create(host, port, &config);
+    if (err) {
+        printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    rodbus_tcp_client_config_set_max_queued_requests(config, MAX_QUEUED_REQUESTS);
+    rodbus_tcp_client_config_set_decode_level(config, rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_HEADER, RODBUS_FRAME_DECODE_LEVEL_NOTHING, RODBUS_PHYS_DECODE_LEVEL_NOTHING));
+
+    rodbus_client_t *client = NULL;
+    err = rodbus_client_create_tls(runtime, config, tls_config, get_client_state_listener(), &client);
+    rodbus_tcp_client_config_destroy(config); // the client has its own copy
+    if (err) {
+        printf("unable to create client: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
+    // ANCHOR_END: create_tls_client
+
+    return client;
+}
+
+rodbus_tls_client_config_t *create_ca_chain_config(void)
 {
     // ANCHOR: tls_ca_chain_config
-    rodbus_tls_client_config_t tls_config = rodbus_tls_client_config_init(
-        "test.com",                          // name expected in the server certificate
-        "./certs/ca_chain/ca_cert.pem",      // CA certificate
-        "./certs/ca_chain/client_cert.pem",  // client certificate
-        "./certs/ca_chain/client_key.pem",   // client private key
-        ""                                   // no password
+    rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
+        "./certs/ca_chain/client_cert.pem", // client certificate
+        "./certs/ca_chain/client_key.pem"   // client private key
     );
-    tls_config.min_tls_version = RODBUS_MIN_TLS_VERSION_V12;
+    rodbus_tls_client_config_t *tls_config = NULL;
+    rodbus_param_error_t err = rodbus_tls_client_config_trust_ca(
+        "test.com",                     // name expected in the server certificate
+        "./certs/ca_chain/ca_cert.pem", // CA certificate
+        identity,
+        RODBUS_MIN_TLS_VERSION_V12,
+        &tls_config
+    );
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
     // ANCHOR_END: tls_ca_chain_config
 
     return tls_config;
 }
 
-rodbus_tls_client_config_t get_self_signed_config(void)
+rodbus_tls_client_config_t *create_self_signed_config(void)
 {
     // ANCHOR: tls_self_signed_config
-    rodbus_tls_client_config_t tls_config = rodbus_tls_client_config_init(
-        "test.com",                              // not checked in self-signed mode
-        "./certs/self_signed/entity2_cert.pem",  // server certificate
-        "./certs/self_signed/entity1_cert.pem",  // client certificate
-        "./certs/self_signed/entity1_key.pem",   // client private key
-        ""                                       // no password
+    rodbus_tls_identity_files_t identity = rodbus_tls_identity_files_init(
+        "./certs/self_signed/entity1_cert.pem", // client certificate
+        "./certs/self_signed/entity1_key.pem"   // client private key
     );
-    tls_config.min_tls_version = RODBUS_MIN_TLS_VERSION_V12;
-    tls_config.certificate_mode = RODBUS_CERTIFICATE_MODE_SELF_SIGNED;
+    rodbus_tls_client_config_t *tls_config = NULL;
+    rodbus_param_error_t err = rodbus_tls_client_config_pin_certificate(
+        "./certs/self_signed/entity2_cert.pem", // server certificate
+        identity,
+        RODBUS_MIN_TLS_VERSION_V12,
+        &tls_config
+    );
+    if (err) {
+        printf("unable to create TLS configuration: %s\n", rodbus_param_error_to_string(err));
+        return NULL;
+    }
     // ANCHOR_END: tls_self_signed_config
 
     return tls_config;
 }
 
-// enable the channel and run the console until "x" or the end of input
-int run_channel(rodbus_client_channel_t *channel)
+// enable the client and run the console until "x" or the end of input
+void run_client(rodbus_client_t *client)
 {
-    rodbus_param_error_t err = rodbus_client_channel_enable(channel);
-    if (err) {
-        printf("unable to enable channel: %s\n", rodbus_param_error_to_string(err));
-        return EXIT_FAILURE;
-    }
+    rodbus_client_enable(client);
 
     // ANCHOR: request_param
     rodbus_request_param_t param = rodbus_request_param_init(UNIT_ID, REQUEST_TIMEOUT);
@@ -256,16 +271,15 @@ int run_channel(rodbus_client_channel_t *channel)
     char line[LINE_SIZE];
     while (read_line(line, sizeof(line))) {
         if (strcmp(line, "x") == 0) {
-            return EXIT_SUCCESS;
+            return;
         }
         else if (strcmp(line, "help") == 0) {
             print_help();
         }
         else {
-            run_command(channel, param, line);
+            run_command(client, param, line);
         }
     }
-    return EXIT_SUCCESS;
 }
 
 void print_help(void)
@@ -273,8 +287,8 @@ void print_help(void)
     printf("Commands:\n");
     printf("  help - print this list\n");
     printf("  x - exit\n");
-    printf("  ec - enable the channel\n");
-    printf("  dc - disable the channel\n");
+    printf("  ec - enable the client\n");
+    printf("  dc - disable the client\n");
     printf("  ed - enable protocol decoding\n");
     printf("  dd - disable protocol decoding\n");
     printf("  rc - read coils 0 to 4\n");
@@ -288,7 +302,7 @@ void print_help(void)
 }
 
 // start one command: the request callbacks print the results
-void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param, const char *cmd)
+void run_command(rodbus_client_t *client, rodbus_request_param_t param, const char *cmd)
 {
     // ANCHOR: address_range
     rodbus_address_range_t range = rodbus_address_range_init(0, // start
@@ -296,52 +310,56 @@ void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param,
     );
     // ANCHOR_END: address_range
 
-    // the settings commands only queue the change; the listener shows the channel's state
+    // the settings commands only queue the change; the listener shows the client's state
     if (strcmp(cmd, "ec") == 0) {
-        print_requested(cmd, rodbus_client_channel_enable(channel));
+        rodbus_client_enable(client);
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "dc") == 0) {
-        print_requested(cmd, rodbus_client_channel_disable(channel));
+        rodbus_client_disable(client);
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "ed") == 0) {
         rodbus_decode_level_t level = rodbus_decode_level_build(RODBUS_APP_DECODE_LEVEL_VALUES, RODBUS_FRAME_DECODE_LEVEL_HEADER, RODBUS_PHYS_DECODE_LEVEL_LENGTH);
-        print_requested(cmd, rodbus_client_channel_set_decode_level(channel, level));
+        rodbus_client_set_decode_level(client, level);
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "dd") == 0) {
-        print_requested(cmd, rodbus_client_channel_set_decode_level(channel, rodbus_decode_level_nothing()));
+        rodbus_client_set_decode_level(client, rodbus_decode_level_nothing());
+        print_requested(cmd);
     }
     else if (strcmp(cmd, "rc") == 0) {
         // ANCHOR: read_coils
         static const read_context_t context = {"rc", "coil"}; // static, so it outlives the request
-        rodbus_param_error_t err = rodbus_client_channel_read_coils(channel, param, range, get_bit_read_callback(&context));
+        rodbus_param_error_t err = rodbus_client_read_coils(client, param, range, get_bit_read_callback(&context));
         // ANCHOR_END: read_coils
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "rdi") == 0) {
         static const read_context_t context = {"rdi", "discrete input"};
-        rodbus_param_error_t err = rodbus_client_channel_read_discrete_inputs(channel, param, range, get_bit_read_callback(&context));
+        rodbus_param_error_t err = rodbus_client_read_discrete_inputs(client, param, range, get_bit_read_callback(&context));
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "rhr") == 0) {
         static const read_context_t context = {"rhr", "holding register"};
-        rodbus_param_error_t err = rodbus_client_channel_read_holding_registers(channel, param, range, get_register_read_callback(&context));
+        rodbus_param_error_t err = rodbus_client_read_holding_registers(client, param, range, get_register_read_callback(&context));
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "rir") == 0) {
         static const read_context_t context = {"rir", "input register"};
-        rodbus_param_error_t err = rodbus_client_channel_read_input_registers(channel, param, range, get_register_read_callback(&context));
+        rodbus_param_error_t err = rodbus_client_read_input_registers(client, param, range, get_register_read_callback(&context));
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "wsc") == 0) {
         // ANCHOR: write_single_coil
         rodbus_bit_value_t bit_value = rodbus_bit_value_init(0, true);
-        rodbus_param_error_t err = rodbus_client_channel_write_single_coil(channel, param, bit_value, get_write_callback("wsc"));
+        rodbus_param_error_t err = rodbus_client_write_single_coil(client, param, bit_value, get_write_callback("wsc"));
         // ANCHOR_END: write_single_coil
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "wsr") == 0) {
         rodbus_register_value_t register_value = rodbus_register_value_init(0, 76);
-        rodbus_param_error_t err = rodbus_client_channel_write_single_register(channel, param, register_value, get_write_callback("wsr"));
+        rodbus_param_error_t err = rodbus_client_write_single_register(client, param, register_value, get_write_callback("wsr"));
         print_if_error(cmd, err);
     }
     else if (strcmp(cmd, "wmc") == 0) {
@@ -349,7 +367,7 @@ void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param,
         rodbus_bit_list_add(bit_list, true);
         rodbus_bit_list_add(bit_list, false);
 
-        rodbus_param_error_t err = rodbus_client_channel_write_multiple_coils(channel, param, 0, bit_list, get_write_callback("wmc"));
+        rodbus_param_error_t err = rodbus_client_write_multiple_coils(client, param, 0, bit_list, get_write_callback("wmc"));
         rodbus_bit_list_destroy(bit_list);
         print_if_error(cmd, err);
     }
@@ -360,7 +378,7 @@ void run_command(rodbus_client_channel_t *channel, rodbus_request_param_t param,
         rodbus_register_list_add(register_list, 0xFE);
 
         // the request copies the list, so it can be destroyed right away
-        rodbus_param_error_t err = rodbus_client_channel_write_multiple_registers(channel, param, 0, register_list, get_write_callback("wmr"));
+        rodbus_param_error_t err = rodbus_client_write_multiple_registers(client, param, 0, register_list, get_write_callback("wmr"));
         rodbus_register_list_destroy(register_list);
         // ANCHOR_END: write_multiple_registers
         print_if_error(cmd, err);
@@ -496,14 +514,9 @@ rodbus_write_callback_t get_write_callback(const char *cmd)
 }
 // ANCHOR_END: write_callback_init
 
-void print_requested(const char *cmd, rodbus_param_error_t err)
+void print_requested(const char *cmd)
 {
-    if (err) {
-        printf("%s: %s\n", cmd, rodbus_param_error_to_string(err));
-    }
-    else {
-        printf("%s: requested\n", cmd);
-    }
+    printf("%s: requested\n", cmd);
 }
 
 // print the error of a request that couldn't be queued

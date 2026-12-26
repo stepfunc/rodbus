@@ -164,12 +164,11 @@ public class ServerExample {
 
     private static TlsServerConfig getCaTlsConfig() {
         // ANCHOR: tls_ca_chain_config
-        TlsServerConfig tlsConfig = new TlsServerConfig(
+        TlsServerConfig tlsConfig = TlsServerConfig.trustCa(
                 "./certs/ca_chain/ca_cert.pem",
-                "./certs/ca_chain/server_cert.pem",
-                "./certs/ca_chain/server_key.pem",
-                "" // no password
-        ).withMinTlsVersion(MinTlsVersion.V12);
+                new TlsIdentityFiles("./certs/ca_chain/server_cert.pem", "./certs/ca_chain/server_key.pem"),
+                MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_ca_chain_config
 
         return tlsConfig;
@@ -177,12 +176,11 @@ public class ServerExample {
 
     private static TlsServerConfig getSelfSignedTlsConfig() {
         // ANCHOR: tls_self_signed_config
-        TlsServerConfig tlsConfig = new TlsServerConfig(
-                "./certs/self_signed/entity1_cert.pem",
-                "./certs/self_signed/entity2_cert.pem",
-                "./certs/self_signed/entity2_key.pem",
-                "" // no password
-        ).withMinTlsVersion(MinTlsVersion.V12).withCertificateMode(CertificateMode.SELF_SIGNED);
+        TlsServerConfig tlsConfig = TlsServerConfig.pinCertificate(
+                "./certs/self_signed/entity1_cert.pem", // client certificate
+                new TlsIdentityFiles("./certs/self_signed/entity2_cert.pem", "./certs/self_signed/entity2_key.pem"),
+                MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
 
         return tlsConfig;

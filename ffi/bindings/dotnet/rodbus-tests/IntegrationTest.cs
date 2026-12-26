@@ -98,7 +98,7 @@ namespace rodbus_tests
         private static readonly ushort PORT = 50001;
         private static readonly RequestParam param = new RequestParam(UNIT_ID, TimeSpan.FromSeconds(1));
 
-        static void TestReadDiscreteInputs(ClientChannel client)
+        static void TestReadDiscreteInputs(Client client)
         {
             var result = client.ReadDiscreteInputs(param, new AddressRange(2, 3)).Result.ToList();
             Assert.AreEqual(3, result.Count);
@@ -120,7 +120,7 @@ namespace rodbus_tests
             }
         }
 
-        static void TestReadInputRegisters(ClientChannel client)
+        static void TestReadInputRegisters(Client client)
         {
             var result = client.ReadInputRegisters(param, new AddressRange(3, 3)).Result.ToList();
             Assert.AreEqual(3, result.Count);
@@ -142,7 +142,7 @@ namespace rodbus_tests
             }
         }
 
-        static void TestWriteSingleCoil(ClientChannel client)
+        static void TestWriteSingleCoil(Client client)
         {
             client.WriteSingleCoil(param, new BitValue(1, true)).Wait();
 
@@ -154,7 +154,7 @@ namespace rodbus_tests
             Assert.AreEqual(true, result[1].Value);
         }
 
-        static void TestWriteSingleRegister(ClientChannel client)
+        static void TestWriteSingleRegister(Client client)
         {
             client.WriteSingleRegister(param, new RegisterValue(1, 22)).Wait();
 
@@ -166,7 +166,7 @@ namespace rodbus_tests
             Assert.AreEqual(22, result[1].Value);
         }
 
-        static void TestWriteMultipeCoils(ClientChannel client)
+        static void TestWriteMultipeCoils(Client client)
         {
             client.WriteMultipleCoils(param, 0, new List<bool> { true, false, true }).Wait();
 
@@ -180,7 +180,7 @@ namespace rodbus_tests
             Assert.AreEqual(true, result[2].Value);
         }
 
-        static void TestWriteMultipeRegisters(ClientChannel client)
+        static void TestWriteMultipeRegisters(Client client)
         {
             client.WriteMultipleRegisters(param, 0, new List<ushort> { 0xCAFE, 21, 0xFFFF }).Wait();
 
@@ -212,7 +212,7 @@ namespace rodbus_tests
 
             var listener = new ClientStateListener();
             var server = Server.CreateTcp(runtime, ENDPOINT, PORT, AddressFilter.Any(), 100, map, DecodeLevel.Nothing());
-            var client = ClientChannel.CreateTcp(runtime, ENDPOINT, PORT, 10, new RetryStrategy(), DecodeLevel.Nothing(), listener);
+            var client = Client.CreateTcp(runtime, new TcpClientConfig(ENDPOINT, PORT), listener);
 
             client.Enable();
             listener.WaitForState(ClientState.Connected);

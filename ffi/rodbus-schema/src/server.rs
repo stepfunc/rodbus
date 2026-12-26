@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::common::CommonDefinitions;
+use crate::common::{CommonDefinitions, CA_CERT_PATH, TLS_FACTORY_ERRORS};
 
 use oo_bindgen::model::*;
 
@@ -128,8 +128,8 @@ pub(crate) fn build_server(
         )?
         .param(
             "tls_config",
-            tls_server_config.clone(),
-            "TLS server configuration",
+            tls_server_config.declaration(),
+            "TLS server configuration, which is copied",
         )?
         .param(
             "authorization_handler",
@@ -163,8 +163,8 @@ pub(crate) fn build_server(
         )?
         .param(
             "tls_config",
-            tls_server_config,
-            "TLS server configuration",
+            tls_server_config.declaration(),
+            "TLS server configuration, which is copied",
         )?
         .param("decode_level", common.decode_level.clone(), "Decode levels for this server")?
         .returns(server.clone(), "Modbus Security (TLS) server instance")?
@@ -559,58 +559,70 @@ fn build_authorization_handler(
 fn build_tls_server_config(
     lib: &mut LibraryBuilder,
     common: &CommonDefinitions,
-) -> BackTraced<FunctionArgStructHandle> {
-    let min_tls_version_field = Name::create("min_tls_version")?;
-    let certificate_mode_field = Name::create("certificate_mode")?;
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("tls_server_config")?;
 
-    let tls_server_config = lib.declare_function_argument_struct("tls_server_config")?;
-    let tls_server_config = lib
-        .define_function_argument_struct(tls_server_config)?
-        .add(
-            "peer_cert_path",
-            StringType,
-            "Path to the PEM-encoded trusted CA certificate(s) in {enum:certificate_mode.authority_based} mode, or to the peer's own certificate in {enum:certificate_mode.self_signed} mode",
+    let trust_ca = lib
+        .define_function("tls_server_config_trust_ca")?
+        .param("ca_cert_path", StringType, CA_CERT_PATH)?
+        .param(
+            "identity",
+            common.tls_identity_files.clone(),
+            "The server's certificate and private key",
         )?
-        .add(
-            "local_cert_path",
-            StringType,
-            "Path to the PEM-encoded local certificate",
-        )?
-        .add(
-            "private_key_path",
-            StringType,
-            "Path to the PEM-encoded private key",
-        )?
-        .add(
-            "password",
-            StringType,
-            doc("Optional password if the private key file is encrypted")
-                .details("Only PKCS#8 encrypted files are supported.")
-                .details("Pass empty string if the file is not encrypted."),
-        )?
-        .add(
-            &min_tls_version_field,
+        .param(
+            "min_version",
             common.min_tls_version.clone(),
-            "Minimum TLS version allowed",
+            "Minimum TLS version the server accepts",
         )?
-        .add(
-            &certificate_mode_field,
-            common.certificate_mode.clone(),
-            "Certificate validation mode",
+        .returns(config.clone(), "The configuration")?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Trust clients whose certificate a certificate authority (CA) issued")
+            .details("Every client must present a certificate that chains to one of the trusted certificates, directly or through intermediate certificates that the client presents. The server doesn't check the client's name.")
+            .details(TLS_FACTORY_ERRORS))?
+        .build_static("trust_ca")?;
+
+    let pin_certificate = lib
+        .define_function("tls_server_config_pin_certificate")?
+        .param(
+            "client_cert_path",
+            StringType,
+            "Path to the clients' PEM-encoded certificate, the only one in the file",
         )?
-        .doc("TLS server configuration")?
-        .end_fields()?
-        .begin_initializer(
-            "init",
-            InitializerType::Normal,
-            "Initialize a TLS server configuration",
+        .param(
+            "identity",
+            common.tls_identity_files.clone(),
+            "The server's certificate and private key",
         )?
-        .default_variant(&min_tls_version_field, "v12")?
-        .default_variant(&certificate_mode_field, "authority_based")?
-        .end_initializer()?
+        .param(
+            "min_version",
+            common.min_tls_version.clone(),
+            "Minimum TLS version the server accepts",
+        )?
+        .returns(config.clone(), "The configuration")?
+        .fails_with(common.error_type.clone())?
+        .doc(doc("Accept only one exact client certificate, commonly used with self-signed certificates")
+            .details("Every client must present this same certificate, and only that one. It must be a byte-for-byte match with the one in the file and currently valid.")
+            .details(TLS_FACTORY_ERRORS))?
+        .build_static("pin_certificate")?;
+
+    let destructor = lib.define_destructor(
+        config.clone(),
+        doc("Destroy the configuration").details("This must be the last call on the object."),
+    )?;
+
+    let config = lib
+        .define_class(&config)?
+        .static_method(trust_ca)?
+        .static_method(pin_certificate)?
+        .destructor(destructor)?
+        .doc(
+            doc("TLS configuration of a server, which says which clients it trusts")
+                .details("It never changes. It can be used for any number of servers, and from several threads at once."),
+        )?
         .build()?;
 
-    Ok(tls_server_config)
+    Ok(config)
 }
 
 fn build_write_handler_interface(

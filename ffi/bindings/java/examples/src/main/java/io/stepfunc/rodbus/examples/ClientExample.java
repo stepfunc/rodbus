@@ -16,8 +16,8 @@ import java.io.InputStreamReader;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 
 import org.joou.UShort;
 
@@ -55,10 +55,10 @@ public class ClientExample {
         Runtime runtime = new Runtime(runtimeConfig);
         // ANCHOR_END: runtime_init
 
-        ClientChannel channel = null;
+        Client client = null;
         try {
-            channel = createChannel(runtime, transport, argument);
-            channel.enable();
+            client = createClient(runtime, transport, argument);
+            client.enable();
 
             // ANCHOR: request_param
             final RequestParam param = new RequestParam(ubyte(UNIT_ID), REQUEST_TIMEOUT);
@@ -78,14 +78,14 @@ public class ClientExample {
                 } else if (line.equals("help")) {
                     printHelp();
                 } else {
-                    runCommand(channel, param, range, line);
+                    runCommand(client, param, range, line);
                 }
             }
         } catch (Exception ex) {
             System.err.println("error: " + ex.getMessage());
         } finally {
-            if (channel != null) {
-                channel.shutdown();
+            if (client != null) {
+                client.shutdown();
             }
             // ANCHOR: runtime_shutdown
             runtime.shutdown();
@@ -96,80 +96,66 @@ public class ClientExample {
         System.exit(1);
     }
 
-    private static ClientChannel createChannel(Runtime runtime, String transport, String argument) {
+    private static Client createClient(Runtime runtime, String transport, String argument) {
         if (transport.equals("tcp")) {
             final String endpoint = argument != null ? argument : TCP_ENDPOINT;
-            return createTcpChannel(runtime, getHost(endpoint), getPort(endpoint));
+            return createTcpClient(runtime, getHost(endpoint), getPort(endpoint));
         } else if (transport.equals("rtu")) {
-            return createRtuChannel(runtime, argument != null ? argument : SERIAL_PORT);
+            return createRtuClient(runtime, argument != null ? argument : SERIAL_PORT);
         } else if (transport.equals("tls-ca")) {
             final String endpoint = argument != null ? argument : TLS_ENDPOINT;
-            return createTlsChannel(runtime, getHost(endpoint), getPort(endpoint), getCaTlsConfig());
+            return createTlsClient(runtime, getHost(endpoint), getPort(endpoint), getCaTlsConfig());
         } else {
             // tls-self-signed, the only transport left after the check in main
             final String endpoint = argument != null ? argument : TLS_ENDPOINT;
-            return createTlsChannel(runtime, getHost(endpoint), getPort(endpoint), getSelfSignedTlsConfig());
+            return createTlsClient(runtime, getHost(endpoint), getPort(endpoint), getSelfSignedTlsConfig());
         }
     }
 
-    private static ClientChannel createTcpChannel(Runtime runtime, String host, UShort port) {
-        // ANCHOR: create_tcp_channel
-        ClientChannel channel = ClientChannel.createTcp(
-                runtime,
-                host,
-                port,
-                ushort(MAX_QUEUED_REQUESTS),
-                new RetryStrategy(),
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
-                new PrintingClientStateListener()
-        );
-        // ANCHOR_END: create_tcp_channel
+    private static Client createTcpClient(Runtime runtime, String host, UShort port) {
+        // ANCHOR: create_tcp_client
+        TcpClientConfig config = new TcpClientConfig(host, port);
+        config.setMaxQueuedRequests(ushort(MAX_QUEUED_REQUESTS));
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
 
-        return channel;
+        Client client = Client.createTcp(runtime, config, new PrintingClientStateListener());
+        // ANCHOR_END: create_tcp_client
+
+        return client;
     }
 
-    private static ClientChannel createRtuChannel(Runtime runtime, String path) {
-        // ANCHOR: create_rtu_channel
-        ClientChannel channel = ClientChannel.createRtu(
-                runtime,
-                path, // path
-                new SerialPortSettings(), // serial settings
-                ushort(MAX_QUEUED_REQUESTS), // max queued requests
-                new RetryStrategy(), // retry delays
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
-                new PrintingPortStateListener()
-        );
-        // ANCHOR_END: create_rtu_channel
+    private static Client createRtuClient(Runtime runtime, String path) {
+        // ANCHOR: create_rtu_client
+        RtuClientConfig config = new RtuClientConfig(path, new SerialPortSettings());
+        config.setMaxQueuedRequests(ushort(MAX_QUEUED_REQUESTS));
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
 
-        return channel;
+        Client client = Client.createRtu(runtime, config, new PrintingPortStateListener());
+        // ANCHOR_END: create_rtu_client
+
+        return client;
     }
 
-    private static ClientChannel createTlsChannel(Runtime runtime, String host, UShort port, TlsClientConfig tlsConfig) {
-        // ANCHOR: create_tls_channel
-        ClientChannel channel = ClientChannel.createTls(
-                runtime,
-                host,
-                port,
-                ushort(MAX_QUEUED_REQUESTS),
-                new RetryStrategy(),
-                tlsConfig,
-                new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING),
-                new PrintingClientStateListener()
-        );
-        // ANCHOR_END: create_tls_channel
+    private static Client createTlsClient(Runtime runtime, String host, UShort port, TlsClientConfig tlsConfig) {
+        // ANCHOR: create_tls_client
+        TcpClientConfig config = new TcpClientConfig(host, port);
+        config.setMaxQueuedRequests(ushort(MAX_QUEUED_REQUESTS));
+        config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
 
-        return channel;
+        Client client = Client.createTls(runtime, config, tlsConfig, new PrintingClientStateListener());
+        // ANCHOR_END: create_tls_client
+
+        return client;
     }
 
     private static TlsClientConfig getCaTlsConfig() {
         // ANCHOR: tls_ca_chain_config
-        TlsClientConfig tlsConfig = new TlsClientConfig(
-                "test.com",
+        TlsClientConfig tlsConfig = TlsClientConfig.trustCa(
+                "test.com", // name expected in the server certificate
                 "./certs/ca_chain/ca_cert.pem",
-                "./certs/ca_chain/client_cert.pem",
-                "./certs/ca_chain/client_key.pem",
-                "" // no password
-        ).withMinTlsVersion(MinTlsVersion.V12);
+                new TlsIdentityFiles("./certs/ca_chain/client_cert.pem", "./certs/ca_chain/client_key.pem"),
+                MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_ca_chain_config
 
         return tlsConfig;
@@ -177,13 +163,11 @@ public class ClientExample {
 
     private static TlsClientConfig getSelfSignedTlsConfig() {
         // ANCHOR: tls_self_signed_config
-        TlsClientConfig tlsConfig = new TlsClientConfig(
-                "test.com",
-                "./certs/self_signed/entity2_cert.pem",
-                "./certs/self_signed/entity1_cert.pem",
-                "./certs/self_signed/entity1_key.pem",
-                "" // no password
-        ).withMinTlsVersion(MinTlsVersion.V12).withCertificateMode(CertificateMode.SELF_SIGNED);
+        TlsClientConfig tlsConfig = TlsClientConfig.pinCertificate(
+                "./certs/self_signed/entity2_cert.pem", // server certificate
+                new TlsIdentityFiles("./certs/self_signed/entity1_cert.pem", "./certs/self_signed/entity1_key.pem"),
+                MinTlsVersion.V12
+        );
         // ANCHOR_END: tls_self_signed_config
 
         return tlsConfig;
@@ -193,8 +177,8 @@ public class ClientExample {
         System.out.println("Commands:");
         System.out.println("  help - print this list");
         System.out.println("  x - exit");
-        System.out.println("  ec - enable the channel");
-        System.out.println("  dc - disable the channel");
+        System.out.println("  ec - enable the client");
+        System.out.println("  dc - disable the client");
         System.out.println("  ed - enable protocol decoding");
         System.out.println("  dd - disable protocol decoding");
         System.out.println("  rc - read coils 0 to 4");
@@ -207,42 +191,42 @@ public class ClientExample {
         System.out.println("  wmr - write holding registers 0 and 1 = 0xCA, 0xFE");
     }
 
-    private static void runCommand(ClientChannel channel, RequestParam param, AddressRange range, String cmd) {
+    private static void runCommand(Client client, RequestParam param, AddressRange range, String cmd) {
         try {
-            // the settings commands only queue the change; the listener shows the channel's state
+            // the settings commands only queue the change; the listener shows the client's state
             if (cmd.equals("ec")) {
-                channel.enable();
+                client.enable();
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("dc")) {
-                channel.disable();
+                client.disable();
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("ed")) {
-                channel.setDecodeLevel(new DecodeLevel(AppDecodeLevel.VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
+                client.setDecodeLevel(new DecodeLevel(AppDecodeLevel.VALUES, FrameDecodeLevel.HEADER, PhysDecodeLevel.LENGTH));
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("dd")) {
-                channel.setDecodeLevel(DecodeLevel.nothing());
+                client.setDecodeLevel(DecodeLevel.nothing());
                 System.out.println(cmd + ": requested");
             } else if (cmd.equals("rc")) {
                 // ANCHOR: read_coils
-                handleBitResult(cmd, "coil", channel.readCoils(param, range));
+                handleBitResult(cmd, "coil", client.readCoils(param, range));
                 // ANCHOR_END: read_coils
             } else if (cmd.equals("rdi")) {
-                handleBitResult(cmd, "discrete input", channel.readDiscreteInputs(param, range));
+                handleBitResult(cmd, "discrete input", client.readDiscreteInputs(param, range));
             } else if (cmd.equals("rhr")) {
-                handleRegisterResult(cmd, "holding register", channel.readHoldingRegisters(param, range));
+                handleRegisterResult(cmd, "holding register", client.readHoldingRegisters(param, range));
             } else if (cmd.equals("rir")) {
-                handleRegisterResult(cmd, "input register", channel.readInputRegisters(param, range));
+                handleRegisterResult(cmd, "input register", client.readInputRegisters(param, range));
             } else if (cmd.equals("wsc")) {
                 // ANCHOR: write_single_coil
-                handleWriteResult(cmd, channel.writeSingleCoil(param, new BitValue(ushort(0), true)));
+                handleWriteResult(cmd, client.writeSingleCoil(param, new BitValue(ushort(0), true)));
                 // ANCHOR_END: write_single_coil
             } else if (cmd.equals("wsr")) {
-                handleWriteResult(cmd, channel.writeSingleRegister(param, new RegisterValue(ushort(0), ushort(76))));
+                handleWriteResult(cmd, client.writeSingleRegister(param, new RegisterValue(ushort(0), ushort(76))));
             } else if (cmd.equals("wmc")) {
-                handleWriteResult(cmd, channel.writeMultipleCoils(param, ushort(0), Arrays.asList(true, false)));
+                handleWriteResult(cmd, client.writeMultipleCoils(param, ushort(0), Arrays.asList(true, false)));
             } else if (cmd.equals("wmr")) {
                 // ANCHOR: write_multiple_registers
-                handleWriteResult(cmd, channel.writeMultipleRegisters(param, ushort(0), Arrays.asList(ushort(0xCA), ushort(0xFE))));
+                handleWriteResult(cmd, client.writeMultipleRegisters(param, ushort(0), Arrays.asList(ushort(0xCA), ushort(0xFE))));
                 // ANCHOR_END: write_multiple_registers
             } else {
                 System.out.println(cmd + ": unknown command, type help for a list");
@@ -254,9 +238,9 @@ public class ClientExample {
 
     // ANCHOR: handle_bit_result
     // waits for the result and prints it
-    private static void handleBitResult(String cmd, String name, CompletionStage<List<BitValue>> result) {
+    private static void handleBitResult(String cmd, String name, CompletableFuture<List<BitValue>> result) {
         try {
-            final List<BitValue> values = result.toCompletableFuture().join();
+            final List<BitValue> values = result.join();
             System.out.println(cmd + ": success");
             for (BitValue value : values) {
                 System.out.println(name + " " + value.index.intValue() + ": " + value.value);
@@ -267,9 +251,9 @@ public class ClientExample {
     }
     // ANCHOR_END: handle_bit_result
 
-    private static void handleRegisterResult(String cmd, String name, CompletionStage<List<RegisterValue>> result) {
+    private static void handleRegisterResult(String cmd, String name, CompletableFuture<List<RegisterValue>> result) {
         try {
-            final List<RegisterValue> values = result.toCompletableFuture().join();
+            final List<RegisterValue> values = result.join();
             System.out.println(cmd + ": success");
             for (RegisterValue value : values) {
                 System.out.println(name + " " + value.index.intValue() + ": " + value.value.intValue());
@@ -281,9 +265,9 @@ public class ClientExample {
 
     // ANCHOR: handle_write_result
     // waits for the result and prints it
-    private static void handleWriteResult(String cmd, CompletionStage<Nothing> result) {
+    private static void handleWriteResult(String cmd, CompletableFuture<Nothing> result) {
         try {
-            result.toCompletableFuture().join();
+            result.join();
             System.out.println(cmd + ": success");
         } catch (CompletionException ex) {
             System.out.println(cmd + ": " + ex.getCause().getMessage());

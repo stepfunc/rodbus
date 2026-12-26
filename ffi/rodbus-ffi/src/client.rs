@@ -4,298 +4,414 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::ffi;
-use crate::ffi::ParamError;
+use std::ffi::CStr;
+use std::net::IpAddr;
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
 use rodbus::client::{
     Channel, ClientState, ClientTask, FfiChannel, FfiChannelError, HostAddr, Listener,
     RequestParam, TcpClient, WriteMultiple,
 };
-use rodbus::{AddressRange, Period, UnitId};
-use std::net::IpAddr;
-use std::num::NonZeroUsize;
+use rodbus::{AddressRange, ChannelLoggingMode, DecodeLevel, Period, UnitId};
 
-pub struct ClientChannel {
-    pub(crate) inner: FfiChannel,
+use crate::ffi::{self, ParamError};
+use crate::slot::Config;
+use crate::{
+    rtu_client, runtime_handle, serial_settings, with_tls, Runtime, RuntimeHandle, SerialSettings,
+    TlsClientConfig,
+};
+
+pub type TcpClientConfig = Config<TcpClientSettings>;
+pub type RtuClientConfig = Config<RtuClientSettings>;
+
+/// What a [`TcpClientConfig`] holds, where an option that isn't set keeps the default of [`TcpClient`]
+#[derive(Clone)]
+pub struct TcpClientSettings {
+    host: HostAddr,
+    max_queued_requests: Option<NonZeroUsize>,
+    retry_strategy: Option<ffi::RetryStrategy>,
+    decode_level: Option<DecodeLevel>,
+    connect_timeout: Option<Period>,
+    max_response_timeouts: Option<NonZeroUsize>,
+    channel_logging: Option<ChannelLoggingMode>,
 }
 
-impl Drop for ClientChannel {
+impl TcpClientSettings {
+    fn new(host: HostAddr) -> Self {
+        Self {
+            host,
+            max_queued_requests: None,
+            retry_strategy: None,
+            decode_level: None,
+            connect_timeout: None,
+            max_response_timeouts: None,
+            channel_logging: None,
+        }
+    }
+
+    fn client(self) -> TcpClient {
+        let client = TcpClient::new(self.host);
+        let client = set(
+            client,
+            self.max_queued_requests,
+            TcpClient::max_queued_requests,
+        );
+        let client = set(
+            client,
+            self.retry_strategy.map(Into::into),
+            TcpClient::retry,
+        );
+        let client = set(client, self.decode_level, TcpClient::decode_level);
+        let client = set(client, self.connect_timeout, TcpClient::connect_timeout);
+        let client = set(
+            client,
+            self.max_response_timeouts,
+            TcpClient::max_response_timeouts,
+        );
+        set(client, self.channel_logging, TcpClient::channel_logging)
+    }
+}
+
+/// What an [`RtuClientConfig`] holds, where an option that isn't set keeps the default of
+/// `RtuClient`
+///
+/// There is none in a library built without serial support, since the serial settings have no values.
+#[derive(Clone)]
+pub struct RtuClientSettings {
+    pub(crate) path: String,
+    pub(crate) serial_settings: SerialSettings,
+    pub(crate) max_queued_requests: Option<NonZeroUsize>,
+    pub(crate) retry_strategy: Option<ffi::RetryStrategy>,
+    pub(crate) decode_level: Option<DecodeLevel>,
+}
+
+impl RtuClientSettings {
+    fn new(path: String, serial_settings: SerialSettings) -> Self {
+        Self {
+            path,
+            serial_settings,
+            max_queued_requests: None,
+            retry_strategy: None,
+            decode_level: None,
+        }
+    }
+}
+
+/// Set an option of `client` with `setter`, if the application set it
+pub(crate) fn set<C, T, F: FnOnce(C, T) -> C>(client: C, value: Option<T>, setter: F) -> C {
+    match value {
+        Some(value) => setter(client, value),
+        None => client,
+    }
+}
+
+/// A count that must be at least one, where zero is treated as one
+fn at_least_one(count: u16) -> NonZeroUsize {
+    NonZeroUsize::new(count.into()).unwrap_or(NonZeroUsize::MIN)
+}
+
+pub(crate) unsafe fn tcp_client_config_create(
+    host: &CStr,
+    port: u16,
+) -> Result<*mut TcpClientConfig, ParamError> {
+    let host = host.to_str()?;
+    let host = match host.parse::<IpAddr>() {
+        Ok(ip) => HostAddr::ip(ip, port),
+        // assume that it's a host name
+        Err(_) => HostAddr::dns(host.to_owned(), port),
+    };
+    Ok(Config::create(TcpClientSettings::new(host)))
+}
+
+pub(crate) unsafe fn tcp_client_config_destroy(config: *mut TcpClientConfig) {
+    Config::destroy(config)
+}
+
+pub(crate) unsafe fn tcp_client_config_set_max_queued_requests(
+    config: *mut TcpClientConfig,
+    max: u16,
+) {
+    Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max)))
+}
+
+pub(crate) unsafe fn tcp_client_config_set_retry_strategy(
+    config: *mut TcpClientConfig,
+    strategy: ffi::RetryStrategy,
+) {
+    Config::update(config, |x| x.retry_strategy = Some(strategy))
+}
+
+pub(crate) unsafe fn tcp_client_config_set_decode_level(
+    config: *mut TcpClientConfig,
+    level: ffi::DecodeLevel,
+) {
+    Config::update(config, |x| x.decode_level = Some(level.into()))
+}
+
+pub(crate) unsafe fn tcp_client_config_set_connect_timeout(
+    config: *mut TcpClientConfig,
+    timeout: Duration,
+) {
+    let timeout = (!timeout.is_zero()).then(|| Period::saturating(timeout));
+    Config::update(config, |x| x.connect_timeout = timeout)
+}
+
+pub(crate) unsafe fn tcp_client_config_set_max_response_timeouts(
+    config: *mut TcpClientConfig,
+    max: u16,
+) {
+    Config::update(config, |x| {
+        x.max_response_timeouts = NonZeroUsize::new(max.into())
+    })
+}
+
+pub(crate) unsafe fn tcp_client_config_set_channel_logging(
+    config: *mut TcpClientConfig,
+    mode: ffi::ChannelLoggingMode,
+) {
+    Config::update(config, |x| x.channel_logging = Some(mode.into()))
+}
+
+pub(crate) unsafe fn rtu_client_config_create(
+    path: &CStr,
+    settings: ffi::SerialPortSettings,
+) -> Result<*mut RtuClientConfig, ParamError> {
+    let settings = serial_settings(settings)?;
+    let path = path.to_str()?.to_owned();
+    Ok(Config::create(RtuClientSettings::new(path, settings)))
+}
+
+pub(crate) unsafe fn rtu_client_config_destroy(config: *mut RtuClientConfig) {
+    Config::destroy(config)
+}
+
+pub(crate) unsafe fn rtu_client_config_set_max_queued_requests(
+    config: *mut RtuClientConfig,
+    max: u16,
+) {
+    Config::update(config, |x| x.max_queued_requests = Some(at_least_one(max)))
+}
+
+pub(crate) unsafe fn rtu_client_config_set_retry_strategy(
+    config: *mut RtuClientConfig,
+    strategy: ffi::RetryStrategy,
+) {
+    Config::update(config, |x| x.retry_strategy = Some(strategy))
+}
+
+pub(crate) unsafe fn rtu_client_config_set_decode_level(
+    config: *mut RtuClientConfig,
+    level: ffi::DecodeLevel,
+) {
+    Config::update(config, |x| x.decode_level = Some(level.into()))
+}
+
+pub struct Client {
+    inner: FfiChannel,
+}
+
+impl Drop for Client {
     fn drop(&mut self) {
-        // destroying the binding object shuts the channel down, as its documentation says
+        // destroying the binding object shuts the client down, as its documentation says
         self.inner.shutdown();
     }
 }
 
-fn get_host_addr(host: &std::ffi::CStr, port: u16) -> Result<HostAddr, ffi::ParamError> {
-    let host = host.to_str()?;
-
-    if let Ok(x) = host.parse::<IpAddr>() {
-        return Ok(HostAddr::ip(x, port));
-    }
-
-    // assume that it's a hostname
-    Ok(HostAddr::dns(host.to_owned(), port))
-}
-
-/// The maximum number of queued requests, where zero is treated as one
-fn at_least_one(max_queued_requests: u16) -> NonZeroUsize {
-    NonZeroUsize::new(max_queued_requests.into()).unwrap_or(NonZeroUsize::MIN)
-}
-
-/// Spawn the task of `client` and wrap its channel
-fn spawn_channel(
-    runtime: &crate::RuntimeHandle,
+/// Spawn the task of a client and wrap its channel
+fn spawn_client(
+    runtime: &RuntimeHandle,
     (channel, task): (Channel, ClientTask),
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
+) -> Result<*mut Client, ParamError> {
     runtime.spawn(task.run())?;
 
-    Ok(Box::into_raw(Box::new(ClientChannel {
+    Ok(Box::into_raw(Box::new(Client {
         inner: FfiChannel::new(channel),
     })))
 }
 
-pub(crate) unsafe fn client_channel_create_tcp(
-    runtime: *mut crate::Runtime,
-    host: &std::ffi::CStr,
-    port: u16,
-    max_queued_requests: u16,
-    retry_strategy: ffi::RetryStrategy,
-    decode_level: ffi::DecodeLevel,
+pub(crate) unsafe fn client_create_tcp(
+    runtime: *mut Runtime,
+    config: *mut TcpClientConfig,
     listener: ffi::ClientStateListener,
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-
-    let client = TcpClient::new(get_host_addr(host, port)?)
-        .max_queued_requests(at_least_one(max_queued_requests))
-        .retry(retry_strategy.into())
-        .decode_level(decode_level.into())
-        .listener(listener)
-        .task();
-    spawn_channel(&runtime, client)
+) -> Result<*mut Client, ParamError> {
+    let runtime = runtime_handle(runtime)?;
+    let client = Config::copy(config)?.client();
+    spawn_client(&runtime, client.listener(listener).task())
 }
 
-#[cfg(not(feature = "serial"))]
-pub(crate) unsafe fn client_channel_create_rtu(
-    _runtime: *mut crate::Runtime,
-    _path: &std::ffi::CStr,
-    _serial_params: ffi::SerialPortSettings,
-    _max_queued_requests: u16,
-    _retry_strategy: ffi::RetryStrategy,
-    _decode_level: ffi::DecodeLevel,
-    _listener: ffi::PortStateListener,
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
+pub(crate) unsafe fn client_create_tls(
+    runtime: *mut Runtime,
+    config: *mut TcpClientConfig,
+    tls_config: *mut TlsClientConfig,
+    listener: ffi::ClientStateListener,
+) -> Result<*mut Client, ParamError> {
+    let runtime = runtime_handle(runtime)?;
+    let client = Config::copy(config)?.client();
+    let client = with_tls(client, Config::copy(tls_config)?);
+    spawn_client(&runtime, client.listener(listener).task())
 }
 
-#[cfg(feature = "serial")]
-pub(crate) unsafe fn client_channel_create_rtu(
-    runtime: *mut crate::Runtime,
-    path: &std::ffi::CStr,
-    serial_params: ffi::SerialPortSettings,
-    max_queued_requests: u16,
-    retry_strategy: ffi::RetryStrategy,
-    decode_level: ffi::DecodeLevel,
+pub(crate) unsafe fn client_create_rtu(
+    runtime: *mut Runtime,
+    config: *mut RtuClientConfig,
     listener: ffi::PortStateListener,
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-
-    let client = rodbus::client::RtuClient::new(path.to_str()?, serial_params.into())
-        .max_queued_requests(at_least_one(max_queued_requests))
-        .retry(retry_strategy.into())
-        .decode_level(decode_level.into())
-        .listener(listener)
-        .task();
-    spawn_channel(&runtime, client)
+) -> Result<*mut Client, ParamError> {
+    let runtime = runtime_handle(runtime)?;
+    spawn_client(&runtime, rtu_client(Config::copy(config)?, listener))
 }
 
-#[cfg(not(feature = "tls"))]
-pub(crate) unsafe fn client_channel_create_tls(
-    _runtime: *mut crate::Runtime,
-    _host: &std::ffi::CStr,
-    _port: u16,
-    _max_queued_requests: u16,
-    _retry_strategy: ffi::RetryStrategy,
-    _tls_config: ffi::TlsClientConfig,
-    _decode_level: ffi::DecodeLevel,
-    _listener: ffi::ClientStateListener,
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "tls")]
-pub(crate) unsafe fn client_channel_create_tls(
-    runtime: *mut crate::Runtime,
-    host: &std::ffi::CStr,
-    port: u16,
-    max_queued_requests: u16,
-    retry_strategy: ffi::RetryStrategy,
-    tls_config: ffi::TlsClientConfig,
-    decode_level: ffi::DecodeLevel,
-    listener: ffi::ClientStateListener,
-) -> Result<*mut crate::ClientChannel, ffi::ParamError> {
-    let runtime = crate::runtime_handle(runtime)?;
-
-    let host_addr = get_host_addr(host, port)?;
-    let tls_config: rodbus::client::TlsClientConfig = tls_config.try_into()?;
-
-    let client = TcpClient::new(host_addr)
-        .tls(tls_config)
-        .max_queued_requests(at_least_one(max_queued_requests))
-        .retry(retry_strategy.into())
-        .decode_level(decode_level.into())
-        .listener(listener)
-        .task();
-    spawn_channel(&runtime, client)
-}
-
-pub(crate) unsafe fn client_channel_destroy(channel: *mut crate::ClientChannel) {
-    if !channel.is_null() {
-        drop(Box::from_raw(channel));
+pub(crate) unsafe fn client_destroy(client: *mut Client) {
+    if !client.is_null() {
+        drop(Box::from_raw(client));
     };
 }
 
-pub(crate) unsafe fn client_channel_shutdown(channel: *mut crate::ClientChannel) {
-    if let Some(channel) = channel.as_ref() {
-        channel.inner.shutdown();
+pub(crate) unsafe fn client_shutdown(client: *mut Client) {
+    if let Some(client) = client.as_ref() {
+        client.inner.shutdown();
     }
 }
 
-pub(crate) unsafe fn client_channel_read_coils(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    range: crate::ffi::AddressRange,
-    callback: crate::ffi::BitReadCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+pub(crate) unsafe fn client_read_coils(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    range: ffi::AddressRange,
+    callback: ffi::BitReadCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
-    channel
+    client
         .inner
         .read_coils(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_read_discrete_inputs(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    range: crate::ffi::AddressRange,
-    callback: crate::ffi::BitReadCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+pub(crate) unsafe fn client_read_discrete_inputs(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    range: ffi::AddressRange,
+    callback: ffi::BitReadCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
-    channel
+    client
         .inner
         .read_discrete_inputs(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_read_holding_registers(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    range: crate::ffi::AddressRange,
-    callback: crate::ffi::RegisterReadCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+pub(crate) unsafe fn client_read_holding_registers(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    range: ffi::AddressRange,
+    callback: ffi::RegisterReadCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
-    channel
+    client
         .inner
         .read_holding_registers(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_read_input_registers(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    range: crate::ffi::AddressRange,
-    callback: crate::ffi::RegisterReadCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+pub(crate) unsafe fn client_read_input_registers(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    range: ffi::AddressRange,
+    callback: ffi::RegisterReadCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
     let range = AddressRange::try_new(range.start, range.count)?;
-    channel
+    client
         .inner
         .read_input_registers(param.into(), range, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_write_single_coil(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    bit: crate::ffi::BitValue,
-    callback: crate::ffi::WriteCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel
+pub(crate) unsafe fn client_write_single_coil(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    bit: ffi::BitValue,
+    callback: ffi::WriteCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    client
         .inner
         .write_single_coil(param.into(), bit.into(), |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_write_single_register(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
-    register: crate::ffi::RegisterValue,
-    callback: crate::ffi::WriteCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel
+pub(crate) unsafe fn client_write_single_register(
+    client: *mut Client,
+    param: ffi::RequestParam,
+    register: ffi::RegisterValue,
+    callback: ffi::WriteCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    client
         .inner
         .write_single_register(param.into(), register.into(), |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_write_multiple_coils(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
+pub(crate) unsafe fn client_write_multiple_coils(
+    client: *mut Client,
+    param: ffi::RequestParam,
     start: u16,
     items: *mut crate::BitList,
-    callback: crate::ffi::WriteCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    callback: ffi::WriteCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let items = items.as_ref().ok_or(ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
-    channel
+    client
         .inner
         .write_multiple_coils(param.into(), args, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_write_multiple_registers(
-    channel: *mut crate::ClientChannel,
-    param: crate::ffi::RequestParam,
+pub(crate) unsafe fn client_write_multiple_registers(
+    client: *mut Client,
+    param: ffi::RequestParam,
     start: u16,
     items: *mut crate::RegisterList,
-    callback: crate::ffi::WriteCallback,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let items = items.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    callback: ffi::WriteCallback,
+) -> Result<(), ParamError> {
+    let client = client.as_ref().ok_or(ParamError::NullParameter)?;
+    let items = items.as_ref().ok_or(ParamError::NullParameter)?;
     let args = WriteMultiple::try_new(start, items.inner.clone())?;
-    channel
+    client
         .inner
         .write_multiple_registers(param.into(), args, |res| callback.complete(res))?;
     Ok(())
 }
 
-pub(crate) unsafe fn client_channel_enable(
-    channel: *mut crate::ClientChannel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.enable();
-    Ok(())
+pub(crate) unsafe fn client_enable(client: *mut Client) {
+    if let Some(client) = client.as_ref() {
+        client.inner.enable();
+    }
 }
 
-pub(crate) unsafe fn client_channel_disable(
-    channel: *mut crate::ClientChannel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.disable();
-    Ok(())
+pub(crate) unsafe fn client_disable(client: *mut Client) {
+    if let Some(client) = client.as_ref() {
+        client.inner.disable();
+    }
 }
 
-pub(crate) unsafe fn client_channel_set_decode_level(
-    channel: *mut crate::ClientChannel,
-    level: ffi::DecodeLevel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.inner.set_decode_level(level.into());
-    Ok(())
+pub(crate) unsafe fn client_set_decode_level(client: *mut Client, level: ffi::DecodeLevel) {
+    if let Some(client) = client.as_ref() {
+        client.inner.set_decode_level(level.into());
+    }
+}
+
+impl From<ffi::ChannelLoggingMode> for ChannelLoggingMode {
+    fn from(mode: ffi::ChannelLoggingMode) -> Self {
+        match mode {
+            ffi::ChannelLoggingMode::Verbose => Self::Verbose,
+            ffi::ChannelLoggingMode::StateChanges => Self::StateChanges,
+        }
+    }
 }
 
 impl From<ClientState> for ffi::ClientState {
@@ -311,73 +427,9 @@ impl From<ClientState> for ffi::ClientState {
     }
 }
 
-#[cfg(feature = "serial")]
-impl From<rodbus::client::PortState> for ffi::PortState {
-    fn from(x: rodbus::client::PortState) -> Self {
-        match x {
-            rodbus::client::PortState::Disabled => ffi::PortState::Disabled,
-            rodbus::client::PortState::Wait(_) => ffi::PortState::Wait,
-            rodbus::client::PortState::Open => ffi::PortState::Open,
-            rodbus::client::PortState::Shutdown => ffi::PortState::Shutdown,
-        }
-    }
-}
-
 impl Listener<ClientState> for ffi::ClientStateListener {
     async fn update(&mut self, value: ClientState) {
         self.on_change(value.into());
-    }
-}
-
-#[cfg(feature = "serial")]
-impl Listener<rodbus::client::PortState> for ffi::PortStateListener {
-    async fn update(&mut self, value: rodbus::client::PortState) {
-        self.on_change(value.into());
-    }
-}
-
-#[cfg(feature = "tls")]
-impl TryFrom<ffi::TlsClientConfig> for rodbus::client::TlsClientConfig {
-    type Error = ffi::ParamError;
-
-    fn try_from(value: ffi::TlsClientConfig) -> Result<Self, Self::Error> {
-        use rodbus::client::TlsIdentityFiles;
-        use std::path::Path;
-
-        let local_cert_path = Path::new(value.local_cert_path().to_str()?);
-        let private_key_path = Path::new(value.private_key_path().to_str()?);
-        let identity = match value.password().to_str()? {
-            "" => TlsIdentityFiles::new(local_cert_path, private_key_path),
-            password => {
-                TlsIdentityFiles::with_password(local_cert_path, private_key_path, password)
-            }
-        };
-
-        let peer_cert_path = Path::new(value.peer_cert_path().to_str()?);
-        let min_tls_version = value.min_tls_version().into();
-
-        // checked in either mode, though only one uses it
-        let server_name = value.dns_name().to_str()?;
-
-        let config = match value.certificate_mode() {
-            ffi::CertificateMode::AuthorityBased
-                if value.allow_server_name_wildcard && server_name == "*" =>
-            {
-                Self::trust_ca_any_name(peer_cert_path, &identity, min_tls_version)
-            }
-            ffi::CertificateMode::AuthorityBased => {
-                Self::trust_ca(server_name, peer_cert_path, &identity, min_tls_version)
-            }
-            ffi::CertificateMode::SelfSigned => {
-                Self::pin_certificate(peer_cert_path, &identity, min_tls_version)
-            }
-        }
-        .map_err(|err| {
-            tracing::error!("TLS error: {}", err);
-            err
-        })?;
-
-        Ok(config)
     }
 }
 
