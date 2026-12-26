@@ -234,21 +234,6 @@
         }
       ]
     },
-    "chrono": {
-      "id": "chrono",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2014, Kang Seonghoon"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "cipher": {
       "id": "cipher",
       "source": "crates.io",
@@ -463,38 +448,6 @@
         }
       ]
     },
-    "futures-task": {
-      "id": "futures-task",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Alex Crichton",
-                "Copyright (c) 2017 The Tokio Authors"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "futures-util": {
-      "id": "futures-util",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Alex Crichton",
-                "Copyright (c) 2017 The Tokio Authors"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "getrandom": {
       "id": "getrandom",
       "source": "crates.io",
@@ -566,21 +519,6 @@
             "copyright": {
               "Lines": [
                 "Copyright (c) 2017-2018 Junji Takakura"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "iana-time-zone": {
-      "id": "iana-time-zone",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2020 Andrew D. Straw"
               ]
             }
           }
@@ -1202,21 +1140,6 @@
             "copyright": {
               "Lines": [
                 "Copyright (c) 2019 Eliza Weisman"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "slab": {
-      "id": "slab",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2019 Carl Lerche"
               ]
             }
           }
