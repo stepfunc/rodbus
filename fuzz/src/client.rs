@@ -37,8 +37,8 @@ use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
 use crate::log::{self, Level};
 use crate::wire::{
-    coils, later, mbap, pack, padded, rtu, unpack, values, words, Address, Answers, Count, Pace,
-    Pipe, Stream,
+    Address, Answers, Count, Pace, Pipe, Stream, coils, later, mbap, pack, padded, rtu, unpack,
+    values, words,
 };
 
 /// What the harness does in one run

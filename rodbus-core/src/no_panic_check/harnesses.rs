@@ -70,7 +70,7 @@ use crate::client::{
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
 use crate::frame::constants::MAX_FRAME_LENGTH;
-use crate::frame::{format, FrameHeader, FunctionField, TxId};
+use crate::frame::{FrameHeader, FunctionField, TxId, format};
 use crate::server::response::ReadReply;
 use crate::server::{Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units};
 
@@ -349,8 +349,20 @@ fn reply(
 #[test]
 fn writers_with_unknown_input() {
     let data = black_box(input());
-    let [len_0, len_1, unit, tx_0, tx_1, function, exception, start_0, start_1, count_0, count_1, values @ ..] =
-        data.as_slice()
+    let [
+        len_0,
+        len_1,
+        unit,
+        tx_0,
+        tx_1,
+        function,
+        exception,
+        start_0,
+        start_1,
+        count_0,
+        count_1,
+        values @ ..,
+    ] = data.as_slice()
     else {
         return;
     };

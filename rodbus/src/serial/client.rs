@@ -17,7 +17,7 @@ use crate::client::connection::{ChannelTask, Connection};
 use crate::client::queue::bounded;
 use crate::client::task::{ClientFraming, ClientLoop};
 use crate::client::{BoxedListener, Channel, ClientState, ClientTask, Listener, PortState};
-use crate::retry::{default_retry_strategy, RetryStrategy};
+use crate::retry::{RetryStrategy, default_retry_strategy};
 
 /// A Modbus RTU client on a serial port
 ///
@@ -199,7 +199,7 @@ mod tests {
 
     use super::*;
     use crate::serial::test_util::{
-        assert_waited, other_settings, PeerView, RecordingRetry, RetryCall, DELAY, UNOPENABLE,
+        DELAY, PeerView, RecordingRetry, RetryCall, UNOPENABLE, assert_waited, other_settings,
     };
 
     /// A response timeout long enough that a request failing before it elapses wasn't timed out

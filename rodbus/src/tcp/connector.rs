@@ -10,9 +10,9 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpStream;
 
+use crate::Period;
 use crate::client::HostAddr;
 use crate::tcp::client::Connect;
-use crate::Period;
 
 /// Connects a TCP or TLS client to its host
 pub(crate) struct TcpConnector {

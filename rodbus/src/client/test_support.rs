@@ -19,7 +19,7 @@ use rodbus_core::client::{Action, Client};
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
 use crate::client::message::{BitsPromise, Promises, Request};
-use crate::client::queue::{bounded, Receiver, Sender};
+use crate::client::queue::{Receiver, Sender, bounded};
 use crate::client::run_state::StopReason;
 use crate::client::{Channel, RequestParam};
 use crate::common::test_support::mbap;

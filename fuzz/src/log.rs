@@ -21,10 +21,7 @@ use tracing::{Event, Metadata, Subscriber};
 #[derive(Arbitrary, Debug)]
 pub(crate) enum Level {
     Everything,
-    Some {
-        application: u8,
-        frame: u8,
-    },
+    Some { application: u8, frame: u8 },
 }
 
 /// Format what is logged from now on, and return the session's decode level
@@ -33,10 +30,7 @@ pub(crate) fn install(level: &Level) -> DecodeLevel {
     INSTALL.call_once(|| set_global_default(Discard).expect("no other subscriber"));
     let (application, frame) = match level {
         Level::Everything => (2, 2),
-        Level::Some {
-            application,
-            frame,
-        } => (*application, *frame),
+        Level::Some { application, frame } => (*application, *frame),
     };
     use {AppDecodeLevel as App, FrameDecodeLevel as Frame};
     DecodeLevel::new(

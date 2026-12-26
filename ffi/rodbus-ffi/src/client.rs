@@ -18,8 +18,8 @@ use rodbus::{AddressRange, ChannelLoggingMode, DecodeLevel, Period, UnitId};
 use crate::ffi::{self, ParamError};
 use crate::slot::Config;
 use crate::{
-    rtu_client, runtime_handle, serial_settings, with_tls, Runtime, RuntimeHandle, SerialSettings,
-    TlsClientConfig,
+    Runtime, RuntimeHandle, SerialSettings, TlsClientConfig, rtu_client, runtime_handle,
+    serial_settings, with_tls,
 };
 
 pub type TcpClientConfig = Config<TcpClientSettings>;

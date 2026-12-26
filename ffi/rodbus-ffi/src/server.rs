@@ -20,8 +20,8 @@ use rodbus::{Bits, DecodeLevel, ExceptionCode, Indexed, Registers, UnitId};
 use crate::ffi::{self, ParamError};
 use crate::slot::{Config, Slot};
 use crate::{
-    at_least_one, rtu_server, runtime_handle, serial_settings, set, with_server_tls, Database,
-    Runtime, RuntimeHandle, SerialSettings, TlsServerConfig,
+    Database, Runtime, RuntimeHandle, SerialSettings, TlsServerConfig, at_least_one, rtu_server,
+    runtime_handle, serial_settings, set, with_server_tls,
 };
 
 pub type TcpServerConfig = Config<TcpServerSettings>;

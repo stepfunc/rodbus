@@ -17,7 +17,7 @@ use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
 use crate::client::{Action, Client, Recorded, Request, Results};
 use crate::driver::{EndReason, Fault, MonotonicTime, Wait};
-use crate::test_support::{fill, Outcome, Pace};
+use crate::test_support::{Outcome, Pace, fill};
 
 /// The response timeout of the requests, unless a test gives another
 pub(super) const TIMEOUT: Duration = Duration::from_secs(1);

@@ -7,7 +7,7 @@
 //! The I/O both roles' loops run for their cores: the writes of what a core offers, and the reads
 //! into the space it lends
 
-use std::future::{poll_fn, Future};
+use std::future::{Future, poll_fn};
 use std::io::ErrorKind;
 use std::pin::pin;
 use std::task::Poll;

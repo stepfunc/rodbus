@@ -14,7 +14,7 @@ use crate::app::exception::ExceptionCode;
 use crate::app::types::{Indexed, UnitId};
 use crate::driver::{MonotonicTime, Wait};
 use crate::server::{Action, Authorization, RequestHandler, RequestKind, Server, Unit, Units};
-use crate::test_support::{fill, Outcome, Pace};
+use crate::test_support::{Outcome, Pace, fill};
 
 /// A server core, the units it hands its requests, the bytes it wrote, and the time
 pub(crate) struct Harness<U> {

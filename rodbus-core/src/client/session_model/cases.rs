@@ -14,8 +14,8 @@ use proptest::prelude::*;
 use super::messages::EXCEPTIONS;
 use super::peer::{Say, What, When};
 use super::requests::{Ask, Block};
-use crate::app::types::strategies::{ranges, values};
 use crate::app::types::AddressRange;
+use crate::app::types::strategies::{ranges, values};
 use crate::driver::EndReason;
 use crate::test_support::Link;
 

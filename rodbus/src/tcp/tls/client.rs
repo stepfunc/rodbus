@@ -16,7 +16,7 @@ use crate::client::TcpClient;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::TcpTaskConnectionHandler;
 use crate::tcp::tls::{
-    handshake, handshake_deadline, HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles,
+    HandshakeError, MinTlsVersion, TlsError, TlsIdentityFiles, handshake, handshake_deadline,
 };
 
 /// TLS configuration of a client

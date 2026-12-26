@@ -14,7 +14,7 @@ use rodbus_core::app::{ExceptionCode, Indexed, UnitId};
 use crate::common::phys::PhysLayer;
 use crate::common::test_support::register_value;
 use crate::decode::DecodeLevel;
-use crate::server::control::{pair, ServerObserver};
+use crate::server::control::{ServerObserver, pair};
 use crate::server::task::{AuthorizationType, SessionEnd, SessionTask};
 use crate::server::{RequestHandler, ServerHandlerMap};
 

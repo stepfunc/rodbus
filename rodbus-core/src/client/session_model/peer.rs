@@ -18,7 +18,7 @@ use super::cases::Case;
 use super::messages::{answer, exception, words};
 use super::model::{Arrival, Partial, Sent};
 use crate::driver::MonotonicTime;
-use crate::test_support::{at, frame, plus, Link};
+use crate::test_support::{Link, at, frame, plus};
 
 /// How long before its deadline the earliest answer around it comes
 const BEFORE_DEADLINE: Duration = Duration::from_millis(45);

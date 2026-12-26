@@ -8,7 +8,7 @@ use core::fmt::Formatter;
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::Loggable;
-use crate::app::types::{display_block, ReadRange};
+use crate::app::types::{ReadRange, display_block};
 use crate::decode::AppDecodeLevel;
 use crate::server::request::{Request, WriteRequest};
 

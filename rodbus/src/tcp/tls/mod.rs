@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 
 use sfio_rustls_config::ProtocolVersions;
 use thiserror::Error;
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{Instant, sleep, sleep_until};
 
 pub(crate) mod client;
 mod error;

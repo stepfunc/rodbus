@@ -6,7 +6,7 @@
 
 //! What the master and the other devices do
 
-use crc::{Crc, CRC_16_MODBUS};
+use crc::{CRC_16_MODBUS, Crc};
 use proptest::prelude::*;
 
 use crate::app::types::Indexed;

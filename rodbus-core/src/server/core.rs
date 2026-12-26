@@ -15,11 +15,11 @@ use crate::driver::{Core, CoreOps, MonotonicTime, Read, Transmit, Wait};
 use crate::frame::line::Line;
 use crate::frame::timing::InterFrameGap;
 use crate::frame::{ExceptionFor, Frame, FrameHeader, FrameWriter, FramedReader};
+use crate::server::Authorization;
 use crate::server::action::{Action, Input, Step};
-use crate::server::request::{display_request, Request};
+use crate::server::request::{Request, display_request};
 use crate::server::response::ReplyTo;
 use crate::server::units::{Unit, Units};
-use crate::server::Authorization;
 
 /// One server session: a TCP connection, or a serial port from open to close
 ///

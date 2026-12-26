@@ -37,7 +37,7 @@ use crate::tcp::tls::test_util::{
     server_config,
 };
 use crate::tcp::tls::{
-    handshake_deadline, HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig,
+    HandshakeError, MinTlsVersion, Refused, TlsClientConfig, TlsServerConfig, handshake_deadline,
 };
 use crate::{DecodeLevel, UnitId};
 

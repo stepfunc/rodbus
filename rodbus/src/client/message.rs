@@ -207,7 +207,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::client::test_support::{answer, Completions};
+    use crate::client::test_support::{Completions, answer};
 
     const UNIT: UnitId = UnitId { value: 1 };
     const TIMEOUT: Period = Period::from_secs(1);

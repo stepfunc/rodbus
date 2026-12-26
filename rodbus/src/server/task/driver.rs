@@ -14,13 +14,13 @@ use thiserror::Error;
 use rodbus_core::driver::{Fault, Wait};
 use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
 
+use crate::UnitId;
 use crate::common::clock::TokioClock;
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::server::control::ServerObserver;
 use crate::server::handler::lock_handler;
 use crate::server::{Authorization, RequestHandler, ServerHandlerMap};
-use crate::UnitId;
 
 /// Runs a server's sessions over the connections or ports it's given, one at a time
 pub(crate) struct SessionTask<T>

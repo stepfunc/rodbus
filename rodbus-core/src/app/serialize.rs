@@ -6,7 +6,7 @@
 
 use crate::app::exception::ExceptionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
-use crate::app::types::{coil_to_u16, AddressRange, Indexed, ReadBitsRange, ReadRegistersRange};
+use crate::app::types::{AddressRange, Indexed, ReadBitsRange, ReadRegistersRange, coil_to_u16};
 use crate::server::response::ReadReply;
 
 use scursor::WriteCursor;
@@ -184,11 +184,7 @@ mod tests {
 
         // MODBUS Application Protocol Specification V1.1b3 6.5
         fn value_field(value: bool) -> [u8; 2] {
-            if value {
-                [0xFF, 0x00]
-            } else {
-                [0x00, 0x00]
-            }
+            if value { [0xFF, 0x00] } else { [0x00, 0x00] }
         }
 
         fn packed(values: &[bool]) -> Vec<u8> {

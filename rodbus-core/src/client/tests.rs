@@ -16,7 +16,7 @@ use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
 use crate::app::types::UnitId;
 use crate::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
-use crate::test_support::{at, fill, mbap, register_value, READ_REGISTER};
+use crate::test_support::{READ_REGISTER, at, fill, mbap, register_value};
 
 /// What a poll offered, to compare
 #[derive(Debug, PartialEq)]
@@ -341,7 +341,7 @@ fn the_end_completes_a_staged_or_a_sent_request_once_with_its_error() {
 /// Over RTU: the silence after the port opened, and answers that don't say which request they're for
 mod rtu {
     use super::*;
-    use crate::test_support::{plus, rtu, T3_5_AT_9600 as T3_5};
+    use crate::test_support::{T3_5_AT_9600 as T3_5, plus, rtu};
 
     /// The baud rate, at which t3.5 is [`T3_5`]
     const BAUD_RATE: u32 = 9600;

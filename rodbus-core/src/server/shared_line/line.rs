@@ -9,10 +9,10 @@
 use core::mem;
 use core::time::Duration;
 
-use super::turns::{write_register, Other, Request, Turn, OURS};
+use super::turns::{OURS, Other, Request, Turn, write_register};
 use crate::app::types::Indexed;
 use crate::server::{Harness, Registers, Server, UnitOne};
-use crate::test_support::{rtu, CHAR_TIME_AT_9600, READ_REGISTER, T3_5_AT_9600};
+use crate::test_support::{CHAR_TIME_AT_9600, READ_REGISTER, T3_5_AT_9600, rtu};
 
 /// The shortest silence that ends a frame which broke off
 pub(super) const SILENCE: Duration = Duration::from_millis(50);

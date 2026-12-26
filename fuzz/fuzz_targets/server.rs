@@ -8,6 +8,6 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rodbus_fuzz::server::{run, Case};
+use rodbus_fuzz::server::{Case, run};
 
 fuzz_target!(|case: Case| run(&case));

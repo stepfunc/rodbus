@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::error::InternalError;
-use crate::app::function::{as_exception, is_exception, FunctionCode};
+use crate::app::function::{FunctionCode, as_exception, is_exception};
 use crate::app::traits::{FormatError, Serialize};
 use crate::app::types::UnitId;
 use crate::decode::FrameDecodeLevel;
@@ -14,7 +14,7 @@ use crate::frame::buffer::ReadBuffer;
 use crate::frame::constants::MAX_PDU_LENGTH;
 use crate::frame::crc::{crc, crc_after};
 use crate::frame::{
-    format_bytes, Frame, FrameHeader, FrameParser, FramedReader, FunctionField, Pdu, PduLength,
+    Frame, FrameHeader, FrameParser, FramedReader, FunctionField, Pdu, PduLength, format_bytes,
 };
 
 use core::mem;
@@ -447,10 +447,10 @@ mod tests {
     use crate::app::function::FunctionCode;
     use crate::decode::{AppDecodeLevel, DecodeLevel};
     // named, so that it's the specification's and not the one the parser uses
+    use crate::frame::FramedReader;
     use crate::frame::rtu_harness::MAX_PDU_LENGTH;
     use crate::frame::rtu_harness::*;
-    use crate::frame::FramedReader;
-    use crate::test_support::{copy_into, with_crc, FailingMessage};
+    use crate::test_support::{FailingMessage, copy_into, with_crc};
 
     use super::*;
 

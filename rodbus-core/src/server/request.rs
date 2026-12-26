@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::fmt::{from_fn, Display};
+use core::fmt::{Display, from_fn};
 
 use crate::app::bits::num_bytes_for_bits;
 use crate::app::error::{AduParseError, InvalidRange};

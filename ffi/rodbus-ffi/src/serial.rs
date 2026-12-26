@@ -13,7 +13,7 @@ use rodbus::server::{RtuServer, ServerHandle, ServerHandlerMap, ServerTask};
 use rodbus::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::ffi::{self, ParamError};
-use crate::{set, DeviceState, RtuClientSettings, RtuServerSettings};
+use crate::{DeviceState, RtuClientSettings, RtuServerSettings, set};
 
 pub(crate) fn serial_settings(
     settings: ffi::SerialPortSettings,

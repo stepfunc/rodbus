@@ -230,11 +230,11 @@ mod tests {
     use crate::server::ServerHandle;
 
     use super::*;
+    use crate::Shutdown;
     use crate::client::queue::Receiver;
     use crate::client::run_state::StopReason;
-    use crate::client::test_support::{self, pdu, Completions};
+    use crate::client::test_support::{self, Completions, pdu};
     use crate::common::test_support::decode_every_layer;
-    use crate::Shutdown;
 
     fn param() -> RequestParam {
         RequestParam::new(UnitId::new(1), Period::from_secs(1))

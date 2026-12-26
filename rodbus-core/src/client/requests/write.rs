@@ -10,8 +10,8 @@ use crate::app::error::{AduParseError, RequestError};
 use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Parse, Serialize};
 use crate::app::types::AddressRange;
-use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
 use crate::client::Complete;
+use crate::client::requests::write_multiple::{WriteCoils, WriteRegisters};
 use crate::decode::AppDecodeLevel;
 
 use scursor::{ReadCursor, WriteCursor};

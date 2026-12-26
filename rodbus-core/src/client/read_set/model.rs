@@ -30,11 +30,7 @@ fn index(table: ReadTable) -> usize {
 fn held(table: ReadTable, address: u16) -> u16 {
     let mixed = (table.key(address) | 0x10_0000).wrapping_mul(0x9E37_79B1);
     let value = u16::try_from(mixed >> 16).unwrap();
-    if table.is_bits() {
-        value % 2
-    } else {
-        value
-    }
+    if table.is_bits() { value % 2 } else { value }
 }
 
 /// Calls the method of either builder that adds to `$table`

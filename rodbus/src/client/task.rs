@@ -6,7 +6,7 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::pin::{pin, Pin};
+use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -18,7 +18,7 @@ use rodbus_core::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
 use crate::client::message::{Promises, Request};
 use crate::client::queue::Receiver;
 use crate::client::run_state::StopReason;
-use crate::common::clock::{sleep, TokioClock};
+use crate::common::clock::{TokioClock, sleep};
 use crate::common::io::{read_into, write_from};
 use crate::common::phys::PhysLayer;
 use crate::decode::DecodeLevel;
@@ -287,15 +287,15 @@ mod tests {
     };
 
     use super::*;
+    use crate::Indexed;
     use crate::client::message::Promise;
     use crate::client::test_support::{self, io_error, read_coils, stop};
-    #[cfg(feature = "ffi")]
-    use crate::client::{test_support::Completions, FfiChannel};
     use crate::client::{Channel, ReadSet, RequestParam, WriteMultiple};
+    #[cfg(feature = "ffi")]
+    use crate::client::{FfiChannel, test_support::Completions};
     use crate::common::test_support::{
-        decode_every_layer, localhost_listener, mbap, register_value, watchdog, READ_REGISTER,
+        READ_REGISTER, decode_every_layer, localhost_listener, mbap, register_value, watchdog,
     };
-    use crate::Indexed;
 
     /// The response timeout of the requests the tests make, which no default is
     const TIMEOUT: Duration = Duration::from_millis(1500);
