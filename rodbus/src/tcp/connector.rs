@@ -79,7 +79,7 @@ where
             Ok(phys) => return Ok(phys),
             Err(err) => Error::new(err.kind(), format!("failed to connect to {addr}: {err}")),
         };
-        if addrs.len() == 0 {
+        if addrs.as_slice().is_empty() {
             return Err(err);
         }
         logging.log(format_args!("{err} - trying the next address"));
