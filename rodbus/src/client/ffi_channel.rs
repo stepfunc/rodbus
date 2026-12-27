@@ -72,7 +72,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<BitIterator, RequestError>) + Send + 'static,
     {
         let range = ReadBitsRange::new(range)?;
         self.queue(param, |unit, timeout| {
@@ -91,7 +91,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<BitIterator, RequestError>) + Send + 'static,
     {
         let range = ReadBitsRange::new(range)?;
         self.queue(param, |unit, timeout| {
@@ -110,7 +110,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + 'static,
     {
         let range = ReadRegistersRange::new(range)?;
         self.queue(param, |unit, timeout| {
@@ -129,7 +129,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<RegisterIterator, RequestError>) + Send + 'static,
     {
         let range = ReadRegistersRange::new(range)?;
         self.queue(param, |unit, timeout| {
@@ -145,7 +145,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<Indexed<bool>, RequestError>) + Send + 'static,
     {
         self.queue(param, |unit, timeout| {
             Request::write_single_coil(unit, timeout, value, Promise::new(callback))
@@ -160,7 +160,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<Indexed<u16>, RequestError>) + Send + 'static,
     {
         self.queue(param, |unit, timeout| {
             Request::write_single_register(unit, timeout, value, Promise::new(callback))
@@ -175,7 +175,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<AddressRange, RequestError>) + Send + 'static,
     {
         let write = value.encode()?;
         self.queue(param, |unit, timeout| {
@@ -191,7 +191,7 @@ impl FfiChannel {
         callback: C,
     ) -> Result<(), FfiChannelError>
     where
-        C: FnOnce(Result<AddressRange, RequestError>) + Send + Sync + 'static,
+        C: FnOnce(Result<AddressRange, RequestError>) + Send + 'static,
     {
         let write = value.encode()?;
         self.queue(param, |unit, timeout| {

@@ -26,12 +26,9 @@ impl Completions for Promises {
     type ReadSet = ReadSetPromise;
 }
 
-pub(crate) trait Callback<T>:
-    FnOnce(Result<T, RequestError>) + Send + Sync + 'static
-{
-}
+pub(crate) trait Callback<T>: FnOnce(Result<T, RequestError>) + Send + 'static {}
 
-impl<F, T> Callback<T> for F where F: FnOnce(Result<T, RequestError>) + Send + Sync + 'static {}
+impl<F, T> Callback<T> for F where F: FnOnce(Result<T, RequestError>) + Send + 'static {}
 
 /// The promise of a write
 ///
@@ -113,7 +110,7 @@ pub(crate) type RegistersPromise = ReadPromise<u16>;
 type ReadSender<V> = tokio::sync::oneshot::Sender<Result<Vec<Indexed<V>>, RequestError>>;
 
 type ReadCallback<V> =
-    Box<dyn for<'a> FnOnce(Result<<V as ReadValues>::Iter<'a>, RequestError>) + Send + Sync>;
+    Box<dyn for<'a> FnOnce(Result<<V as ReadValues>::Iter<'a>, RequestError>) + Send>;
 
 /// The promise of a read, which borrows the values from their frame until it delivers them
 ///
@@ -135,7 +132,7 @@ impl<V: ReadValues> ReadPromise<V> {
     )]
     pub(crate) fn new<T>(callback: T) -> Self
     where
-        T: for<'a> FnOnce(Result<V::Iter<'a>, RequestError>) + Send + Sync + 'static,
+        T: for<'a> FnOnce(Result<V::Iter<'a>, RequestError>) + Send + 'static,
     {
         let pending = DropGuard::new(callback, |callback| callback(Err(Shutdown.into())));
         Self::Boxed(Box::new(move |result| DropGuard::dismiss(pending)(result)))
