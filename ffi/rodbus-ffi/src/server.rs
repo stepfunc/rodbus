@@ -34,7 +34,6 @@ pub struct TcpServerSettings {
     /// a null filter is an error of the start, since it must not mean any address
     filter: Option<Result<rodbus::server::AddressFilter, ParamError>>,
     max_sessions: Option<NonZeroUsize>,
-    max_handshakes: Option<NonZeroUsize>,
     decode_level: Option<DecodeLevel>,
 }
 
@@ -44,12 +43,11 @@ impl TcpServerSettings {
             address,
             filter: None,
             max_sessions: None,
-            max_handshakes: None,
             decode_level: None,
         }
     }
 
-    /// The server without its options for TLS
+    /// The server, without TLS
     fn server(self) -> Result<TcpServer, ParamError> {
         let server = TcpServer::new(self.address);
         let server = set(server, self.filter.transpose()?, TcpServer::filter);
@@ -106,10 +104,6 @@ pub(crate) unsafe fn tcp_server_config_set_max_sessions(config: *mut TcpServerCo
     unsafe { Config::update(config, |x| x.max_sessions = Some(at_least_one(max))) }
 }
 
-pub(crate) unsafe fn tcp_server_config_set_max_handshakes(config: *mut TcpServerConfig, max: u16) {
-    unsafe { Config::update(config, |x| x.max_handshakes = Some(at_least_one(max))) }
-}
-
 pub(crate) unsafe fn tcp_server_config_set_decode_level(
     config: *mut TcpServerConfig,
     level: ffi::DecodeLevel,
@@ -119,7 +113,7 @@ pub(crate) unsafe fn tcp_server_config_set_decode_level(
 
 pub(crate) unsafe fn rtu_server_config_create(
     path: &CStr,
-    settings: ffi::SerialPortSettings,
+    settings: ffi::SerialSettings,
 ) -> Result<*mut RtuServerConfig, ParamError> {
     let settings = serial_settings(settings)?;
     let path = path.to_str()?.to_owned();
@@ -247,8 +241,7 @@ impl RequestHandler for DeviceState {
     }
 }
 
-/// What a [`DeviceMap`] holds until a server takes it
-#[derive(Clone)]
+/// What a [`DeviceMap`] holds until a start takes it
 pub struct Devices {
     map: ServerHandlerMap<DeviceState>,
     /// what keeps the write handlers alive
@@ -333,8 +326,9 @@ pub(crate) unsafe fn server_start_tcp(
     config: *mut TcpServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
+    let devices = unsafe { Slot::take(map) }?;
     let server = unsafe { Config::copy(config) }?.server()?;
-    unsafe { start_tcp_server(runtime, server, map) }
+    unsafe { start_tcp_server(runtime, server, devices) }
 }
 
 pub(crate) unsafe fn server_start_tls(
@@ -361,15 +355,15 @@ pub(crate) unsafe fn server_start_rtu(
     config: *mut RtuServerConfig,
     map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
+    let devices = unsafe { Slot::take(map) }?;
     let runtime = unsafe { runtime_handle(runtime) }?;
     let settings = unsafe { Config::copy(config) }?;
-    let devices = unsafe { Slot::with(map, |x| x.clone()) }?;
     let (handle, task) = rtu_server(settings, devices.map);
     let server = Server {
         inner: handle,
         port: 0,
     };
-    unsafe { run(&runtime, server, task, devices.handlers, map) }
+    run(&runtime, server, task, devices.handlers)
 }
 
 /// Start a server that authorizes each request if there is a `handler`, and none otherwise
@@ -380,21 +374,20 @@ unsafe fn start_tls_server(
     map: *mut DeviceMap,
     handler: Option<ffi::AuthorizationHandler>,
 ) -> Result<*mut Server, ParamError> {
-    let settings = unsafe { Config::copy(config) }?;
-    let max_handshakes = settings.max_handshakes;
+    let devices = unsafe { Slot::take(map) }?;
+    let server = unsafe { Config::copy(config) }?.server()?;
     let tls_config = unsafe { Config::copy(tls_config) }?;
-    let server = with_server_tls(settings.server()?, max_handshakes, tls_config, handler);
-    unsafe { start_tcp_server(runtime, server, map) }
+    let server = with_server_tls(server, tls_config, handler);
+    unsafe { start_tcp_server(runtime, server, devices) }
 }
 
-/// Bind `server`, then start it with the devices of `map`
+/// Bind `server`, then start it with `devices`
 unsafe fn start_tcp_server(
     runtime: *mut Runtime,
     server: TcpServer,
-    map: *mut DeviceMap,
+    devices: Devices,
 ) -> Result<*mut Server, ParamError> {
     let runtime = unsafe { runtime_handle(runtime) }?;
-    let devices = unsafe { Slot::with(map, |x| x.clone()) }?;
     let (handle, task) = runtime
         .block_on(server.bind(devices.map))?
         .map_err(|_| ParamError::ServerBindError)?;
@@ -402,23 +395,20 @@ unsafe fn start_tcp_server(
         port: handle.local_addr().port(),
         inner: handle.into(),
     };
-    unsafe { run(&runtime, server, task, devices.handlers, map) }
+    run(&runtime, server, task, devices.handlers)
 }
 
-/// Spawn the task of `server`, which keeps the write `handlers` alive until it ends, and use up `map`
-unsafe fn run(
+/// Spawn the task of `server`, which keeps the write `handlers` alive until it ends
+fn run(
     runtime: &RuntimeHandle,
     server: Server,
     task: ServerTask<DeviceState>,
     handlers: Vec<Arc<ffi::WriteHandler>>,
-    map: *mut DeviceMap,
 ) -> Result<*mut Server, ParamError> {
     runtime.spawn(async move {
         task.run().await;
         drop(handlers);
     })?;
-    // last, so that a start that fails leaves the map as it was
-    drop(unsafe { Slot::take(map) }?);
     Ok(Box::into_raw(Box::new(server)))
 }
 
@@ -491,14 +481,14 @@ pub unsafe fn address_filter_add(
     match address_filter {
         AddressFilter::Any => {
             // can't add addresses to an "any" specification
-            return Err(ParamError::InvalidIpAddress);
+            return Err(ParamError::AddressFilterConflict);
         }
         AddressFilter::AnyOf(set) => {
             set.insert(address);
         }
         AddressFilter::WildcardIpv4(_) => {
             // can't add addresses to a wildcard specification
-            return Err(ParamError::InvalidIpAddress);
+            return Err(ParamError::AddressFilterConflict);
         }
     }
     Ok(())

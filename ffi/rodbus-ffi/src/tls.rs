@@ -15,11 +15,27 @@ use rodbus::server::{Authorization, AuthorizationHandler, TcpServer};
 use rodbus::{AddressRange, UnitId};
 
 use crate::ffi::{self, ParamError};
-use crate::set;
 use crate::slot::Config;
+use crate::{at_least_one, set};
 
 pub type TlsClientConfig = Config<rodbus::client::TlsClientConfig>;
-pub type TlsServerConfig = Config<rodbus::server::TlsServerConfig>;
+pub type TlsServerConfig = Config<TlsServerSettings>;
+
+/// What a [`TlsServerConfig`] holds, where a maximum that isn't set keeps the default of [`TcpServer`]
+#[derive(Clone)]
+pub struct TlsServerSettings {
+    config: rodbus::server::TlsServerConfig,
+    max_handshakes: Option<NonZeroUsize>,
+}
+
+impl From<rodbus::server::TlsServerConfig> for TlsServerSettings {
+    fn from(config: rodbus::server::TlsServerConfig) -> Self {
+        Self {
+            config,
+            max_handshakes: None,
+        }
+    }
+}
 
 pub(crate) unsafe fn tls_client_config_trust_ca(
     server_name: &CStr,
@@ -64,11 +80,12 @@ pub(crate) unsafe fn tls_server_config_trust_ca(
     identity: ffi::TlsIdentityFiles,
     min_version: ffi::MinTlsVersion,
 ) -> Result<*mut TlsServerConfig, ParamError> {
-    create(rodbus::server::TlsServerConfig::trust_ca(
+    let config = rodbus::server::TlsServerConfig::trust_ca(
         path(ca_cert_path)?,
         &identity.try_into()?,
         min_version.into(),
-    ))
+    );
+    create(config.map(TlsServerSettings::from))
 }
 
 pub(crate) unsafe fn tls_server_config_pin_certificate(
@@ -76,14 +93,19 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
     identity: ffi::TlsIdentityFiles,
     min_version: ffi::MinTlsVersion,
 ) -> Result<*mut TlsServerConfig, ParamError> {
-    create(rodbus::server::TlsServerConfig::pin_certificate(
+    let config = rodbus::server::TlsServerConfig::pin_certificate(
         path(client_cert_path)?,
         &identity.try_into()?,
         min_version.into(),
-    ))
+    );
+    create(config.map(TlsServerSettings::from))
 }
 
 /// Connect `client` with TLS
+pub(crate) unsafe fn tls_server_config_set_max_handshakes(config: *mut TlsServerConfig, max: u16) {
+    unsafe { Config::update(config, |x| x.max_handshakes = Some(at_least_one(max))) }
+}
+
 pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfig) -> TcpClient {
     client.tls(config)
 }
@@ -91,14 +113,13 @@ pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfi
 /// Serve with TLS, to clients that `handler` authorizes if there is one
 pub(crate) fn with_server_tls(
     server: TcpServer,
-    max_handshakes: Option<NonZeroUsize>,
-    config: rodbus::server::TlsServerConfig,
+    settings: TlsServerSettings,
     handler: Option<ffi::AuthorizationHandler>,
 ) -> TcpServer {
-    let server = set(server, max_handshakes, TcpServer::max_handshakes);
+    let server = set(server, settings.max_handshakes, TcpServer::max_handshakes);
     match handler {
-        Some(handler) => server.tls_with_authorization(config, handler.wrap()),
-        None => server.tls(config),
+        Some(handler) => server.tls_with_authorization(settings.config, handler.wrap()),
+        None => server.tls(settings.config),
     }
 }
 

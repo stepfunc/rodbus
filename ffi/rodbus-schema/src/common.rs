@@ -26,7 +26,7 @@ pub(crate) struct CommonDefinitions {
     pub(crate) bit_iterator: AbstractIteratorHandle,
     pub(crate) register_iterator: AbstractIteratorHandle,
     pub(crate) exception: EnumHandle,
-    pub(crate) serial_port_settings: FunctionArgStructHandle,
+    pub(crate) serial_settings: FunctionArgStructHandle,
     pub(crate) min_tls_version: EnumHandle,
     pub(crate) tls_identity_files: FunctionArgStructHandle,
     pub(crate) retry_strategy: UniversalStructHandle,
@@ -53,7 +53,7 @@ impl CommonDefinitions {
             bit_iterator: build_iterator(lib, &bit_value)?,
             register_iterator: build_iterator(lib, &register_value)?,
             exception: build_exception(lib)?,
-            serial_port_settings: build_serial_params(lib)?,
+            serial_settings: build_serial_params(lib)?,
             min_tls_version: build_min_tls_version(lib)?,
             tls_identity_files: build_tls_identity_files(lib)?,
             retry_strategy: build_retry_strategy(lib)?,
@@ -118,8 +118,12 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "Runtime cannot execute blocking call within asynchronous context",
         )?
         .add_error("invalid_ip_address", "Invalid IP address")?
+        .add_error(
+            "address_filter_conflict",
+            "The filter was created with a wildcard or accepts any address, so no address can be added",
+        )?
         .add_error("invalid_range", "Invalid Modbus address range")?
-        .add_error("invalid_index", "Invalid index")?
+        .add_error("point_does_not_exist", "The database has no point with this index")?
         .add_error(
             "server_bind_error",
             "Server failed to bind to the specified port",
@@ -132,7 +136,7 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
         .add_error("shutdown", "The object was already shut down")?
         .add_error(
             "consumed",
-            "A server that was started with this object has used it up",
+            "A call that was given this object has used it up",
         )?
         .add_error(
             "duplicate_unit_id",
@@ -389,7 +393,7 @@ fn build_serial_params(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStruct
     let parity_field = Name::create("parity")?;
     let stop_bits_field = Name::create("stop_bits")?;
 
-    let serial_params = lib.declare_function_argument_struct("serial_port_settings")?;
+    let serial_params = lib.declare_function_argument_struct("serial_settings")?;
     let serial_params = lib
         .define_function_argument_struct(serial_params)?
         .add(

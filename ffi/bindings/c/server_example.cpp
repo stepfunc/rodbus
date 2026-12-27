@@ -141,7 +141,7 @@ rodbus::Server start_tcp_server(rodbus::Runtime &runtime, const Endpoint &endpoi
 rodbus::Server start_rtu_server(rodbus::Runtime &runtime, const std::string &path, rodbus::DeviceMap &map)
 {
     // ANCHOR: start_rtu_server
-    auto config = rodbus::RtuServerConfig(path, rodbus::SerialPortSettings());
+    auto config = rodbus::RtuServerConfig(path, rodbus::SerialSettings());
     config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 
     auto server = rodbus::Server::start_rtu(runtime, config, map);

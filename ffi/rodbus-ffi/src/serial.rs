@@ -15,9 +15,7 @@ use rodbus::{DataBits, FlowControl, Parity, StopBits};
 use crate::ffi::{self, ParamError};
 use crate::{DeviceState, RtuClientSettings, RtuServerSettings, set};
 
-pub(crate) fn serial_settings(
-    settings: ffi::SerialPortSettings,
-) -> Result<SerialSettings, ParamError> {
+pub(crate) fn serial_settings(settings: ffi::SerialSettings) -> Result<SerialSettings, ParamError> {
     Ok(settings.into())
 }
 
@@ -54,8 +52,8 @@ pub(crate) fn rtu_server(
     server.task(devices)
 }
 
-impl From<ffi::SerialPortSettings> for SerialSettings {
-    fn from(from: ffi::SerialPortSettings) -> Self {
+impl From<ffi::SerialSettings> for SerialSettings {
+    fn from(from: ffi::SerialSettings) -> Self {
         Self::default()
             .baud_rate(from.baud_rate())
             .data_bits(match from.data_bits() {

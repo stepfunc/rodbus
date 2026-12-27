@@ -261,11 +261,11 @@ class LifecycleTest {
         stopped.shutdown();
         assertRefused(ParamError.RUNTIME_DESTROYED, () -> tcpClient(runtime, ushort(50023), state -> { }));
 
-        // the refused start left the map as it was
+        // the refused start used the map up
         DeviceMap map = deviceMap();
         assertRefused(ParamError.RUNTIME_DESTROYED, () -> Server.startTcp(runtime, serverConfig(), map));
         Runtime other = new Runtime(new RuntimeConfig());
-        Server.startTcp(other, serverConfig(), map).shutdown();
+        assertRefused(ParamError.CONSUMED, () -> Server.startTcp(other, serverConfig(), map));
         other.shutdown();
     }
 }

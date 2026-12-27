@@ -121,7 +121,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
 const RUNTIME: &str = "Runtime on which to run the server";
 const CONFIG: &str = "Configuration of the server, which is copied";
 const TLS_CONFIG: &str = "TLS configuration of the server, which is copied";
-const MAP: &str = "Devices of the server. A successful start uses the map up, and one that fails leaves it as it was.";
+const MAP: &str = "Devices of the server. The call uses the map up, also when it fails.";
 
 const START_TCP_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it.";
 
@@ -178,18 +178,6 @@ fn build_tcp_server_config(
         .doc(doc("Set the maximum number of concurrent sessions (default: 16)").details("When a new connection would exceed it, the oldest session is closed. With TLS, a connection becomes a session once its handshake completes."))?
         .build()?;
 
-    let set_max_handshakes = lib
-        .define_method("set_max_handshakes", config.clone())?
-        .param(
-            "max",
-            Primitive::U16,
-            "Number of handshakes. Zero is treated as one.",
-        )?
-        .doc(doc("Set how many TLS handshakes the server runs at once (default: 16)")
-            .details("When the limit is reached, the server closes each new connection until a handshake finishes. Each one is limited to 5 seconds. Peers that stall their handshakes can hold every place, so on an untrusted network also set a restrictive filter.")
-            .details("It has no effect on a server without TLS."))?
-        .build()?;
-
     let set_decode_level = define_set_decode_level(lib, common, &config)?;
 
     let config = lib
@@ -198,7 +186,6 @@ fn build_tcp_server_config(
         .destructor(destructor)?
         .method(set_filter)?
         .method(set_max_sessions)?
-        .method(set_max_handshakes)?
         .method(set_decode_level)?
         .doc(doc("Configuration of a TCP or TLS server").details(REUSABLE_CONFIG))?
         .build()?;
@@ -221,7 +208,7 @@ fn build_rtu_server_config(
         )?
         .param(
             "serial_settings",
-            common.serial_port_settings.clone(),
+            common.serial_settings.clone(),
             "Serial port settings",
         )?
         .fails_with(common.error_type.clone())?
@@ -377,7 +364,7 @@ fn build_get_method(
     Ok(method)
 }
 
-fn build_delete_method(
+fn build_remove_method(
     lib: &mut LibraryBuilder,
     db: &ClassDeclarationHandle,
     snake_name: &str,
@@ -385,7 +372,7 @@ fn build_delete_method(
     let spaced_name = snake_name.replace('_', " ");
 
     let method = lib
-        .define_method(format!("delete_{snake_name}"), db.clone())?
+        .define_method(format!("remove_{snake_name}"), db.clone())?
         .param(
             "index",
             Primitive::U16,
@@ -479,10 +466,10 @@ fn build_database_class(
     let update_input_register_method =
         build_update_method(lib, &database, "input_register", Primitive::U16)?;
 
-    let delete_coil_method = build_delete_method(lib, &database, "coil")?;
-    let delete_discrete_input_method = build_delete_method(lib, &database, "discrete_input")?;
-    let delete_holding_register_method = build_delete_method(lib, &database, "holding_register")?;
-    let delete_input_register_method = build_delete_method(lib, &database, "input_register")?;
+    let remove_coil_method = build_remove_method(lib, &database, "coil")?;
+    let remove_discrete_input_method = build_remove_method(lib, &database, "discrete_input")?;
+    let remove_holding_register_method = build_remove_method(lib, &database, "holding_register")?;
+    let remove_input_register_method = build_remove_method(lib, &database, "input_register")?;
 
     let class = lib
         .define_class(&database)?
@@ -502,10 +489,10 @@ fn build_database_class(
         .method(update_holding_register_method)?
         .method(update_input_register_method)?
         // delete methods
-        .method(delete_coil_method)?
-        .method(delete_discrete_input_method)?
-        .method(delete_holding_register_method)?
-        .method(delete_input_register_method)?
+        .method(remove_coil_method)?
+        .method(remove_discrete_input_method)?
+        .method(remove_holding_register_method)?
+        .method(remove_input_register_method)?
         // docs
         .doc(doc("Values that a device exposes to clients").details("Use it only inside the transaction or write handler that receives it, on the thread that runs it."))?
         .build()?;
@@ -708,6 +695,17 @@ fn build_tls_server_config(
             .details(TLS_FACTORY_ERRORS))?
         .build_static("pin_certificate")?;
 
+    let set_max_handshakes = lib
+        .define_method("set_max_handshakes", config.clone())?
+        .param(
+            "max",
+            Primitive::U16,
+            "Number of handshakes. Zero is treated as one.",
+        )?
+        .doc(doc("Set how many handshakes each server runs at once (default: 16)")
+            .details("When the limit is reached, the server closes each new connection until a handshake finishes. Each one is limited to 5 seconds. Peers that stall their handshakes can hold every place, so on an untrusted network also set a restrictive filter with {class:tcp_server_config.set_filter()}."))?
+        .build()?;
+
     let destructor = lib.define_destructor(
         config.clone(),
         doc("Destroy the configuration").details("This must be the last call on the object."),
@@ -718,9 +716,10 @@ fn build_tls_server_config(
         .static_method(trust_ca)?
         .static_method(pin_certificate)?
         .destructor(destructor)?
+        .method(set_max_handshakes)?
         .doc(
             doc("TLS configuration of a server, which says which clients it trusts")
-                .details("It never changes. It can be used for any number of servers, and from several threads at once."),
+                .details(REUSABLE_CONFIG),
         )?
         .build()?;
 
@@ -914,7 +913,7 @@ fn define_address_filter(
         .fails_with(common.error_type.clone())?
         .doc(
             doc("Add an allowed IP address to the filter")
-                .details("This function may only be called if the AddressFilter was initially constructed with a single static address")
+                .details("Fails with {enum:param_error.address_filter_conflict} if the filter was created with a wildcard, or accepts any address.")
         )?
         .build()?;
 

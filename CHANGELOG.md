@@ -27,7 +27,7 @@
 * :bug: A TLS client whose host name resolves to several addresses tries the next one when a handshake fails. Each connection attempt used to stop at the first address that accepted a TCP connection. See [#543](https://github.com/stepfunc/rodbus/pull/543).
 * :bug: A client can connect to an IPv6 link-local address, given as a `SocketAddr` with a scope. See [#494](https://github.com/stepfunc/rodbus/pull/494).
 * :bug: In the bindings, using a client or a server from several threads or callbacks at once is no longer undefined behavior. No failure from it is known. See [#471](https://github.com/stepfunc/rodbus/pull/471).
-* :bug: In the bindings, you can start a server again with the same device map after it failed to bind its port. The retry used to create a server that answered nothing. See [#496](https://github.com/stepfunc/rodbus/pull/496).
+* :bug: In the bindings, starting a server again with the device map of a failed start fails with `CONSUMED`. It used to create a server that answered nothing. See [#496](https://github.com/stepfunc/rodbus/pull/496).
 
 ### 1.6.0 ###
 * :rotating_light: **Security advisory:** an unauthenticated peer could make a TCP or TLS server unavailable. Affects 0.9.0 through 1.5.0. See [GHSA-x8fh-359r-wgxm](https://github.com/stepfunc/rodbus/security/advisories/GHSA-x8fh-359r-wgxm), [#213](https://github.com/stepfunc/rodbus/pull/213) and [#214](https://github.com/stepfunc/rodbus/pull/214).

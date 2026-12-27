@@ -19,7 +19,8 @@ There are two kinds of TLS server:
 * `start_tls` (`TcpServer::tls` in Rust) takes no `AuthorizationHandler`, doesn't require the role, and lets any
   authenticated client perform any Modbus operation.
 
-The server runs up to 16 TLS handshakes at once, or as `max_handshakes` sets, and closes a new connection while it's at the limit.
+The server runs up to 16 TLS handshakes at once, and closes a new connection while it's at the limit. Change the limit with `max_handshakes`,
+which is a setting of `TcpServer` in Rust and of `TlsServerConfig` in the bindings.
 
 ## Authorization handler
 
