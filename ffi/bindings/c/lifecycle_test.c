@@ -315,6 +315,11 @@ static void test_config_text(void)
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_tcp_server_config_create(NULL, 0, &tcp_server), "a null address");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_server_config_create(NOT_UTF8, 0, &tcp_server), "an address");
     check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("localhost", 0, &tcp_server), "a host name as an address");
+    check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("[::1]", 0, &tcp_server), "an address in brackets");
+    check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("fe80::1%eth0", 0, &tcp_server), "a scope that isn't a number");
+    // without its scope, a link-local address can't be bound
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_tcp_server_config_create("fe80::1%3", 0, &tcp_server), "an address with a scope");
+    rodbus_tcp_server_config_destroy(tcp_server);
     rodbus_rtu_server_config_t *rtu_server = NULL;
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_rtu_server_config_create(NULL, serial, &rtu_server), "a null path of a server's port");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_rtu_server_config_create(NOT_UTF8, serial, &rtu_server), "the path of a server's port");
