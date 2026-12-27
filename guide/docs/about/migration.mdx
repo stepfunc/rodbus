@@ -113,7 +113,7 @@ channel.enable().await?;
 ```
 
 ```rust title="2.0"
-let (channel, task) = TcpClient::new(HostAddr::ip("127.0.0.1".parse()?, 502))
+let (channel, task) = TcpClient::new(Endpoint::new("127.0.0.1", 502)?)
     .retry(doubling_retry_strategy(Period::from_secs(1), Period::from_secs(30)))
     .listener(StateListener)
     .task();
@@ -126,6 +126,7 @@ channel.enable();
 | `spawn_tcp_client_task`, `spawn_tcp_client_task_with_options`, `create_tcp_client_task_with_options` | `TcpClient::new`, then `task` |
 | `spawn_tls_client_task`, `create_tls_client_task_with_options` | The same, with `tls` |
 | `spawn_rtu_client_task`, `create_rtu_client_task` | `RtuClient::new`, then `task` |
+| `HostAddr::ip`, `HostAddr::dns` | `Endpoint::new`, which fails if the host is empty or contains a port. `TcpClient::new` also takes a `SocketAddr` |
 | `ClientOptions` | Methods of `TcpClient` and `RtuClient` |
 | `max_queued_requests`, `max_response_timeouts` | Take a `NonZeroUsize` |
 

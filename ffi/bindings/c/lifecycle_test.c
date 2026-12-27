@@ -306,6 +306,7 @@ static void test_config_text(void)
     rodbus_tcp_client_config_t *tcp = NULL;
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_tcp_client_config_create(NULL, PORT, &tcp), "a null host");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_client_config_create(NOT_UTF8, PORT, &tcp), "a host");
+    check_error(RODBUS_PARAM_ERROR_INVALID_HOST, rodbus_tcp_client_config_create("127.0.0.1:502", PORT, &tcp), "a host with a port");
     rodbus_rtu_client_config_t *rtu = NULL;
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_rtu_client_config_create(NULL, serial, &rtu), "a null path");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_rtu_client_config_create(NOT_UTF8, serial, &rtu), "the path of a client's port");

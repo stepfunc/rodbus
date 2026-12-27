@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use rodbus::InvalidRange;
+use rodbus::client::InvalidEndpoint;
 use std::net::AddrParseError;
 
 use crate::ffi;
@@ -12,6 +13,12 @@ use crate::ffi;
 impl From<AddrParseError> for ffi::ParamError {
     fn from(_: AddrParseError) -> Self {
         ffi::ParamError::InvalidIpAddress
+    }
+}
+
+impl From<InvalidEndpoint> for ffi::ParamError {
+    fn from(_: InvalidEndpoint) -> Self {
+        ffi::ParamError::InvalidHost
     }
 }
 

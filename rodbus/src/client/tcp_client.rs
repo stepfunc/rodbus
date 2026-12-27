@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 
 use crate::decode::DecodeLevel;
 
-use crate::client::{Channel, ClientState, ClientTask, HostAddr, Listener};
+use crate::client::{Channel, ClientState, ClientTask, Endpoint, Listener};
 use crate::retry::RetryStrategy;
 use crate::tcp::client::{TcpChannelTask, TcpClientConfig};
 use crate::tcp::connector::TcpConnector;
@@ -22,12 +22,13 @@ use crate::{ChannelLoggingMode, Period};
 /// ```no_run
 /// # use rodbus::client::*;
 /// # use rodbus::*;
-/// # async fn start() {
-/// let (channel, task) = TcpClient::new(HostAddr::dns("device.local".to_string(), 502)).task();
+/// # async fn start() -> Result<(), InvalidEndpoint> {
+/// let (channel, task) = TcpClient::new(Endpoint::new("device.local", 502)?).task();
 /// tokio::spawn(task.run());
 /// // the channel is created disabled, and this only asks the client to connect
 /// channel.enable();
 /// // dropping every handle of the channel shuts the client down
+/// # Ok(())
 /// # }
 /// ```
 ///
@@ -41,11 +42,12 @@ pub struct TcpClient {
 }
 
 impl TcpClient {
-    /// A client of the server at `host`
-    pub fn new(host: HostAddr) -> Self {
+    /// A client of the server at `endpoint`: an [`Endpoint`], or a
+    /// [`SocketAddr`](std::net::SocketAddr)
+    pub fn new<E: Into<Endpoint>>(endpoint: E) -> Self {
         Self {
             connector: TcpConnector {
-                host,
+                endpoint: endpoint.into(),
                 timeout: None,
             },
             config: TcpClientConfig::new(),
@@ -159,7 +161,7 @@ impl TcpClient {
     /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
-        let span = self.config.connection.span(&self.connector.host);
+        let span = self.config.connection.span(&self.connector.endpoint);
         let (channel, task) = self.build();
         (channel, ClientTask::tcp(task, span))
     }
@@ -173,7 +175,7 @@ impl TcpClient {
 impl std::fmt::Debug for TcpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TcpClient")
-            .field("host", &self.connector.host)
+            .field("endpoint", &self.connector.endpoint)
             .field("connect_timeout", &self.connector.timeout)
             .field("mode", &format_args!("{}", self.config.connection.mode()))
             .field("decode_level", &self.config.decode_level)

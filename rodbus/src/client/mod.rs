@@ -7,7 +7,7 @@
 /// persistent communication channel such as a TCP connection
 pub(crate) mod channel;
 pub(crate) mod connection;
-mod host_addr;
+mod endpoint;
 pub(crate) mod listener;
 pub(crate) mod message;
 pub(crate) mod options;
@@ -24,7 +24,7 @@ mod write_multiple;
 mod ffi_channel;
 
 pub use channel::*;
-pub use host_addr::*;
+pub use endpoint::*;
 pub use listener::*;
 pub use tcp_client::*;
 pub use write_multiple::*;

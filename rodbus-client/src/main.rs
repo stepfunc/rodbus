@@ -308,7 +308,7 @@ async fn setup_channel(mode: Mode) -> Result<(Channel, Command), Error> {
 
 async fn setup_tcp(host: SocketAddr) -> Result<Channel, Error> {
     let (listener, mut rx) = StateListener::create();
-    let (channel, task) = TcpClient::new(host.into())
+    let (channel, task) = TcpClient::new(host)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(AppDecodeLevel::Values.into())
         .listener(listener)

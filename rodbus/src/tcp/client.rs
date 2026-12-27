@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::{BoxedListener, Channel, ClientState, HostAddr};
+use crate::client::{BoxedListener, Channel, ClientState, Endpoint};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
@@ -83,12 +83,12 @@ pub(crate) enum TcpTaskConnectionHandler {
 }
 
 impl TcpTaskConnectionHandler {
-    /// The span a client's task runs in, which names the host it connects to
-    pub(crate) fn span(&self, host: &HostAddr) -> tracing::Span {
+    /// The span a client's task runs in, which names the endpoint it connects to
+    pub(crate) fn span(&self, endpoint: &Endpoint) -> tracing::Span {
         match self {
-            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", endpoint = %host),
+            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", %endpoint),
             #[cfg(feature = "tls")]
-            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", endpoint = %host),
+            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", %endpoint),
         }
     }
 
@@ -212,14 +212,14 @@ pub(crate) mod test_util {
         }
     }
 
-    /// The host of the clients that tests build without dialing it
-    pub(crate) fn host() -> HostAddr {
-        HostAddr::dns("device".to_string(), 1502)
+    /// The endpoint of the clients that tests build without dialing it
+    pub(crate) fn endpoint() -> Endpoint {
+        Endpoint::new("device", 1502).unwrap()
     }
 
     /// A client to build over an in-memory connector, which never dials its host
     pub(crate) fn in_memory() -> TcpClient {
-        TcpClient::new(host())
+        TcpClient::new(endpoint())
     }
 
     /// The limits on consecutive response timeouts and on requests in flight of the sessions that
@@ -309,7 +309,7 @@ mod tests {
     use proptest::prelude::*;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    use super::test_util::{DISCONNECT, Event, FAILED, Recorder, host, in_memory, limits};
+    use super::test_util::{DISCONNECT, Event, FAILED, Recorder, endpoint, in_memory, limits};
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -737,7 +737,7 @@ mod tests {
                 .fold(in_memory(), |client, set| set(client, &recorder));
 
             let (_channel, mut task) = client.build();
-            assert_eq!(task.connection.connector.host, host());
+            assert_eq!(task.connection.connector.endpoint, endpoint());
             assert_eq!(task.connection.connector.timeout, Some(CONNECT));
             assert_eq!(task.connection.handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
@@ -1068,7 +1068,7 @@ mod tests {
                 tokio::spawn(server_task.run());
 
                 let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-                let (channel, task) = TcpClient::new(addr.into())
+                let (channel, task) = TcpClient::new(addr)
                     .tls(client_config(MinTlsVersion::V1_2))
                     .listener(StateRecorder { tx })
                     .task();

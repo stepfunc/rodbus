@@ -11,13 +11,13 @@ use std::net::SocketAddr;
 use tokio::net::TcpStream;
 
 use crate::Period;
-use crate::client::HostAddr;
+use crate::client::Endpoint;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::{Connect, TcpTaskConnectionHandler};
 
-/// Connects a TCP or TLS client to its host
+/// Connects a TCP or TLS client to its endpoint
 pub(crate) struct TcpConnector {
-    pub(crate) host: HostAddr,
+    pub(crate) endpoint: Endpoint,
     /// how long to try each address of the host, or until the OS gives up
     pub(crate) timeout: Option<Period>,
 }
@@ -42,7 +42,13 @@ impl TcpConnector {
         C: AsyncFn(SocketAddr) -> std::io::Result<S>,
         S: Socket,
     {
-        first_to_connect(self.host.resolve().await?, self.timeout, handler, connect).await
+        first_to_connect(
+            self.endpoint.resolve().await?,
+            self.timeout,
+            handler,
+            connect,
+        )
+        .await
     }
 }
 
@@ -190,7 +196,7 @@ mod tests {
     async fn a_host_that_never_answers_times_out() {
         watchdog(async {
             let connector = TcpConnector {
-                host: HostAddr::ip(Ipv4Addr::LOCALHOST.into(), 502),
+                endpoint: SocketAddr::from((Ipv4Addr::LOCALHOST, 502)).into(),
                 timeout: Some(Period::from_millis(275)),
             };
             let started = Instant::now();
@@ -204,14 +210,13 @@ mod tests {
         .await;
     }
 
-    // catches a name looked up without its port, and addresses that are never dialed. The name is
-    // an address, so the test doesn't depend on the machine's resolver.
+    // catches a name looked up without its port, and addresses that are never dialed
     #[tokio::test]
     async fn a_dns_name_is_looked_up_and_connected_to() {
         watchdog(async {
             let (listener, addr) = localhost_listener().await;
             let connector = TcpConnector {
-                host: HostAddr::dns(addr.ip().to_string(), addr.port()),
+                endpoint: Endpoint::new("localhost", addr.port()).unwrap(),
                 timeout: None,
             };
             let _connected = connector

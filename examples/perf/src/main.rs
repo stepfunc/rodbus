@@ -109,7 +109,7 @@ async fn connect(
     tasks: NonZeroUsize,
 ) -> Result<Channel, Box<dyn std::error::Error>> {
     let (tx, mut rx) = watch::channel(ClientState::Disabled);
-    let (channel, task) = TcpClient::new(addr.into())
+    let (channel, task) = TcpClient::new(addr)
         // each task has at most one request queued, so none is refused or waits for room
         .max_queued_requests(tasks)
         .listener(ConnectListener { tx })

@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 fn create_tcp_channel(endpoint: SocketAddr) -> Channel {
     // ANCHOR: create_tcp_channel
-    let (channel, task) = TcpClient::new(endpoint.into())
+    let (channel, task) = TcpClient::new(endpoint)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel::new(
             AppDecodeLevel::Header,
@@ -121,7 +121,7 @@ fn create_rtu_channel(path: &str) -> Channel {
 
 fn create_tls_channel(endpoint: SocketAddr, tls_config: TlsClientConfig) -> Channel {
     // ANCHOR: create_tls_channel
-    let (channel, task) = TcpClient::new(endpoint.into())
+    let (channel, task) = TcpClient::new(endpoint)
         .tls(tls_config)
         .max_queued_requests(MAX_QUEUED_REQUESTS)
         .decode_level(DecodeLevel::new(

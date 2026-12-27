@@ -333,7 +333,7 @@ mod tests {
     use super::*;
     use crate::client::queue::Receiver;
     use crate::client::test_support;
-    use crate::client::{HostAddr, TcpClient};
+    use crate::client::{Endpoint, TcpClient};
     use crate::common::test_support::{assert_fits, watchdog};
 
     fn param() -> RequestParam {
@@ -418,7 +418,7 @@ mod tests {
     // which its future then holds twice. An RTU client's task is the same type
     #[test]
     fn the_future_of_a_client_fits_its_budget() {
-        let (_channel, task) = TcpClient::new(HostAddr::dns("localhost".to_owned(), 502)).task();
+        let (_channel, task) = TcpClient::new(Endpoint::new("localhost", 502).unwrap()).task();
         assert_fits(&task.run(), 2432);
     }
 }
