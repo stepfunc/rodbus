@@ -1514,7 +1514,7 @@ fn check_refused(link: Link, refused: &[(&[u8], &[u8], Kind)]) {
 #[test]
 fn a_requests_values_are_checked_before_its_address_and_no_handler_is_called() {
     // only MBAP frames can carry more or fewer bytes than the function's fields
-    let tcp_only: [(&[u8], &[u8], Kind); 2] = [
+    let tcp_only: [(&[u8], &[u8], Kind); 5] = [
         // a read from 0xFFFF with a byte after it
         (
             &[0x03, 0xFF, 0xFF, 0x00, 0x02, 0x00],
@@ -1526,6 +1526,22 @@ fn a_requests_values_are_checked_before_its_address_and_no_handler_is_called() {
             &[0x10, 0xFF, 0xFF, 0x00, 0x02, 0x04, 0x12, 0x34],
             &[0x90, 0x03],
             Kind::BadValuePastTheEnd,
+        ),
+        // a read of a coil, a write of one, and a write of a register, each with a byte after it
+        (
+            &[0x01, 0x00, 0x10, 0x00, 0x01, 0x00],
+            &[0x81, 0x03],
+            Kind::BadLength,
+        ),
+        (
+            &[0x05, 0x00, 0x10, 0xFF, 0x00, 0x00],
+            &[0x85, 0x03],
+            Kind::BadLength,
+        ),
+        (
+            &[0x06, 0x00, 0x10, 0x12, 0x34, 0x00],
+            &[0x86, 0x03],
+            Kind::BadLength,
         ),
     ];
     for link in LINKS {
