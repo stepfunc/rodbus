@@ -316,6 +316,7 @@ static void test_config_text(void)
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_server_config_create(NOT_UTF8, 0, &tcp_server), "an address");
     check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("localhost", 0, &tcp_server), "a host name as an address");
     check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("[::1]", 0, &tcp_server), "an address in brackets");
+    check_error(RODBUS_PARAM_ERROR_INVALID_IP_ADDRESS, rodbus_tcp_server_config_create("fe80::1%eth0", 0, &tcp_server), "a scope that isn't a number");
     // without its scope, a link-local address can't be bound
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_tcp_server_config_create("fe80::1%3", 0, &tcp_server), "an address with a scope");
     rodbus_tcp_server_config_destroy(tcp_server);
