@@ -17,6 +17,7 @@ use thiserror::Error;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 use tokio_rustls::rustls;
+use tokio_rustls::rustls::server::NoServerSessionStorage;
 use tracing::Instrument;
 
 use rodbus_core::server::RequestKind;
@@ -33,7 +34,8 @@ use crate::tcp::tls::{
 /// TLS configuration of a server
 ///
 /// The server validates each client's certificate during the handshake, before the handshake's
-/// signature. The handshake fails if either is invalid.
+/// signature. The handshake fails if either is invalid. TLS sessions aren't resumed, so this happens on
+/// every connection.
 #[derive(Clone)]
 pub struct TlsServerConfig {
     inner: Arc<rustls::ServerConfig>,
@@ -70,9 +72,7 @@ impl TlsServerConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            inner: Arc::new(config),
-        })
+        Ok(Self::new(config))
     }
 
     /// Accept only the exact client certificate in `client_cert_path`, commonly used with
@@ -101,9 +101,16 @@ impl TlsServerConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
+        Ok(Self::new(config))
+    }
+
+    fn new(mut config: rustls::ServerConfig) -> Self {
+        // a resumed session skips the check of the client's certificate, and the server would resume
+        // one of any age, even after the certificate expires. Without storage it issues no sessions.
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        Self {
             inner: Arc::new(config),
-        })
+        }
     }
 
     /// Run the server's side of a TLS handshake on `socket`, giving up at `timeout`, then, for an

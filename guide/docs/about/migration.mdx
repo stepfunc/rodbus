@@ -51,6 +51,11 @@ Your program can build without these changes and behave differently. The [Rust](
 * **A TLS server runs up to 16 handshakes at once**, and closes new connections while it's at that limit. It used to run one at a time and
   let the others wait. Raise `max_handshakes` if many clients connect at the same moment.
 
+**TLS clients and servers**
+
+* **TLS sessions aren't resumed.** Every connection makes a full handshake, which checks the peer's certificate, so a peer whose certificate
+  has expired can no longer reconnect. A client that connects for each poll takes longer to connect.
+
 **Logs**
 
 * **Some lines have a new text or level.** For example, a client logs its endpoint as `host:port`, and a server logs a client that

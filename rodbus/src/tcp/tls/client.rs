@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use sfio_rustls_config::ServerNameVerification;
 use tokio_rustls::rustls;
+use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::pki_types::ServerName;
 
 use crate::client::TcpClient;
@@ -22,7 +23,8 @@ use crate::tcp::tls::{
 /// TLS configuration of a client
 ///
 /// The client validates the server's certificate during the handshake, before the handshake's
-/// signature. The handshake fails if either is invalid.
+/// signature. The handshake fails if either is invalid. TLS sessions aren't resumed, so this happens on
+/// every connection.
 #[derive(Clone)]
 pub struct TlsClientConfig {
     server_name: ServerName<'static>,
@@ -126,10 +128,7 @@ impl TlsClientConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            server_name: no_server_name(),
-            config: Arc::new(config),
-        })
+        Ok(Self::new(no_server_name(), config))
     }
 
     fn authority(
@@ -152,10 +151,20 @@ impl TlsClientConfig {
         )
         .map_err(TlsError::config)?;
 
-        Ok(Self {
-            server_name: server_name.unwrap_or_else(no_server_name),
+        Ok(Self::new(
+            server_name.unwrap_or_else(no_server_name),
+            config,
+        ))
+    }
+
+    fn new(server_name: ServerName<'static>, mut config: rustls::ClientConfig) -> Self {
+        // a resumed session skips the check of the server's certificate, and rustls sets no limit on
+        // how long a session can be resumed again and again, even after the certificate expires
+        config.resumption = Resumption::disabled();
+        Self {
+            server_name,
             config: Arc::new(config),
-        })
+        }
     }
 
     pub(crate) async fn handle_connection<S: Socket>(

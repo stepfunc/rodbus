@@ -14,13 +14,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use sfio_rustls_config::{ClientNameVerification, ProtocolVersions, ServerNameVerification};
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::client::ResolvesClientCert;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::sign::CertifiedKey;
 use tokio_rustls::rustls::{
-    AlertDescription, CertificateError, PeerIncompatible, ProtocolVersion, SignatureScheme,
+    AlertDescription, CertificateError, HandshakeKind, PeerIncompatible, ProtocolVersion,
+    SignatureScheme,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
@@ -607,6 +608,67 @@ async fn a_server_session_ends_with_the_tls_error_of_a_read() {
                 assert_matches!(rustls_error(err), rustls::Error::InvalidMessage(_));
             }
             end => panic!("{end:?}"),
+        }
+    })
+    .await;
+}
+
+/// Every certificate mode, with peers that negotiate TLS 1.2 and 1.3
+fn modes_and_versions() -> impl Iterator<Item = (CertificateMode, ProtocolVersions)> {
+    let tls12_only = ProtocolVersions::new().enable_v12();
+    MODES
+        .into_iter()
+        .flat_map(move |mode| [(mode, tls12_only), (mode, both_versions())])
+}
+
+/// Take in the session tickets that a server sent before it closed the connection
+async fn read_to_end(mut client: tokio_rustls::client::TlsStream<DuplexStream>) {
+    // the server closes without a TLS close, so this ends with an error
+    client.read_u8().await.unwrap_err();
+}
+
+// catches a client that resumes a session: its peer's certificate wouldn't be checked again
+#[tokio::test]
+async fn a_client_makes_a_full_handshake_each_time_it_connects() {
+    watchdog(async {
+        for (mode, versions) in modes_and_versions() {
+            let client = client(mode, MinTlsVersion::V1_2);
+            let peer = peer_server(mode, versions);
+
+            for _ in 0..2 {
+                let (client, peer) =
+                    handshake(|io| client.connect(io), |io| accept_peer(peer.clone(), io)).await;
+
+                let peer = peer.unwrap();
+                assert_eq!(peer.get_ref().1.handshake_kind(), Some(HandshakeKind::Full));
+                drop(peer);
+                read_to_end(client.unwrap()).await;
+            }
+        }
+    })
+    .await;
+}
+
+// catches a server that lets a client resume a session: its certificate wouldn't be checked again
+#[tokio::test]
+async fn a_server_makes_a_full_handshake_each_time_a_client_connects() {
+    watchdog(async {
+        for (mode, versions) in modes_and_versions() {
+            let server = server(mode, MinTlsVersion::V1_2);
+            let peer = peer_client(mode, versions);
+
+            for _ in 0..2 {
+                let (peer, server) = handshake(
+                    |io| connect_peer(peer.clone(), io),
+                    |io| accept(&server, io),
+                )
+                .await;
+
+                let peer = peer.unwrap();
+                assert_eq!(peer.get_ref().1.handshake_kind(), Some(HandshakeKind::Full));
+                drop(server.unwrap());
+                read_to_end(peer).await;
+            }
         }
     })
     .await;
