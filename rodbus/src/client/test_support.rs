@@ -47,16 +47,14 @@ where
         std::mem::take(&mut *self.results.lock().unwrap())
     }
 
-    pub(crate) fn callback(&self) -> impl FnOnce(Result<T, RequestError>) + Send + Sync + 'static {
+    pub(crate) fn callback(&self) -> impl FnOnce(Result<T, RequestError>) + Send + 'static {
         let results = self.results.clone();
         move |result| results.lock().unwrap().push(result)
     }
 }
 
 impl Completions<Vec<Indexed<bool>>> {
-    pub(crate) fn bits(
-        &self,
-    ) -> impl FnOnce(Result<BitIterator, RequestError>) + Send + Sync + 'static {
+    pub(crate) fn bits(&self) -> impl FnOnce(Result<BitIterator, RequestError>) + Send + 'static {
         let results = self.results.clone();
         move |result: Result<BitIterator, RequestError>| {
             results.lock().unwrap().push(result.map(|x| x.collect()))
@@ -67,7 +65,7 @@ impl Completions<Vec<Indexed<bool>>> {
 impl Completions<Vec<Indexed<u16>>> {
     pub(crate) fn registers(
         &self,
-    ) -> impl FnOnce(Result<RegisterIterator, RequestError>) + Send + Sync + 'static {
+    ) -> impl FnOnce(Result<RegisterIterator, RequestError>) + Send + 'static {
         let results = self.results.clone();
         move |result: Result<RegisterIterator, RequestError>| {
             results.lock().unwrap().push(result.map(|x| x.collect()))

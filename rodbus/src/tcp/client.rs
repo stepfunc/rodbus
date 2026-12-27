@@ -68,7 +68,7 @@ impl TcpClientConfig {
 }
 
 /// Where a channel connects to: a host in production, an in-memory peer in tests
-pub(crate) trait Connect: Send + Sync + 'static {
+pub(crate) trait Connect: Send + 'static {
     /// Connect, and set up the connection with `handler`. An address that fails before the last is
     /// logged as `logging` says
     fn connect(
