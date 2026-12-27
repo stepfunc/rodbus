@@ -114,11 +114,10 @@ impl TcpServer {
             Bind::Listener(listener) => listener,
         };
         let addr = listener.local_addr()?;
-        let span = self.options.connection.span(addr);
         let (handle, task) = self.options.build(listener, handlers);
         Ok((
             TcpServerHandle { addr, handle },
-            ServerTask::tcp(task, span),
+            ServerTask::tcp(addr, task),
         ))
     }
 }

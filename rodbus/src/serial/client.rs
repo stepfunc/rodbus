@@ -110,9 +110,8 @@ impl RtuClient {
     /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
-        let span = tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path);
         let (channel, task) = self.build();
-        (channel, ClientTask::serial(task, span))
+        (channel, ClientTask::serial(task))
     }
 
     /// Create a channel and the task that serves it
@@ -152,6 +151,13 @@ pub(crate) type SerialChannelTask = ChannelTask<SerialPort>;
 pub(crate) struct SerialPort {
     path: String,
     settings: SerialSettings,
+}
+
+impl SerialPort {
+    /// The span a client's task runs in, which names the port it opens
+    pub(crate) fn span(&self) -> tracing::Span {
+        tracing::info_span!("Modbus-Client-RTU", "port" = ?self.path)
+    }
 }
 
 impl Connection for SerialPort {

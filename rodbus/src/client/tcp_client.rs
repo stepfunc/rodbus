@@ -161,9 +161,8 @@ impl TcpClient {
     /// [`RequestErrorKind::NoConnection`](crate::RequestErrorKind::NoConnection). The task stops
     /// when every handle of the [`Channel`] is dropped or [`Channel::shutdown`] is called.
     pub fn task(self) -> (Channel, ClientTask) {
-        let span = self.config.connection.span(&self.connector.endpoint);
         let (channel, task) = self.build();
-        (channel, ClientTask::tcp(task, span))
+        (channel, ClientTask::tcp(task))
     }
 
     /// Create a channel and the task that serves it

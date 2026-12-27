@@ -75,9 +75,8 @@ impl RtuServer {
         self,
         handlers: ServerHandlerMap<T>,
     ) -> (ServerHandle, ServerTask<T>) {
-        let span = tracing::info_span!("Modbus-Server-RTU", "port" = ?self.path);
         let (handle, task) = self.build(handlers);
-        (handle, ServerTask::rtu(task, span))
+        (handle, ServerTask::rtu(task))
     }
 
     /// Create the task serving `handlers`, and its handle
@@ -121,6 +120,11 @@ impl<T> RtuServerTask<T>
 where
     T: RequestHandler,
 {
+    /// The span the task runs in, which names the port it opens
+    pub(crate) fn span(&self) -> tracing::Span {
+        tracing::info_span!("Modbus-Server-RTU", "port" = ?self.port)
+    }
+
     /// Run until the handle is dropped or shutdown is requested
     pub(crate) async fn run(&mut self) {
         while let Ok(()) = self.open_and_run().await {}

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::client::{BoxedListener, Channel, ClientState, Endpoint};
+use crate::client::{BoxedListener, Channel, ClientState};
 use crate::common::phys::{PhysLayer, Socket};
 
 use crate::client::channel::DEFAULT_MAX_QUEUED_REQUESTS;
@@ -85,15 +85,6 @@ pub(crate) enum TcpTaskConnectionHandler {
 }
 
 impl TcpTaskConnectionHandler {
-    /// The span a client's task runs in, which names the endpoint it connects to
-    pub(crate) fn span(&self, endpoint: &Endpoint) -> tracing::Span {
-        match self {
-            Self::Tcp => tracing::info_span!("Modbus-Client-TCP", %endpoint),
-            #[cfg(feature = "tls")]
-            Self::Tls(_) => tracing::info_span!("Modbus-Client-TLS", %endpoint),
-        }
-    }
-
     /// What the connections are: plain or TLS
     pub(crate) fn mode(&self) -> &'static str {
         match self {
@@ -128,6 +119,20 @@ pub(crate) struct TcpConnection<C> {
     connector: C,
     handler: TcpTaskConnectionHandler,
     logging: ChannelLoggingMode,
+}
+
+impl TcpConnection<TcpConnector> {
+    /// The span a client's task runs in, which names the endpoint it connects to
+    pub(crate) fn span(&self) -> tracing::Span {
+        let endpoint = &self.connector.endpoint;
+        match self.handler {
+            TcpTaskConnectionHandler::Tcp => tracing::info_span!("Modbus-Client-TCP", %endpoint),
+            #[cfg(feature = "tls")]
+            TcpTaskConnectionHandler::Tls(_) => {
+                tracing::info_span!("Modbus-Client-TLS", %endpoint)
+            }
+        }
+    }
 }
 
 // here and not beside the type, since the module is the log's target
@@ -171,7 +176,7 @@ impl<C: Connect> Connection for TcpConnection<C> {
 pub(crate) mod test_util {
     use super::*;
     use crate::Period;
-    use crate::client::{Listener, TcpClient};
+    use crate::client::{Endpoint, Listener, TcpClient};
     use crate::tcp::accept::test_util::{Fault, PIPE};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::DuplexStream;

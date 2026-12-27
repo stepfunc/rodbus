@@ -37,13 +37,11 @@ pub struct Channel {
 /// associated [`Channel`] handle is dropped or [`Channel::shutdown`] is called.
 ///
 /// The task runs in the client's tracing span: `Modbus-Client-TCP` or `Modbus-Client-TLS` with
-/// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. `task` creates it, as
-/// a child of the span that is current at that call. To log the client under a span of your own,
-/// call `task` inside that span: one that instruments [`run`](ClientTask::run) isn't its parent.
+/// the endpoint it connects to, or `Modbus-Client-RTU` with the serial port. To log the client
+/// under a span of your own, instrument [`run`](ClientTask::run) with it.
 #[must_use = "a ClientTask does nothing unless you call .run()"]
 pub struct ClientTask {
     inner: ClientTaskInner,
-    span: Span,
 }
 
 impl std::fmt::Debug for ClientTask {
@@ -58,34 +56,47 @@ enum ClientTaskInner {
     Serial(crate::serial::client::SerialChannelTask),
 }
 
+impl ClientTaskInner {
+    fn span(&self) -> Span {
+        match self {
+            Self::Tcp(task) => task.connection.span(),
+            #[cfg(feature = "serial")]
+            Self::Serial(task) => task.connection.span(),
+        }
+    }
+
+    async fn run(&mut self) {
+        match self {
+            Self::Tcp(task) => task.run().await,
+            #[cfg(feature = "serial")]
+            Self::Serial(task) => task.run().await,
+        }
+    }
+}
+
 impl ClientTask {
-    pub(crate) fn tcp(task: crate::tcp::client::TcpChannelTask, span: Span) -> Self {
+    pub(crate) fn tcp(task: crate::tcp::client::TcpChannelTask) -> Self {
         Self {
             inner: ClientTaskInner::Tcp(task),
-            span,
         }
     }
 
     #[cfg(feature = "serial")]
-    pub(crate) fn serial(task: crate::serial::client::SerialChannelTask, span: Span) -> Self {
+    pub(crate) fn serial(task: crate::serial::client::SerialChannelTask) -> Self {
         Self {
             inner: ClientTaskInner::Serial(task),
-            span,
         }
     }
 
     /// Run the channel task until every [`Channel`] handle is dropped or [`Channel::shutdown`] is
     /// called.
     pub fn run(self) -> impl Future<Output = ()> + Send {
-        let Self { mut inner, span } = self;
+        let Self { mut inner } = self;
         async move {
-            match &mut inner {
-                ClientTaskInner::Tcp(task) => task.run().await,
-                #[cfg(feature = "serial")]
-                ClientTaskInner::Serial(task) => task.run().await,
-            }
+            // made at the first poll, so that a span instrumenting this future is its parent
+            let span = inner.span();
+            inner.run().instrument(span).await;
         }
-        .instrument(span)
     }
 }
 
