@@ -96,7 +96,6 @@ See [Configuration](../api/tls.mdx#configuration) for what each method checks.
 * **`default_retry_strategy` waits at most 10 seconds** between attempts. The maximum was 60. Use `doubling_retry_strategy` for another one.
 * **A TCP server needs a runtime with timers enabled**, as everything else already did. Without them it panics at its first reply.
   `#[tokio::main]` and `Builder::enable_all` enable them. `Builder::enable_io` alone doesn't.
-* **Tasks have their own tracing span.** If you instrumented `run` with a span of your own, call `task`, or await `bind`, inside that span instead.
 * **Log targets changed.** Some now start with `rodbus_core`, so update filters that name a module of `rodbus`.
 * **Shutting down a client waits for a listener's `update`** that is running. One that never finishes keeps the task alive.
 * **A retry delay or response timeout under 1 millisecond** is raised to 1 millisecond.

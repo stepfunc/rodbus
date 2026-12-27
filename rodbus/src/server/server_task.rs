@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::net::SocketAddr;
 
 use tracing::{Instrument, Span};
 
@@ -21,14 +22,11 @@ use crate::tcp::server::ServerTask as TcpServerTask;
 /// task completes when that handle is dropped or its `shutdown` is called.
 ///
 /// The task runs in the server's tracing span: `Modbus-Server-TCP` or `Modbus-Server-TLS` with
-/// the address it listens on, or `Modbus-Server-RTU` with the serial port. `bind` or `task` creates
-/// it, as a child of the span that is current in that call. To log the server under a span of
-/// your own, call `task` or await `bind` inside that span: one that instruments
-/// [`run`](ServerTask::run) isn't its parent.
+/// the address it listens on, or `Modbus-Server-RTU` with the serial port. To log the server
+/// under a span of your own, instrument [`run`](ServerTask::run) with it.
 #[must_use = "a ServerTask does nothing unless you call .run()"]
 pub struct ServerTask<T: RequestHandler> {
     inner: ServerTaskInner<T>,
-    span: Span,
 }
 
 impl<T: RequestHandler> std::fmt::Debug for ServerTask<T> {
@@ -39,7 +37,8 @@ impl<T: RequestHandler> std::fmt::Debug for ServerTask<T> {
 
 /// Each task observes the state its [`ServerHandle`] sets
 enum ServerTaskInner<T: RequestHandler> {
-    Tcp(Box<TcpServerTask<T>>),
+    /// with the address it listens on
+    Tcp(SocketAddr, Box<TcpServerTask<T>>),
     #[cfg(feature = "serial")]
     Rtu(Box<crate::serial::server::RtuServerTask<T>>),
     #[cfg(test)]
@@ -47,18 +46,16 @@ enum ServerTaskInner<T: RequestHandler> {
 }
 
 impl<T: RequestHandler> ServerTask<T> {
-    pub(crate) fn tcp(task: TcpServerTask<T>, span: Span) -> Self {
+    pub(crate) fn tcp(listen: SocketAddr, task: TcpServerTask<T>) -> Self {
         Self {
-            inner: ServerTaskInner::Tcp(Box::new(task)),
-            span,
+            inner: ServerTaskInner::Tcp(listen, Box::new(task)),
         }
     }
 
     #[cfg(feature = "serial")]
-    pub(crate) fn rtu(task: crate::serial::server::RtuServerTask<T>, span: Span) -> Self {
+    pub(crate) fn rtu(task: crate::serial::server::RtuServerTask<T>) -> Self {
         Self {
             inner: ServerTaskInner::Rtu(Box::new(task)),
-            span,
         }
     }
 
@@ -68,7 +65,6 @@ impl<T: RequestHandler> ServerTask<T> {
     ) -> Self {
         Self {
             inner: ServerTaskInner::Memory(Box::new(task)),
-            span: Span::none(),
         }
     }
 
@@ -82,17 +78,32 @@ impl<T: RequestHandler> ServerTask<T> {
     where
         T: Send + 'static,
     {
-        self.inner.run().instrument(self.span)
+        let Self { inner } = self;
+        async move {
+            // made at the first poll, so that a span instrumenting this future is its parent
+            let span = inner.span();
+            inner.run().instrument(span).await;
+        }
     }
 }
 
 impl<T: RequestHandler> ServerTaskInner<T> {
+    fn span(&self) -> Span {
+        match self {
+            Self::Tcp(listen, task) => task.span(*listen),
+            #[cfg(test)]
+            Self::Memory(_) => Span::none(),
+            #[cfg(feature = "serial")]
+            Self::Rtu(task) => task.span(),
+        }
+    }
+
     async fn run(self)
     where
         T: Send + 'static,
     {
         match self {
-            Self::Tcp(task) => task.run().await,
+            Self::Tcp(_, task) => task.run().await,
             #[cfg(test)]
             Self::Memory(task) => task.run().await,
             #[cfg(feature = "serial")]

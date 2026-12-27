@@ -34,15 +34,6 @@ pub(crate) enum TcpServerConnectionHandler {
 }
 
 impl TcpServerConnectionHandler {
-    /// The span a server's task runs in, which names the address it listens on
-    pub(crate) fn span(&self, listen: SocketAddr) -> tracing::Span {
-        match self {
-            Self::Tcp => tracing::info_span!("Modbus-Server-TCP", ?listen),
-            #[cfg(feature = "tls")]
-            Self::Tls(..) => tracing::info_span!("Modbus-Server-TLS", ?listen),
-        }
-    }
-
     /// What the connections are: plain, TLS, or TLS with authorization
     pub(crate) fn mode(&self) -> &'static str {
         match self {
@@ -164,6 +155,15 @@ where
     T: RequestHandler,
     L: Listen,
 {
+    /// The span the task runs in, which names the address it listens on
+    pub(crate) fn span(&self, listen: SocketAddr) -> tracing::Span {
+        match self.connections {
+            Connections::Plain => tracing::info_span!("Modbus-Server-TCP", ?listen),
+            #[cfg(feature = "tls")]
+            Connections::Tls(_) => tracing::info_span!("Modbus-Server-TLS", ?listen),
+        }
+    }
+
     /// Run until the handle is dropped or shutdown is requested, and every session has ended
     ///
     /// The listener, and any TLS handshakes still running, are closed before the sessions are
