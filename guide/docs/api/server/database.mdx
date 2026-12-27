@@ -25,10 +25,6 @@ request sees all of its changes or none. If the transaction throws an exception,
 Each device has one mutex. A request holds it while it reads the values or runs the write handler. A transaction holds it while it runs.
 Keep transactions short: a request that waits for the device [can hold up other clients and servers](../runtime.mdx#callbacks) too.
 
-A transaction can't start inside another one, or in a write handler, even for another device. `transaction` then fails with the
-`NESTED_TRANSACTION` parameter error, and doesn't run it. If your code doesn't catch that error where it happens, in the outer
-transaction, the binding prints it, and the outer transaction still succeeds.
-
 Transactions work before the server starts and after it stops. In .NET and Java, a `Device` doesn't keep its server running, so
 [keep a reference to the `Server`](./tcp_server.mdx#creating-a-server) too.
 

@@ -372,8 +372,6 @@ as in `rodbus_client_create_tcp`. Java and C# use their own case, as in `createT
 
 * **A refused request doesn't call its callback.** Check the error that the request itself returns or throws, for example because the queue is
   full. The callback also used to fail with `SHUTDOWN`, so code that waits only for the callback could now wait forever.
-* **A write handler can't run a transaction**, and neither can another transaction. It fails with `NESTED_TRANSACTION`, for any device. In 1.x,
-  updating another unit ID's database from there worked, and updating the same one waited forever. In a write handler, use the `Database` it receives.
 * **`shutdown` doesn't free a client or a server.** Later requests fail with the parameter error `SHUTDOWN`.
 * **RFC 3339 timestamps in the log have changed.** They have microseconds and end in `Z`, as in `2026-11-18T09:22:01.123456Z`. They had
   nanoseconds and ended in `+00:00`.
@@ -627,7 +625,7 @@ if (err) {
 }
 
 rodbus_database_transaction_t update = {.execute = &on_update};
-err = rodbus_device_transaction(device, update);
+rodbus_device_transaction(device, update);
 // destroy the device with rodbus_device_destroy when you no longer need it
 ```
 

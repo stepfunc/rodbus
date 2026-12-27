@@ -50,7 +50,7 @@ void toggle_discrete_inputs(rodbus_database_t *db, void *ctx);
 void increment_holding_registers(rodbus_database_t *db, void *ctx);
 void increment_input_registers(rodbus_database_t *db, void *ctx);
 void print_requested(const char *cmd);
-void print_result(const char *cmd, rodbus_param_error_t err);
+void print_success(const char *cmd);
 bool read_line(char *line, size_t size);
 bool split_endpoint(const char *endpoint, char *host, size_t host_size, uint16_t *port);
 const char *default_argument(const char *transport);
@@ -126,12 +126,7 @@ rodbus_device_t *add_device(rodbus_device_map_t *map)
     }
 
     rodbus_database_transaction_t transaction = {.execute = &configure_db};
-    err = rodbus_device_transaction(device, transaction);
-    if (err) {
-        printf("unable to add points: %s\n", rodbus_param_error_to_string(err));
-        rodbus_device_destroy(device);
-        return NULL;
-    }
+    rodbus_device_transaction(device, transaction);
 
     return device;
 }
@@ -332,21 +327,24 @@ void run_command(rodbus_server_t *server, rodbus_device_t *device, const char *c
     else if (strcmp(cmd, "uc") == 0) {
         // ANCHOR: update_coil
         rodbus_database_transaction_t transaction = {.execute = &toggle_coils};
-        rodbus_param_error_t err = rodbus_device_transaction(device, transaction);
+        rodbus_device_transaction(device, transaction);
         // ANCHOR_END: update_coil
-        print_result(cmd, err);
+        print_success(cmd);
     }
     else if (strcmp(cmd, "udi") == 0) {
         rodbus_database_transaction_t transaction = {.execute = &toggle_discrete_inputs};
-        print_result(cmd, rodbus_device_transaction(device, transaction));
+        rodbus_device_transaction(device, transaction);
+        print_success(cmd);
     }
     else if (strcmp(cmd, "uhr") == 0) {
         rodbus_database_transaction_t transaction = {.execute = &increment_holding_registers};
-        print_result(cmd, rodbus_device_transaction(device, transaction));
+        rodbus_device_transaction(device, transaction);
+        print_success(cmd);
     }
     else if (strcmp(cmd, "uir") == 0) {
         rodbus_database_transaction_t transaction = {.execute = &increment_input_registers};
-        print_result(cmd, rodbus_device_transaction(device, transaction));
+        rodbus_device_transaction(device, transaction);
+        print_success(cmd);
     }
     else {
         printf("%s: unknown command, type help for a list\n", cmd);
@@ -519,14 +517,9 @@ void print_requested(const char *cmd)
     printf("%s: requested\n", cmd);
 }
 
-void print_result(const char *cmd, rodbus_param_error_t err)
+void print_success(const char *cmd)
 {
-    if (err) {
-        printf("%s: %s\n", cmd, rodbus_param_error_to_string(err));
-    }
-    else {
-        printf("%s: success\n", cmd);
-    }
+    printf("%s: success\n", cmd);
 }
 
 // read one line into the buffer without its line ending, or return false at the end of input;

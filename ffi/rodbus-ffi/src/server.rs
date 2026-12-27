@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
@@ -164,16 +163,12 @@ impl DeviceState {
         C: FnOnce(&ffi::WriteHandler, &mut Database) -> Option<ffi::WriteResult>,
         S: FnOnce(&mut Database) -> Result<(), ExceptionCode>,
     {
-        let result = {
-            // declared first, so it still covers the handler's destructor if this is the last reference
-            let _access = DatabaseAccess::enter();
-            // there is none only once the runtime has dropped the server's task
-            let handler = self
-                .write_handler
-                .upgrade()
-                .ok_or(ExceptionCode::ServerDeviceFailure)?;
-            call(&handler, &mut self.database)
-        };
+        // there is none only once the runtime has dropped the server's task
+        let handler = self
+            .write_handler
+            .upgrade()
+            .ok_or(ExceptionCode::ServerDeviceFailure)?;
+        let result = call(&handler, &mut self.database);
         // a callback that isn't written means that the device doesn't support the request
         let result = result.ok_or(ExceptionCode::IllegalFunction)?;
         match result.outcome() {
@@ -252,30 +247,6 @@ impl RequestHandler for DeviceState {
     }
 }
 
-thread_local! {
-    static ACCESSING_DATABASE: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Marks this thread as running a write handler or a transaction, in which another transaction would
-/// wait for a lock that this thread holds, or that a thread waiting for this one does
-struct DatabaseAccess;
-
-impl DatabaseAccess {
-    /// `None` if the thread is marked already, which it then stays when this returns
-    fn enter() -> Option<Self> {
-        if ACCESSING_DATABASE.replace(true) {
-            return None;
-        }
-        Some(Self)
-    }
-}
-
-impl Drop for DatabaseAccess {
-    fn drop(&mut self) {
-        ACCESSING_DATABASE.set(false);
-    }
-}
-
 /// What a [`DeviceMap`] holds until a server takes it
 #[derive(Clone)]
 pub struct Devices {
@@ -344,12 +315,11 @@ pub(crate) unsafe fn device_destroy(device: *mut Device) {
 pub(crate) unsafe fn device_transaction(
     device: *mut Device,
     transaction: ffi::DatabaseTransaction,
-) -> Result<(), ParamError> {
-    let device = unsafe { device.as_ref() }.ok_or(ParamError::NullParameter)?;
-    let _access = DatabaseAccess::enter().ok_or(ParamError::NestedTransaction)?;
-    let mut state = device.state.lock().unwrap();
-    transaction.execute(&mut state.database);
-    Ok(())
+) {
+    if let Some(device) = unsafe { device.as_ref() } {
+        let mut state = device.state.lock().unwrap();
+        transaction.execute(&mut state.database);
+    }
 }
 
 pub struct Server {

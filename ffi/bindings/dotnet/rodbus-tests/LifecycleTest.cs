@@ -45,14 +45,7 @@ namespace rodbus_tests
         /// <summary>Stores what the client sends, except that a single register gets one more</summary>
         private class StoringWriteHandler : IWriteHandler
         {
-            /// <summary>Runs in the write handler of a single coil</summary>
-            public Action OnCoil = () => { };
-
-            public WriteResult WriteSingleCoil(ushort index, bool value, Database database)
-            {
-                OnCoil();
-                return WriteResult.Store();
-            }
+            public WriteResult WriteSingleCoil(ushort index, bool value, Database database) => WriteResult.Store();
 
             public WriteResult WriteSingleRegister(ushort index, ushort value, Database database)
             {
@@ -460,68 +453,6 @@ namespace rodbus_tests
             socket.Dispose();
             server.Shutdown();
             runtime.Shutdown();
-        }
-
-        /// <summary>
-        /// Catches a transaction that waits for a lock its own thread holds, a refused one that lets the next through,
-        /// and a mark that covers other threads or is left behind
-        /// </summary>
-        [TestMethod, Timeout(60_000)]
-        public async Task ATransactionInsideAnotherIsRefused()
-        {
-            var runtime = new Runtime(new RuntimeConfig());
-            var handler = new StoringWriteHandler();
-            var (map, device) = CreateMap(handler);
-            var other = map.AddDevice(2, new ThrowingWriteHandler());
-            var results = new List<ParamError>();
-            void Nest()
-            {
-                results.Add(Transaction(device));
-                results.Add(Transaction(other));
-            }
-            var refused = new[] { ParamError.NestedTransaction, ParamError.NestedTransaction };
-
-            // checked outside, since the binding catches what a transaction throws
-            var elsewhere = ParamError.NestedTransaction;
-            device.Transaction(db =>
-            {
-                Nest();
-                // a thread of its own: waiting for a task can run it on this one
-                var thread = new Thread(() => elsewhere = Transaction(other));
-                thread.Start();
-                thread.Join();
-            });
-            CollectionAssert.AreEqual(refused, results);
-            Assert.AreEqual(ParamError.Ok, elsewhere);
-            Assert.AreEqual(ParamError.Ok, Transaction(device));
-
-            // an error that the inner call throws doesn't fail the outer one
-            device.Transaction(db => other.Transaction(_ => { }));
-
-            results.Clear();
-            handler.OnCoil = Nest;
-            var server = StartServer(runtime, map);
-            var client = await Connect(runtime, server);
-            await client.WriteSingleCoil(Param, new BitValue(0, false)).WaitAsync(Limit);
-            CollectionAssert.AreEqual(refused, results);
-            Assert.AreEqual(ParamError.Ok, Transaction(device));
-
-            client.Shutdown();
-            server.Shutdown();
-            runtime.Shutdown();
-        }
-
-        private static ParamError Transaction(Device device)
-        {
-            try
-            {
-                device.Transaction(db => { });
-                return ParamError.Ok;
-            }
-            catch (ParamException ex)
-            {
-                return ex.error;
-            }
         }
 
         /// <summary>

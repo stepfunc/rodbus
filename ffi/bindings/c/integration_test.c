@@ -334,7 +334,7 @@ int main(void)
     };
     check_ok(rodbus_device_map_add_device(map, UNIT_ID, handler, &device), "add a device");
     const rodbus_database_transaction_t add = {add_points, NULL, NULL};
-    check_ok(rodbus_device_transaction(device, add), "add points");
+    rodbus_device_transaction(device, add);
     rodbus_tcp_server_config_t *server_config = NULL;
     check_ok(rodbus_tcp_server_config_create("127.0.0.1", 0, &server_config), "create a server's configuration");
     rodbus_server_t *server = NULL;
@@ -353,7 +353,7 @@ int main(void)
 
     char points[TEXT_SIZE] = "";
     const rodbus_database_transaction_t read = {read_points, NULL, points};
-    check_ok(rodbus_device_transaction(device, read), "read the points");
+    rodbus_device_transaction(device, read);
     check_text("coils 0 1 1 1 1 1 0\n"
                "discrete inputs 1 0 0 1 0 0 0\n"
                "holding registers 7 1 48879 65535 51966 21 65535\n"
