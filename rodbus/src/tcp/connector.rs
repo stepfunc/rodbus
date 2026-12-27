@@ -106,7 +106,8 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
-    use crate::common::test_support::{localhost_listener, watchdog};
+    use crate::common::test_support::watchdog;
+    use crate::tcp::accept::test_util::PIPE;
 
     /// How long an address takes to answer
     const ANSWER: Duration = Duration::from_secs(2);
@@ -214,16 +215,18 @@ mod tests {
     #[tokio::test]
     async fn a_dns_name_is_looked_up_and_connected_to() {
         watchdog(async {
-            let (listener, addr) = localhost_listener().await;
             let connector = TcpConnector {
-                endpoint: Endpoint::new("localhost", addr.port()).unwrap(),
+                endpoint: Endpoint::new("localhost", 1502).unwrap(),
                 timeout: None,
             };
+            let connect = async |addr: SocketAddr| {
+                assert_eq!((addr.ip().is_loopback(), addr.port()), (true, 1502));
+                Ok(tokio::io::duplex(PIPE).0)
+            };
             let _connected = connector
-                .connect(&TcpTaskConnectionHandler::Tcp)
+                .connect_with(&TcpTaskConnectionHandler::Tcp, connect)
                 .await
                 .unwrap();
-            listener.accept().await.unwrap();
         })
         .await;
     }

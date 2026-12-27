@@ -126,7 +126,7 @@ channel.enable();
 | `spawn_tcp_client_task`, `spawn_tcp_client_task_with_options`, `create_tcp_client_task_with_options` | `TcpClient::new`, then `task` |
 | `spawn_tls_client_task`, `create_tls_client_task_with_options` | The same, with `tls` |
 | `spawn_rtu_client_task`, `create_rtu_client_task` | `RtuClient::new`, then `task` |
-| `HostAddr::ip`, `HostAddr::dns` | `Endpoint::new`, which fails if the host is empty or contains a port. `TcpClient::new` also takes a `SocketAddr` |
+| `HostAddr::ip`, `HostAddr::dns` | `Endpoint::new`, which refuses a host that is empty, or contains a `:` and isn't an IPv6 address. `TcpClient::new` also takes a `SocketAddr`, without `into()` |
 | `ClientOptions` | Methods of `TcpClient` and `RtuClient` |
 | `max_queued_requests`, `max_response_timeouts` | Take a `NonZeroUsize` |
 
@@ -377,6 +377,8 @@ as in `rodbus_client_create_tcp`. Java and C# use their own case, as in `createT
 * **RFC 3339 timestamps in the log have changed.** They have microseconds and end in `Z`, as in `2026-11-18T09:22:01.123456Z`. They had
   nanoseconds and ended in `+00:00`.
 * **The numbers of the error codes changed.** Update any that you stored or compare as numbers.
+* **A client's host is checked.** Creating a `TcpClientConfig` fails with `INVALID_HOST` if the host is empty, or contains a `:` and isn't an
+  IPv6 address, as in `10.0.0.1:502` or `[::1]`. A client with such a host used to be created, and never connected.
 * **A duration that is out of range saturates**, instead of wrapping or throwing. A negative one is 0.
 
 ### Clients {#bindings-clients}

@@ -105,7 +105,7 @@ mod tests {
 
     fn name(host: &str) -> Result<Endpoint, InvalidEndpoint> {
         Ok(Endpoint {
-            host: Host::Dns(host.to_owned(), 502),
+            host: Host::Dns(host.to_owned(), 1502),
         })
     }
 
@@ -115,24 +115,35 @@ mod tests {
         })
     }
 
+    // catches a scope that is dropped, refused or displayed without brackets when it's in the text of a
+    // host. Only a numeric scope resolves on every machine.
+    #[tokio::test]
+    async fn a_host_keeps_its_scope() {
+        let link_local = "fe80::1".parse().unwrap();
+        let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 1502, 0, 3));
+        let endpoint = Endpoint::new("fe80::1%3", 1502).unwrap();
+        assert_eq!(endpoint.resolve().await.unwrap(), [addr]);
+        assert_eq!(endpoint.to_string(), "[fe80::1%3]:1502");
+    }
+
     // catches a conversion that drops the scope, which names the interface of a link-local address
     #[tokio::test]
     async fn an_ipv6_address_keeps_its_scope() {
         let link_local = "fe80::1".parse().unwrap();
-        let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 502, 0, 3));
+        let addr = SocketAddr::V6(SocketAddrV6::new(link_local, 1502, 0, 3));
         let endpoint = Endpoint::from(addr);
         assert_eq!(endpoint.resolve().await.unwrap(), [addr]);
-        assert_eq!(endpoint.to_string(), "[fe80::1%3]:502");
+        assert_eq!(endpoint.to_string(), "[fe80::1%3]:1502");
     }
 
     // catches an address that is looked up as a name, and a check for a port that refuses IPv6
     #[test]
     fn a_host_is_an_address_or_else_a_name() {
         let addr = |x: &str| Ok(Endpoint::from(x.parse::<SocketAddr>().unwrap()));
-        assert_eq!(Endpoint::new("10.0.0.1", 502), addr("10.0.0.1:502"));
-        assert_eq!(Endpoint::new("::1", 502), addr("[::1]:502"));
-        assert_eq!(Endpoint::new("rtu.local", 502), name("rtu.local"));
-        assert_eq!(Endpoint::new("fe80::1%eth0", 502), name("fe80::1%eth0"));
+        assert_eq!(Endpoint::new("10.0.0.1", 1502), addr("10.0.0.1:1502"));
+        assert_eq!(Endpoint::new("::1", 1502), addr("[::1]:1502"));
+        assert_eq!(Endpoint::new("rtu.local", 1502), name("rtu.local"));
+        assert_eq!(Endpoint::new("fe80::1%eth0", 1502), name("fe80::1%eth0"));
     }
 
     // catches a missing check, and one for a scope that lets a port or an empty scope through
@@ -147,7 +158,7 @@ mod tests {
             "fe80::1%eth0:20000",
             "rtu:1%eth0",
         ] {
-            assert_eq!(Endpoint::new(host, 502), refused(host));
+            assert_eq!(Endpoint::new(host, 1502), refused(host));
         }
     }
 }
