@@ -33,6 +33,12 @@ Patch releases are only for fixing bugs that cannot wait for a minor release to 
 e.g. 1.0.0 -> 1.0.1, are API compatible in all languages. The C library (librodbus_ffi.so) will also be ABI compatible
 between patch versions.
 
+### Pre-releases
+
+Before a release, we publish milestones (for example `2.0.0-M1`) and release candidates (for example `2.0.0-RC1`) for
+early testing. Their API may still change before the final release, so don't depend on it staying the same from one
+pre-release to the next.
+
 import sitedata from '../../sitedata.json'
 
 <>The latest release, version {sitedata.version}, is available on <a href={`${sitedata.github_url}/releases/tag/${sitedata.version}`}>GitHub</a>.</>
