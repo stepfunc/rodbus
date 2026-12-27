@@ -10,10 +10,10 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpStream;
 
-use crate::Period;
 use crate::client::Endpoint;
 use crate::common::phys::{PhysLayer, Socket};
 use crate::tcp::client::{Connect, TcpTaskConnectionHandler};
+use crate::{ChannelLoggingMode, Period};
 
 /// Connects a TCP or TLS client to its endpoint
 pub(crate) struct TcpConnector {
@@ -26,8 +26,9 @@ impl Connect for TcpConnector {
     fn connect(
         &self,
         handler: &TcpTaskConnectionHandler,
+        logging: ChannelLoggingMode,
     ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
-        self.connect_with(handler, TcpStream::connect)
+        self.connect_with(handler, logging, TcpStream::connect)
     }
 }
 
@@ -36,6 +37,7 @@ impl TcpConnector {
     async fn connect_with<C, S>(
         &self,
         handler: &TcpTaskConnectionHandler,
+        logging: ChannelLoggingMode,
         connect: C,
     ) -> std::io::Result<PhysLayer>
     where
@@ -46,6 +48,7 @@ impl TcpConnector {
             self.endpoint.resolve().await?,
             self.timeout,
             handler,
+            logging,
             connect,
         )
         .await
@@ -54,29 +57,37 @@ impl TcpConnector {
 
 /// Try `addrs` in order until one connects within `timeout` and `handler` sets up its connection,
 /// such as with a TLS handshake, which has its own timeout. If none does, the error is that of the
-/// last.
+/// last, and the others are logged.
 pub(super) async fn first_to_connect<C, S>(
     addrs: Vec<SocketAddr>,
     timeout: Option<Period>,
     handler: &TcpTaskConnectionHandler,
+    logging: ChannelLoggingMode,
     connect: C,
 ) -> std::io::Result<PhysLayer>
 where
     C: AsyncFn(SocketAddr) -> std::io::Result<S>,
     S: Socket,
 {
-    let mut last = None;
-    for addr in addrs {
+    let mut addrs = addrs.into_iter().peekable();
+    while let Some(addr) = addrs.next() {
         let result = match connect_within(timeout, connect(addr)).await {
             Ok(stream) => handler.handle(stream).await,
             Err(err) => Err(err),
         };
-        match result {
+        let err = match result {
             Ok(phys) => return Ok(phys),
-            Err(err) => last = Some(err),
+            Err(err) => Error::new(err.kind(), format!("failed to connect to {addr}: {err}")),
+        };
+        if addrs.peek().is_none() {
+            return Err(err);
         }
+        logging.log(format_args!("{err} - trying the next address"));
     }
-    Err(last.unwrap_or_else(|| Error::new(ErrorKind::InvalidInput, "the host has no address")))
+    Err(Error::new(
+        ErrorKind::InvalidInput,
+        "the host has no address",
+    ))
 }
 
 async fn connect_within<F, S>(timeout: Option<Period>, connect: F) -> std::io::Result<S>
@@ -137,8 +148,14 @@ mod tests {
                 Ok(tokio::io::duplex(1).0)
             }
         };
-        let connected =
-            first_to_connect(addrs, timeout, &TcpTaskConnectionHandler::Tcp, connect).await;
+        let connected = first_to_connect(
+            addrs,
+            timeout,
+            &TcpTaskConnectionHandler::Tcp,
+            ChannelLoggingMode::Verbose,
+            connect,
+        )
+        .await;
         (
             connected.map(|_| last.get()).map_err(|err| err.kind()),
             started.elapsed(),
@@ -203,7 +220,11 @@ mod tests {
             let started = Instant::now();
             let never = |_| std::future::pending::<std::io::Result<DuplexStream>>();
             let connected = connector
-                .connect_with(&TcpTaskConnectionHandler::Tcp, never)
+                .connect_with(
+                    &TcpTaskConnectionHandler::Tcp,
+                    ChannelLoggingMode::Verbose,
+                    never,
+                )
                 .await;
             assert_eq!(connected.unwrap_err().kind(), ErrorKind::TimedOut);
             assert_eq!(started.elapsed(), Duration::from_millis(275));
@@ -224,7 +245,11 @@ mod tests {
                 Ok(tokio::io::duplex(PIPE).0)
             };
             let _connected = connector
-                .connect_with(&TcpTaskConnectionHandler::Tcp, connect)
+                .connect_with(
+                    &TcpTaskConnectionHandler::Tcp,
+                    ChannelLoggingMode::Verbose,
+                    connect,
+                )
                 .await
                 .unwrap();
         })
