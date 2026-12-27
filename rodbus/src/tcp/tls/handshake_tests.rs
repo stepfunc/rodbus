@@ -303,9 +303,13 @@ async fn client_rejects_a_server_with_another_name() {
 
         let (client, server) = handshake(|io| client.connect(io), |io| accept(&server, io)).await;
 
-        assert_eq!(
-            client_error(client),
-            rustls::Error::InvalidCertificate(CertificateError::NotValidForName)
+        let error = client_error(client);
+        assert!(
+            matches!(
+                error,
+                rustls::Error::InvalidCertificate(CertificateError::NotValidForNameContext { .. })
+            ),
+            "{error:?}"
         );
         assert_eq!(
             server_error(server),
