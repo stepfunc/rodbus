@@ -24,6 +24,7 @@
 * :bug: An RTU client no longer completes a request with the values of a late response to an earlier one. See [#440](https://github.com/stepfunc/rodbus/pull/440).
 * :bug: TLS clients and servers no longer leave part of a request or reply unsent when the connection's send buffer is full, which stalled the exchange until the next write. See [#436](https://github.com/stepfunc/rodbus/pull/436).
 * :bug: A TLS server with an authorization handler no longer refuses a valid client certificate because of fields the role doesn't depend on, such as a subjectAltName with an otherName or a directoryName. See [#435](https://github.com/stepfunc/rodbus/pull/435).
+* :bug: A TLS client whose host name has several addresses tries the next one if the handshake with one fails. It used to retry the first address that accepted a TCP connection, and never reached a working one after it. See [#543](https://github.com/stepfunc/rodbus/pull/543).
 * :bug: A client can connect to an IPv6 link-local address, given as a `SocketAddr` with a scope. See [#494](https://github.com/stepfunc/rodbus/pull/494).
 * :bug: In the bindings, using a client or a server from several threads or callbacks at once is no longer undefined behavior. No failure from it is known. See [#471](https://github.com/stepfunc/rodbus/pull/471).
 * :bug: In the bindings, you can start a server again with the same device map after it failed to bind its port. The retry used to create a server that answered nothing. See [#496](https://github.com/stepfunc/rodbus/pull/496).

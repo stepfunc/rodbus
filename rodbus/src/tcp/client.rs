@@ -69,9 +69,11 @@ impl TcpClientConfig {
 
 /// Where a channel connects to: a host in production, an in-memory peer in tests
 pub(crate) trait Connect: Send + Sync + 'static {
-    type Stream: Socket;
-
-    fn connect(&self) -> impl Future<Output = std::io::Result<Self::Stream>> + Send;
+    /// Connect, and set up the connection with `handler`
+    fn connect(
+        &self,
+        handler: &TcpTaskConnectionHandler,
+    ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send;
 }
 
 pub(crate) enum TcpTaskConnectionHandler {
@@ -99,12 +101,20 @@ impl TcpTaskConnectionHandler {
         }
     }
 
-    async fn handle<S: Socket>(&self, socket: S) -> std::io::Result<PhysLayer> {
-        match self {
-            Self::Tcp => Ok(socket.into_phys()),
+    /// Set up a new connection, with a TLS handshake if it's a TLS one
+    pub(crate) async fn handle<S: Socket>(&self, socket: S) -> std::io::Result<PhysLayer> {
+        let peer = socket.peer_addr();
+        socket.set_nodelay();
+        let phys = match self {
+            Self::Tcp => socket.into_phys(),
             #[cfg(feature = "tls")]
-            Self::Tls(config) => config.handle_connection(socket).await,
+            Self::Tls(config) => config.handle_connection(socket).await?,
+        };
+        if let Ok(addr) = peer {
+            // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
+            tracing::info!("connected to: {}", addr);
         }
+        Ok(phys)
     }
 }
 
@@ -132,15 +142,7 @@ impl<C: Connect> Connection for TcpConnection<C> {
 
     /// Connect through the connector and run the connection handler, e.g. a TLS handshake
     async fn open(&mut self) -> std::io::Result<PhysLayer> {
-        let stream = self.connector.connect().await?;
-        let peer = stream.peer_addr();
-        stream.set_nodelay();
-        let phys = self.handler.handle(stream).await?;
-        if let Ok(addr) = peer {
-            // State transition from DISCONNECTED -> CONNECTED so we always log it at INFO
-            tracing::info!("connected to: {}", addr);
-        }
-        Ok(phys)
+        self.connector.connect(&self.handler).await
     }
 
     fn state(state: ClientState) -> Option<ClientState> {
@@ -205,10 +207,8 @@ pub(crate) mod test_util {
     }
 
     impl Connect for MemoryConnector {
-        type Stream = DuplexStream;
-
-        fn connect(&self) -> impl Future<Output = std::io::Result<DuplexStream>> + Send {
-            std::future::ready(self.attempt())
+        async fn connect(&self, handler: &TcpTaskConnectionHandler) -> std::io::Result<PhysLayer> {
+            handler.handle(self.attempt()?).await
         }
     }
 
@@ -1010,8 +1010,11 @@ mod tests {
         use crate::ExceptionCode;
         use crate::common::test_support::{handlers, localhost_listener, watchdog};
         use crate::server::TcpServer;
+        use crate::tcp::accept::test_util::PIPE;
+        use crate::tcp::connector::first_to_connect;
         use crate::tcp::tls::test_util::{both_versions, cert, client_config, server_config};
         use crate::tcp::tls::{MinTlsVersion, TLS_HANDSHAKE_TIMEOUT};
+        use std::net::{Ipv4Addr, SocketAddr};
         use tokio::time::Instant;
 
         /// An enabled TLS channel whose peer reads the ClientHello and never answers
@@ -1135,6 +1138,39 @@ mod tests {
 
                 assert_eq!(stalled.states.recv().await, Some(ClientState::Disabled));
                 assert_eq!(stalled.hello_at.elapsed(), Duration::ZERO);
+            })
+            .await;
+        }
+
+        // catches a handshake that runs only once an address was chosen, so the second one is never
+        // tried, and one that has to end within the timeout for connecting
+        #[tokio::test(start_paused = true)]
+        async fn an_address_whose_handshake_stalls_is_followed_by_the_next_one() {
+            watchdog(async {
+                let handler = TcpTaskConnectionHandler::Tls(client_config(MinTlsVersion::V1_2));
+                let addrs = [1, 2].map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+                let (peers_tx, mut peers) = tokio::sync::mpsc::unbounded_channel();
+                let server = tokio::spawn(async move {
+                    let _stalled = peers.recv().await.unwrap();
+                    accept(peers.recv().await.unwrap()).await
+                });
+                let started = Instant::now();
+
+                let connected = first_to_connect(
+                    addrs.to_vec(),
+                    Some(Period::from_secs(1)),
+                    &handler,
+                    async |_| {
+                        let (stream, peer) = tokio::io::duplex(PIPE);
+                        peers_tx.send(peer).unwrap();
+                        Ok(stream)
+                    },
+                )
+                .await;
+
+                let _connected = connected.unwrap();
+                assert_eq!(started.elapsed(), TLS_HANDSHAKE_TIMEOUT);
+                server.await.unwrap();
             })
             .await;
         }
