@@ -118,7 +118,7 @@ async fn test_requests_and_responses() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let listener = ClientStateListener { tx };
 
-    let (channel, task) = TcpClient::new(server.local_addr().into())
+    let (channel, task) = TcpClient::new(server.local_addr())
         .listener(listener)
         .task();
     tokio::spawn(task.run());

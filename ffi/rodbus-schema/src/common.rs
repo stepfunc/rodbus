@@ -119,6 +119,10 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
         )?
         .add_error("invalid_ip_address", "Invalid IP address")?
         .add_error(
+            "invalid_host",
+            "The host is empty, or is neither an IP address nor a host name. The port is a separate argument.",
+        )?
+        .add_error(
             "address_filter_conflict",
             "The filter was created with a wildcard or accepts any address, so no address can be added",
         )?

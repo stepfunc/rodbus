@@ -75,7 +75,7 @@
 //!async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!
 //!    // create a client and spawn its task, which ends when every handle of `channel` is dropped
-//!    let (channel, task) = TcpClient::new(HostAddr::ip("127.0.0.1".parse()?, 502)).task();
+//!    let (channel, task) = TcpClient::new(Endpoint::new("127.0.0.1", 502)?).task();
 //!    tokio::spawn(task.run());
 //!
 //!    channel.enable();

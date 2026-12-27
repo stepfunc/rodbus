@@ -5,12 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::CStr;
-use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use rodbus::client::{
-    Channel, ClientState, ClientTask, FfiChannel, FfiChannelError, HostAddr, Listener,
+    Channel, ClientState, ClientTask, Endpoint, FfiChannel, FfiChannelError, Listener,
     RequestParam, TcpClient, WriteMultiple,
 };
 use rodbus::{AddressRange, ChannelLoggingMode, DecodeLevel, Period, UnitId};
@@ -28,7 +27,7 @@ pub type RtuClientConfig = Config<RtuClientSettings>;
 /// What a [`TcpClientConfig`] holds, where an option that isn't set keeps the default of [`TcpClient`]
 #[derive(Clone)]
 pub struct TcpClientSettings {
-    host: HostAddr,
+    endpoint: Endpoint,
     max_queued_requests: Option<NonZeroUsize>,
     retry_strategy: Option<ffi::RetryStrategy>,
     decode_level: Option<DecodeLevel>,
@@ -38,9 +37,9 @@ pub struct TcpClientSettings {
 }
 
 impl TcpClientSettings {
-    fn new(host: HostAddr) -> Self {
+    fn new(endpoint: Endpoint) -> Self {
         Self {
-            host,
+            endpoint,
             max_queued_requests: None,
             retry_strategy: None,
             decode_level: None,
@@ -51,7 +50,7 @@ impl TcpClientSettings {
     }
 
     fn client(self) -> TcpClient {
-        let client = TcpClient::new(self.host);
+        let client = TcpClient::new(self.endpoint);
         let client = set(
             client,
             self.max_queued_requests,
@@ -115,13 +114,8 @@ pub(crate) unsafe fn tcp_client_config_create(
     host: &CStr,
     port: u16,
 ) -> Result<*mut TcpClientConfig, ParamError> {
-    let host = host.to_str()?;
-    let host = match host.parse::<IpAddr>() {
-        Ok(ip) => HostAddr::ip(ip, port),
-        // assume that it's a host name
-        Err(_) => HostAddr::dns(host.to_owned(), port),
-    };
-    Ok(Config::create(TcpClientSettings::new(host)))
+    let endpoint = Endpoint::new(host.to_str()?, port)?;
+    Ok(Config::create(TcpClientSettings::new(endpoint)))
 }
 
 pub(crate) unsafe fn tcp_client_config_destroy(config: *mut TcpClientConfig) {

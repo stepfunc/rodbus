@@ -250,7 +250,7 @@ fn build_tcp_client_config(
         .param(
             "host",
             StringType,
-            "IP address (v4/v6) or host name of the server",
+            "IP address (v4/v6) or host name of the server, without the port. An IPv6 address has no brackets.",
         )?
         .param("port", Primitive::U16, "Port of the server")?
         .fails_with(common.error_type.clone())?
