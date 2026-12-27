@@ -545,8 +545,8 @@ fn build_device_map(
         .destructor(destructor)?
         .method(add_device)?
         .doc(doc("Devices of a server by their unit IDs")
-            .details("A server that starts with the map uses it up: afterwards its methods, and another start with it, fail with {enum:param_error.consumed}. In C, it must still be destroyed.")
-            .details("In .NET and Java, a write handler that refers to its map keeps both from being collected until a server uses the map up.")
+            .details("A start uses the map up, also when it fails: afterwards its methods, and another start with it, fail with {enum:param_error.consumed}. In C, it must still be destroyed.")
+            .details("In .NET and Java, a write handler that refers to its map keeps both from being collected until a start uses the map up.")
             .details("Use it from one thread at a time."))?
         .build()?;
 

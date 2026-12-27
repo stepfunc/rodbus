@@ -205,17 +205,18 @@ static void test_write_results_of_1x(void)
 
 static void test_null_filter(rodbus_runtime_t *runtime)
 {
+    int released = 0;
     rodbus_device_t *device = NULL;
-    rodbus_device_map_t *map = create_map(&device, NULL);
+    rodbus_device_map_t *map = create_map(&device, &released);
     rodbus_tcp_server_config_t *config = server_config();
     rodbus_server_t *server = NULL;
     rodbus_tcp_server_config_set_filter(config, NULL);
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_server_start_tcp(runtime, config, map, &server), "a null filter");
+    check(released == 1, "a start refused for its filter uses the map up");
     rodbus_device_map_destroy(map);
     rodbus_device_destroy(device);
 
     map = create_map(&device, NULL);
-
     rodbus_address_filter_t *filter = rodbus_address_filter_any();
     check_error(RODBUS_PARAM_ERROR_ADDRESS_FILTER_CONFLICT, rodbus_address_filter_add(filter, "127.0.0.1"), "an address for a filter that accepts any");
     rodbus_tcp_server_config_set_filter(config, filter);

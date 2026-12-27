@@ -28,15 +28,6 @@ pub struct TlsServerSettings {
     max_handshakes: Option<NonZeroUsize>,
 }
 
-impl From<rodbus::server::TlsServerConfig> for TlsServerSettings {
-    fn from(config: rodbus::server::TlsServerConfig) -> Self {
-        Self {
-            config,
-            max_handshakes: None,
-        }
-    }
-}
-
 pub(crate) unsafe fn tls_client_config_trust_ca(
     server_name: &CStr,
     ca_cert_path: &CStr,
@@ -80,12 +71,11 @@ pub(crate) unsafe fn tls_server_config_trust_ca(
     identity: ffi::TlsIdentityFiles,
     min_version: ffi::MinTlsVersion,
 ) -> Result<*mut TlsServerConfig, ParamError> {
-    let config = rodbus::server::TlsServerConfig::trust_ca(
+    create_server_config(rodbus::server::TlsServerConfig::trust_ca(
         path(ca_cert_path)?,
         &identity.try_into()?,
         min_version.into(),
-    );
-    create(config.map(TlsServerSettings::from))
+    ))
 }
 
 pub(crate) unsafe fn tls_server_config_pin_certificate(
@@ -93,19 +83,18 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
     identity: ffi::TlsIdentityFiles,
     min_version: ffi::MinTlsVersion,
 ) -> Result<*mut TlsServerConfig, ParamError> {
-    let config = rodbus::server::TlsServerConfig::pin_certificate(
+    create_server_config(rodbus::server::TlsServerConfig::pin_certificate(
         path(client_cert_path)?,
         &identity.try_into()?,
         min_version.into(),
-    );
-    create(config.map(TlsServerSettings::from))
+    ))
 }
 
-/// Connect `client` with TLS
 pub(crate) unsafe fn tls_server_config_set_max_handshakes(config: *mut TlsServerConfig, max: u16) {
     unsafe { Config::update(config, |x| x.max_handshakes = Some(at_least_one(max))) }
 }
 
+/// Connect `client` with TLS
 pub(crate) fn with_tls(client: TcpClient, config: rodbus::client::TlsClientConfig) -> TcpClient {
     client.tls(config)
 }
@@ -124,6 +113,15 @@ pub(crate) fn with_server_tls(
 }
 
 /// A class instance holding a configuration, or the error that its files gave
+fn create_server_config(
+    config: Result<rodbus::server::TlsServerConfig, TlsError>,
+) -> Result<*mut TlsServerConfig, ParamError> {
+    create(config.map(|config| TlsServerSettings {
+        config,
+        max_handshakes: None,
+    }))
+}
+
 fn create<T>(config: Result<T, TlsError>) -> Result<*mut Config<T>, ParamError> {
     match config {
         Ok(config) => Ok(Config::create(config)),

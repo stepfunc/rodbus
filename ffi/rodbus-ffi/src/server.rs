@@ -479,19 +479,14 @@ pub unsafe fn address_filter_add(
     let address = address.to_str()?.parse()?;
 
     match address_filter {
-        AddressFilter::Any => {
-            // can't add addresses to an "any" specification
-            return Err(ParamError::AddressFilterConflict);
-        }
         AddressFilter::AnyOf(set) => {
             set.insert(address);
+            Ok(())
         }
-        AddressFilter::WildcardIpv4(_) => {
-            // can't add addresses to a wildcard specification
-            return Err(ParamError::AddressFilterConflict);
+        AddressFilter::Any | AddressFilter::WildcardIpv4(_) => {
+            Err(ParamError::AddressFilterConflict)
         }
     }
-    Ok(())
 }
 
 pub unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
