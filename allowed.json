@@ -1596,21 +1596,6 @@
         }
       ]
     },
-    "rx509": {
-      "id": "rx509",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright Step Function I/O LLC"
-              ]
-            }
-          }
-        }
-      ]
-    },
     "sfio-rustls-config": {
       "id": "sfio-rustls-config",
       "source": "crates.io",

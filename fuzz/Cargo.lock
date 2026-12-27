@@ -573,12 +573,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rx509"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3b4a7d26e4a603b3cedff6a968d356e445c10dbc3e4cf6bd414fd5428437e73"
-
-[[package]]
 name = "salsa20"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -628,16 +622,16 @@ dependencies = [
 
 [[package]]
 name = "sfio-rustls-config"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff0277b1d34b1e9128629f6ccc2ce642ee6b1883f4207dde4dcb9effea12d927"
+checksum = "a044d6d216ceccd2fd4db94103166a320f229fbb4863f142a30c6c57c9e07012"
 dependencies = [
+ "der",
  "pem",
  "pkcs8",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
- "rx509",
 ]
 
 [[package]]
