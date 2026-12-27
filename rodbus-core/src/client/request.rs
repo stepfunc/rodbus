@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use core::fmt::{Display, from_fn};
 use core::time::Duration;
 
 use scursor::{ReadCursor, WriteCursor};
@@ -203,6 +204,12 @@ impl<S: Completions> Request<S> {
 }
 
 impl<S: Completions> Active<S> {
+    /// What the request is, for the log: its function and unit
+    pub(super) fn name(&self) -> impl Display + use<S> {
+        let (function, unit) = (self.details.function(), self.id);
+        from_fn(move |f| write!(f, "{function} to unit {unit}"))
+    }
+
     /// The response timeout, which starts once the request was sent
     pub(super) fn timeout(&self) -> Duration {
         self.timeout.into()
@@ -268,7 +275,7 @@ impl<S: Completions> Active<S> {
 
     /// Fail the request, which a session took, with `error`, and log a warning
     pub(super) fn fail_in_session(self, error: RequestError) {
-        warn!("request error: {error}");
+        warn!("{} failed: {error}", self.name());
         self.details.fail(error);
     }
 

@@ -287,12 +287,13 @@ impl<S: Completions> Client<S> {
         let Some(request) = self.active.take() else {
             return;
         };
+        let name = request.name();
         let result = transaction(self.decode, tx_id)
             .in_scope(|| request.handle_response(frame.payload(), self.decode.application));
         match result {
             // a run of a set goes on, and any other request is complete
             Ok(next) => self.active = next,
-            Err(err) => warn!("request error: {err}"),
+            Err(err) => warn!("{name} failed: {err}"),
         }
     }
 
@@ -313,10 +314,11 @@ impl<S: Completions> Client<S> {
         if !broadcast {
             self.timeouts.increment()?;
         }
-        if let Some(request) = self.active.take()
-            && let Err(err) = request.expire(broadcast)
-        {
-            warn!("request error: {err}");
+        if let Some(request) = self.active.take() {
+            let name = request.name();
+            if let Err(err) = request.expire(broadcast) {
+                warn!("{name} failed: {err}");
+            }
         }
         Ok(())
     }
