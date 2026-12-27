@@ -23,8 +23,11 @@ pub(crate) struct TcpConnector {
 }
 
 impl Connect for TcpConnector {
-    async fn connect(&self, handler: &TcpTaskConnectionHandler) -> std::io::Result<PhysLayer> {
-        self.connect_with(handler, TcpStream::connect).await
+    fn connect(
+        &self,
+        handler: &TcpTaskConnectionHandler,
+    ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
+        self.connect_with(handler, TcpStream::connect)
     }
 }
 

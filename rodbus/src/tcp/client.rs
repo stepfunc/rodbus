@@ -141,8 +141,8 @@ impl<C: Connect> Connection for TcpConnection<C> {
     type State = ClientState;
 
     /// Connect through the connector and run the connection handler, e.g. a TLS handshake
-    async fn open(&mut self) -> std::io::Result<PhysLayer> {
-        self.connector.connect(&self.handler).await
+    fn open(&mut self) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
+        self.connector.connect(&self.handler)
     }
 
     fn state(state: ClientState) -> Option<ClientState> {
@@ -1142,17 +1142,22 @@ mod tests {
             .await;
         }
 
-        // catches a handshake that runs only once an address was chosen, so the second one is never
-        // tried, and one that has to end within the timeout for connecting
+        // catches a handshake that runs only once an address was chosen, so the others are never
+        // tried, one that has to end within the timeout for connecting, one whose failure is
+        // followed by the same address again, and a fallback only after a timeout
         #[tokio::test(start_paused = true)]
-        async fn an_address_whose_handshake_stalls_is_followed_by_the_next_one() {
+        async fn an_address_whose_handshake_fails_is_followed_by_the_next_one() {
             watchdog(async {
                 let handler = TcpTaskConnectionHandler::Tls(client_config(MinTlsVersion::V1_2));
-                let addrs = [1, 2].map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+                let addrs = [1, 2, 3].map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
                 let (peers_tx, mut peers) = tokio::sync::mpsc::unbounded_channel();
                 let server = tokio::spawn(async move {
-                    let _stalled = peers.recv().await.unwrap();
-                    accept(peers.recv().await.unwrap()).await
+                    let (closed, peer) = peers.recv().await.unwrap();
+                    drop(peer);
+                    let (stalled, _peer) = peers.recv().await.unwrap();
+                    let (accepted, peer) = peers.recv().await.unwrap();
+                    accept(peer).await;
+                    [closed, stalled, accepted]
                 });
                 let started = Instant::now();
 
@@ -1160,9 +1165,9 @@ mod tests {
                     addrs.to_vec(),
                     Some(Period::from_secs(1)),
                     &handler,
-                    async |_| {
+                    async |addr| {
                         let (stream, peer) = tokio::io::duplex(PIPE);
-                        peers_tx.send(peer).unwrap();
+                        peers_tx.send((addr, peer)).unwrap();
                         Ok(stream)
                     },
                 )
@@ -1170,7 +1175,7 @@ mod tests {
 
                 let _connected = connected.unwrap();
                 assert_eq!(started.elapsed(), TLS_HANDSHAKE_TIMEOUT);
-                server.await.unwrap();
+                assert_eq!(server.await.unwrap(), addrs);
             })
             .await;
         }
