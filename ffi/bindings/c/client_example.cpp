@@ -125,7 +125,7 @@ rodbus::Client create_tcp_client(rodbus::Runtime &runtime, const Endpoint &endpo
 rodbus::Client create_rtu_client(rodbus::Runtime &runtime, const std::string &path)
 {
     // ANCHOR: create_rtu_client
-    auto config = rodbus::RtuClientConfig(path, rodbus::SerialPortSettings());
+    auto config = rodbus::RtuClientConfig(path, rodbus::SerialSettings());
     config.set_max_queued_requests(MAX_QUEUED_REQUESTS);
     config.set_decode_level(rodbus::DecodeLevel(rodbus::AppDecodeLevel::header, rodbus::FrameDecodeLevel::nothing, rodbus::PhysDecodeLevel::nothing));
 

@@ -131,7 +131,7 @@ namespace example
             // ANCHOR: create_rtu_client
             var config = new RtuClientConfig(
                 path,
-                new SerialPortSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
+                new SerialSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
             );
             config.SetMaxQueuedRequests(MaxQueuedRequests);
             config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));

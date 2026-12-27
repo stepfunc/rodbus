@@ -32,8 +32,7 @@ In the bindings:
    `Device`, which gives access to its [database](./database.mdx). Add the device's points before the server starts.
 2. Create a `TcpServerConfig` with the address and port, and set the options you need.
 3. Pass both to `Server.start_tcp`, which returns once the server is listening. The server copies the configuration, so you can use it
-   for other servers. It takes the devices out of the map, so each server needs a map of its own. If the start fails, the map is as it
-   was, and you can try again with it.
+   for other servers. It takes the devices out of the map, also when it fails, so each start needs a map of its own.
 
 In Rust, build a `TcpServer`, `bind` it with the map, and spawn the `run()` future of the task it returns.
 

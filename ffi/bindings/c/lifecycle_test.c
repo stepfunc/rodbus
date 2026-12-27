@@ -205,14 +205,20 @@ static void test_write_results_of_1x(void)
 
 static void test_null_filter(rodbus_runtime_t *runtime)
 {
+    int released = 0;
     rodbus_device_t *device = NULL;
-    rodbus_device_map_t *map = create_map(&device, NULL);
+    rodbus_device_map_t *map = create_map(&device, &released);
     rodbus_tcp_server_config_t *config = server_config();
     rodbus_server_t *server = NULL;
     rodbus_tcp_server_config_set_filter(config, NULL);
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_server_start_tcp(runtime, config, map, &server), "a null filter");
+    check(released == 1, "a start refused for its filter uses the map up");
+    rodbus_device_map_destroy(map);
+    rodbus_device_destroy(device);
 
+    map = create_map(&device, NULL);
     rodbus_address_filter_t *filter = rodbus_address_filter_any();
+    check_error(RODBUS_PARAM_ERROR_ADDRESS_FILTER_CONFLICT, rodbus_address_filter_add(filter, "127.0.0.1"), "an address for a filter that accepts any");
     rodbus_tcp_server_config_set_filter(config, filter);
     // the configuration has its own copy
     rodbus_address_filter_destroy(filter);
@@ -248,7 +254,7 @@ static void test_rtu_server(rodbus_runtime_t *runtime)
     rodbus_device_t *device = NULL;
     rodbus_device_map_t *map = create_map(&device, NULL);
     rodbus_rtu_server_config_t *config = NULL;
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_rtu_server_config_create("no-such-port", rodbus_serial_port_settings_init(), &config), "create an RTU configuration");
+    check_error(RODBUS_PARAM_ERROR_OK, rodbus_rtu_server_config_create("no-such-port", rodbus_serial_settings_init(), &config), "create an RTU configuration");
     rodbus_server_t *server = NULL;
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_server_start_rtu(runtime, config, map, &server), "start an RTU server");
     check(rodbus_server_get_local_port(server) == 0, "an RTU server has no TCP port");
@@ -296,7 +302,7 @@ static void check_identity(rodbus_param_error_t expected, const char *certificat
 // the text of a configuration is checked when it's created
 static void test_config_text(void)
 {
-    const rodbus_serial_port_settings_t serial = rodbus_serial_port_settings_init();
+    const rodbus_serial_settings_t serial = rodbus_serial_settings_init();
     rodbus_tcp_client_config_t *tcp = NULL;
     check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_tcp_client_config_create(NULL, PORT, &tcp), "a null host");
     check_error(RODBUS_PARAM_ERROR_INVALID_UTF8, rodbus_tcp_client_config_create(NOT_UTF8, PORT, &tcp), "a host");
@@ -362,8 +368,15 @@ int main(void)
     check_error(RODBUS_PARAM_ERROR_RUNTIME_DESTROYED, start_server(runtime, map, &server), "start a server on a stopped runtime");
     rodbus_runtime_destroy(runtime);
 
-    // the refused start left the map as it was
+    // the refused start used the map up
     runtime = create_runtime();
+    check(released == 1, "a refused start releases the handler once");
+    check_error(RODBUS_PARAM_ERROR_CONSUMED, start_server(runtime, map, &server), "a map that a refused start used up");
+    rodbus_device_map_destroy(map);
+    rodbus_device_destroy(device);
+
+    released = 0;
+    map = create_map(&device, &released);
     test_server(runtime, map, device);
     rodbus_device_t *other = NULL;
     int refused = 0;

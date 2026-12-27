@@ -140,7 +140,7 @@ namespace example
             // ANCHOR: start_rtu_server
             var config = new RtuServerConfig(
                 path,
-                new SerialPortSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
+                new SerialSettings() // 9600 baud, 8 data bits, no parity, 1 stop bit
             );
             config.SetDecodeLevel(new DecodeLevel(AppDecodeLevel.Header, FrameDecodeLevel.Nothing, PhysDecodeLevel.Nothing));
 

@@ -164,7 +164,7 @@ rodbus_client_t *create_rtu_client(rodbus_runtime_t *runtime, const char *path)
 {
     // ANCHOR: create_rtu_client
     rodbus_rtu_client_config_t *config = NULL;
-    rodbus_param_error_t err = rodbus_rtu_client_config_create(path, rodbus_serial_port_settings_init(), &config);
+    rodbus_param_error_t err = rodbus_rtu_client_config_create(path, rodbus_serial_settings_init(), &config);
     if (err) {
         printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;

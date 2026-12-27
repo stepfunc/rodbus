@@ -483,6 +483,7 @@ client.Enable();
 | `create_tcp(host, port, ...)` | `create_tcp` with a `TcpClientConfig` |
 | `create_tls(host, port, ..., tls_config, ...)` | `create_tls` with a `TcpClientConfig` and a `TlsClientConfig` |
 | `create_rtu(path, serial_params, ...)` | `create_rtu` with an `RtuClientConfig` |
+| `SerialPortSettings` | `SerialSettings` |
 
 The requests keep their names and arguments. `enable`, `disable` and `set_decode_level` return nothing and can't fail.
 
@@ -723,6 +724,7 @@ device.Transaction(db => db.UpdateHoldingRegister(0, 42));
 | `DeviceMap.add_endpoint` | `DeviceMap.add_device`, then `Device.transaction` to add the points |
 | `add_endpoint` returns false for a unit ID that the map already has | `add_device` fails with `DUPLICATE_UNIT_ID` |
 | `Server.update_database` | `Device.transaction` |
+| `Database.delete_coil` and the other `delete_...` methods | `remove_coil`, `remove_...` |
 | `DatabaseCallback`, and its method `callback` | `DatabaseTransaction`, and its method `execute` |
 | `Server.create_tcp` | `Server.start_tcp` with a `TcpServerConfig` |
 | `Server.create_tls` | `Server.start_tls` with a `TcpServerConfig` and a `TlsServerConfig` |
@@ -730,7 +732,7 @@ device.Transaction(db => db.UpdateHoldingRegister(0, 42));
 | `Server.create_rtu` | `Server.start_rtu` with an `RtuServerConfig` |
 | The arguments `filter`, `max_sessions`, `retry` and `decode_level` | Setters of the configuration |
 
-By default, a server accepts any address and up to 16 sessions. A server that starts uses its `DeviceMap` up: create a new map for another server.
+By default, a server accepts any address and up to 16 sessions. A start uses its `DeviceMap` up, also when it fails: create a new map for another one.
 `set_decode_level` returns nothing and can't fail.
 
 ### Write handlers
@@ -876,6 +878,8 @@ public WriteResult WriteSingleRegister(ushort index, ushort value, Database db)
 |-----|-----|
 | `ParamError` `INVALID_REQUEST` | `INVALID_RANGE` |
 | `ParamError` `INVALID_DNS_NAME` | `INVALID_SERVER_NAME` |
+| `ParamError` `INVALID_INDEX` | `POINT_DOES_NOT_EXIST` |
+| `ParamError` `INVALID_IP_ADDRESS`, for an address added to a filter that has a wildcard or accepts any address | `ADDRESS_FILTER_CONFLICT` |
 | `ParamError` `INVALID_PEER_CERTIFICATE`, `INVALID_LOCAL_CERTIFICATE`, `INVALID_PRIVATE_KEY` | `BAD_TLS_CONFIG`. The log has the cause |
 | `ParamError` `INVALID_UNIT_ID` | Gone. A `Device` always has its database |
 | `RequestError` `BAD_ARGUMENT` | Gone. Nothing returned it |

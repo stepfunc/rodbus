@@ -177,7 +177,7 @@ pub(crate) unsafe fn tcp_client_config_set_channel_logging(
 
 pub(crate) unsafe fn rtu_client_config_create(
     path: &CStr,
-    settings: ffi::SerialPortSettings,
+    settings: ffi::SerialSettings,
 ) -> Result<*mut RtuClientConfig, ParamError> {
     let settings = serial_settings(settings)?;
     let path = path.to_str()?.to_owned();

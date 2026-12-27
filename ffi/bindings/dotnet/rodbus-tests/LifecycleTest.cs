@@ -307,27 +307,32 @@ namespace rodbus_tests
             stopped.Shutdown();
             AssertRefused(ParamError.RuntimeDestroyed, () => CreateClient(runtime, 50033, new Listener()));
 
-            // the refused start left the map as it was
+            // the refused start used the map up
             var (map, _) = CreateMap(new ThrowingWriteHandler());
             AssertRefused(ParamError.RuntimeDestroyed, () => StartServer(runtime, map));
             var other = new Runtime(new RuntimeConfig());
-            StartServer(other, map).Shutdown();
+            AssertRefused(ParamError.Consumed, () => StartServer(other, map));
             other.Shutdown();
         }
 
-        /// <summary>Catches a start that takes the map before it binds, and a refusal that changes the map</summary>
+        /// <summary>
+        /// Catches a failed start that leaves the map to be served, as in 1.x, without devices, and a refused device
+        /// that changes the map
+        /// </summary>
         [TestMethod, Timeout(60_000)]
-        public async Task AMapServesAfterAFailedStartAndOnlyOnce()
+        public async Task AMapIsUsedUpByAStartAlsoWhenItFails()
         {
             var runtime = new Runtime(new RuntimeConfig());
             var (map, _) = CreateMap(new StoringWriteHandler());
-            AssertRefused(ParamError.DuplicateUnitId, () => map.AddDevice(Unit, new ThrowingWriteHandler()));
             using var taken = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             taken.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             taken.Listen(1);
             var takenPort = (ushort)((IPEndPoint)taken.LocalEndPoint).Port;
             AssertRefused(ParamError.ServerBindError, () => Server.StartTcp(runtime, new TcpServerConfig(Host, takenPort), map));
+            AssertRefused(ParamError.Consumed, () => StartServer(runtime, map));
 
+            (map, _) = CreateMap(new StoringWriteHandler());
+            AssertRefused(ParamError.DuplicateUnitId, () => map.AddDevice(Unit, new ThrowingWriteHandler()));
             var server = StartServer(runtime, map);
             AssertRefused(ParamError.Consumed, () => map.AddDevice(2, new ThrowingWriteHandler()));
             AssertRefused(ParamError.Consumed, () => StartServer(runtime, map));
@@ -415,11 +420,9 @@ namespace rodbus_tests
         public async Task ATlsServerLimitsItsHandshakes(int max, int held)
         {
             var runtime = new Runtime(new RuntimeConfig());
-            var config = new TcpServerConfig(Host, 0);
-            config.SetMaxHandshakes((ushort)max);
-            var server = Server.StartTls(runtime, config,
-                TlsServerConfig.TrustCa(Cert("ca_chain", "ca_cert.pem"), CaIdentity("server"), MinTlsVersion.V12),
-                CreateMap(new ThrowingWriteHandler()).Item1);
+            var tls = TlsServerConfig.TrustCa(Cert("ca_chain", "ca_cert.pem"), CaIdentity("server"), MinTlsVersion.V12);
+            tls.SetMaxHandshakes((ushort)max);
+            var server = Server.StartTls(runtime, new TcpServerConfig(Host, 0), tls, CreateMap(new ThrowingWriteHandler()).Item1);
 
             var stalled = new List<(Socket, Task<int>)>();
             for (var i = 0; i < held; ++i)
@@ -582,7 +585,7 @@ namespace rodbus_tests
         {
             var tcpConfig = new TcpClientConfig(Host, 50035);
             tcpConfig.SetMaxQueuedRequests((ushort)max);
-            var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
+            var rtuConfig = new RtuClientConfig(MissingPort, new SerialSettings());
             rtuConfig.SetMaxQueuedRequests((ushort)max);
             var runtime = new Runtime(new RuntimeConfig());
             // a client reports its first state before it takes a request, so nothing leaves its queue until the release
@@ -622,7 +625,7 @@ namespace rodbus_tests
             var strategy = new RetryStrategy().WithMinDelay(delay).WithMaxDelay(delay);
             var tcpConfig = new TcpClientConfig(Host, ClosedPort());
             tcpConfig.SetRetryStrategy(strategy);
-            var rtuConfig = new RtuClientConfig(MissingPort, new SerialPortSettings());
+            var rtuConfig = new RtuClientConfig(MissingPort, new SerialSettings());
             rtuConfig.SetRetryStrategy(strategy);
 
             var runtime = new Runtime(new RuntimeConfig());

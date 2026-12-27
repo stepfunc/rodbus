@@ -39,7 +39,7 @@ fn add_entry<T>(map: &mut HashMap<u16, T>, index: u16, value: T) -> bool {
 fn get_entry<T: Copy>(map: &HashMap<u16, T>, index: u16) -> Result<T, ffi::ParamError> {
     map.get(&index)
         .copied()
-        .ok_or(ffi::ParamError::InvalidIndex)
+        .ok_or(ffi::ParamError::PointDoesNotExist)
 }
 
 fn update_entry<T>(map: &mut HashMap<u16, T>, index: u16, value: T) -> bool {
@@ -175,28 +175,28 @@ pub unsafe fn database_update_input_register(
     }
 }
 
-pub unsafe fn database_delete_coil(database: *mut crate::Database, index: u16) -> bool {
+pub unsafe fn database_remove_coil(database: *mut crate::Database, index: u16) -> bool {
     match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.coils.remove(&index).is_some(),
     }
 }
 
-pub unsafe fn database_delete_discrete_input(database: *mut crate::Database, index: u16) -> bool {
+pub unsafe fn database_remove_discrete_input(database: *mut crate::Database, index: u16) -> bool {
     match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.discrete_input.remove(&index).is_some(),
     }
 }
 
-pub unsafe fn database_delete_holding_register(database: *mut crate::Database, index: u16) -> bool {
+pub unsafe fn database_remove_holding_register(database: *mut crate::Database, index: u16) -> bool {
     match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.holding_registers.remove(&index).is_some(),
     }
 }
 
-pub unsafe fn database_delete_input_register(database: *mut crate::Database, index: u16) -> bool {
+pub unsafe fn database_remove_input_register(database: *mut crate::Database, index: u16) -> bool {
     match unsafe { database.as_mut() } {
         None => false,
         Some(database) => database.input_registers.remove(&index).is_some(),

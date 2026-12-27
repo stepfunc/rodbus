@@ -126,7 +126,7 @@ public class ClientExample {
 
     private static Client createRtuClient(Runtime runtime, String path) {
         // ANCHOR: create_rtu_client
-        RtuClientConfig config = new RtuClientConfig(path, new SerialPortSettings());
+        RtuClientConfig config = new RtuClientConfig(path, new SerialSettings());
         config.setMaxQueuedRequests(ushort(MAX_QUEUED_REQUESTS));
         config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
 

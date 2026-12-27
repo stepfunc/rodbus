@@ -341,7 +341,7 @@ fn build_rtu_client_config(
         )?
         .param(
             "serial_settings",
-            common.serial_port_settings.clone(),
+            common.serial_settings.clone(),
             "Serial port settings",
         )?
         .fails_with(common.error_type.clone())?

@@ -7,7 +7,6 @@
 //! What stands in for TLS configurations in a library built without TLS: they can't be created
 
 use std::ffi::CStr;
-use std::num::NonZeroUsize;
 
 use rodbus::client::TcpClient;
 use rodbus::server::TcpServer;
@@ -63,6 +62,12 @@ pub(crate) unsafe fn tls_server_config_pin_certificate(
 }
 
 /// Never called, since there is no configuration
+pub(crate) unsafe fn tls_server_config_set_max_handshakes(
+    _config: *mut TlsServerConfig,
+    _max: u16,
+) {
+}
+
 pub(crate) fn with_tls(_client: TcpClient, config: NoTls) -> TcpClient {
     config.0
 }
@@ -70,7 +75,6 @@ pub(crate) fn with_tls(_client: TcpClient, config: NoTls) -> TcpClient {
 /// Never called, since there is no configuration
 pub(crate) fn with_server_tls(
     _server: TcpServer,
-    _max_handshakes: Option<NonZeroUsize>,
     config: NoTls,
     _handler: Option<ffi::AuthorizationHandler>,
 ) -> TcpServer {

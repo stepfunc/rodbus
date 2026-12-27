@@ -187,7 +187,7 @@ rodbus_server_t *start_tcp_server(rodbus_runtime_t *runtime, const char *host, u
 rodbus_server_t *start_rtu_server(rodbus_runtime_t *runtime, const char *path, rodbus_device_map_t *map)
 {
     rodbus_rtu_server_config_t *config = NULL;
-    rodbus_param_error_t err = rodbus_rtu_server_config_create(path, rodbus_serial_port_settings_init(), &config);
+    rodbus_param_error_t err = rodbus_rtu_server_config_create(path, rodbus_serial_settings_init(), &config);
     if (err) {
         printf("unable to create configuration: %s\n", rodbus_param_error_to_string(err));
         return NULL;

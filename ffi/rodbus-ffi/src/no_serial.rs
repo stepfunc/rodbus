@@ -16,7 +16,7 @@ use crate::{DeviceState, RtuClientSettings, RtuServerSettings};
 pub(crate) struct SerialSettings(!);
 
 pub(crate) fn serial_settings(
-    _settings: ffi::SerialPortSettings,
+    _settings: ffi::SerialSettings,
 ) -> Result<SerialSettings, ParamError> {
     Err(ParamError::NoSupport)
 }

@@ -131,7 +131,7 @@ public class ServerExample {
 
     private static Server startRtuServer(Runtime runtime, String path, DeviceMap map) {
         // ANCHOR: start_rtu_server
-        RtuServerConfig config = new RtuServerConfig(path, new SerialPortSettings());
+        RtuServerConfig config = new RtuServerConfig(path, new SerialSettings());
         config.setDecodeLevel(new DecodeLevel(AppDecodeLevel.HEADER, FrameDecodeLevel.NOTHING, PhysDecodeLevel.NOTHING));
 
         Server server = Server.startRtu(runtime, config, map);
