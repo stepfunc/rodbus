@@ -12,7 +12,8 @@ use tokio::net::TcpStream;
 
 use crate::Period;
 use crate::client::HostAddr;
-use crate::tcp::client::Connect;
+use crate::common::phys::{PhysLayer, Socket};
+use crate::tcp::client::{Connect, TcpTaskConnectionHandler};
 
 /// Connects a TCP or TLS client to its host
 pub(crate) struct TcpConnector {
@@ -22,37 +23,50 @@ pub(crate) struct TcpConnector {
 }
 
 impl Connect for TcpConnector {
-    type Stream = TcpStream;
-
-    async fn connect(&self) -> std::io::Result<TcpStream> {
-        self.connect_with(TcpStream::connect).await
+    fn connect(
+        &self,
+        handler: &TcpTaskConnectionHandler,
+    ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
+        self.connect_with(handler, TcpStream::connect)
     }
 }
 
 impl TcpConnector {
     /// Look up the host and connect to it with `connect`
-    async fn connect_with<C, S>(&self, connect: C) -> std::io::Result<S>
+    async fn connect_with<C, S>(
+        &self,
+        handler: &TcpTaskConnectionHandler,
+        connect: C,
+    ) -> std::io::Result<PhysLayer>
     where
         C: AsyncFn(SocketAddr) -> std::io::Result<S>,
+        S: Socket,
     {
-        first_to_connect(self.host.resolve().await?, self.timeout, connect).await
+        first_to_connect(self.host.resolve().await?, self.timeout, handler, connect).await
     }
 }
 
-/// Try `addrs` in order, each for up to `timeout`, until one connects. If none does, the error is
-/// that of the last.
-async fn first_to_connect<C, S>(
+/// Try `addrs` in order until one connects within `timeout` and `handler` sets up its connection,
+/// such as with a TLS handshake, which has its own timeout. If none does, the error is that of the
+/// last.
+pub(super) async fn first_to_connect<C, S>(
     addrs: Vec<SocketAddr>,
     timeout: Option<Period>,
+    handler: &TcpTaskConnectionHandler,
     connect: C,
-) -> std::io::Result<S>
+) -> std::io::Result<PhysLayer>
 where
     C: AsyncFn(SocketAddr) -> std::io::Result<S>,
+    S: Socket,
 {
     let mut last = None;
     for addr in addrs {
-        match connect_within(timeout, connect(addr)).await {
-            Ok(stream) => return Ok(stream),
+        let result = match connect_within(timeout, connect(addr)).await {
+            Ok(stream) => handler.handle(stream).await,
+            Err(err) => Err(err),
+        };
+        match result {
+            Ok(phys) => return Ok(phys),
             Err(err) => last = Some(err),
         }
     }
@@ -78,9 +92,11 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
+    use tokio::io::DuplexStream;
     use tokio::time::Instant;
 
     use super::*;
@@ -101,7 +117,8 @@ mod tests {
             .iter()
             .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, *port)))
             .collect();
-        let connected = first_to_connect(addrs, timeout, async |addr| match addr.port() {
+        let last = Cell::new(0);
+        let connect = async |addr: SocketAddr| match addr.port() {
             1 => std::future::pending().await,
             2 => {
                 tokio::time::sleep(ANSWER).await;
@@ -109,11 +126,16 @@ mod tests {
             }
             port => {
                 tokio::time::sleep(ANSWER).await;
-                Ok(port)
+                last.set(port);
+                Ok(tokio::io::duplex(1).0)
             }
-        })
-        .await;
-        (connected.map_err(|err| err.kind()), started.elapsed())
+        };
+        let connected =
+            first_to_connect(addrs, timeout, &TcpTaskConnectionHandler::Tcp, connect).await;
+        (
+            connected.map(|_| last.get()).map_err(|err| err.kind()),
+            started.elapsed(),
+        )
     }
 
     // catches a timeout shared by the addresses, which the first would use up, one rounded to whole
@@ -172,8 +194,10 @@ mod tests {
                 timeout: Some(Period::from_millis(275)),
             };
             let started = Instant::now();
-            let connected: std::io::Result<()> =
-                connector.connect_with(|_| std::future::pending()).await;
+            let never = |_| std::future::pending::<std::io::Result<DuplexStream>>();
+            let connected = connector
+                .connect_with(&TcpTaskConnectionHandler::Tcp, never)
+                .await;
             assert_eq!(connected.unwrap_err().kind(), ErrorKind::TimedOut);
             assert_eq!(started.elapsed(), Duration::from_millis(275));
         })
@@ -185,13 +209,16 @@ mod tests {
     #[tokio::test]
     async fn a_dns_name_is_looked_up_and_connected_to() {
         watchdog(async {
-            let (_listener, addr) = localhost_listener().await;
+            let (listener, addr) = localhost_listener().await;
             let connector = TcpConnector {
                 host: HostAddr::dns(addr.ip().to_string(), addr.port()),
                 timeout: None,
             };
-            let stream = connector.connect().await.unwrap();
-            assert_eq!(stream.peer_addr().unwrap(), addr);
+            let _connected = connector
+                .connect(&TcpTaskConnectionHandler::Tcp)
+                .await
+                .unwrap();
+            listener.accept().await.unwrap();
         })
         .await;
     }

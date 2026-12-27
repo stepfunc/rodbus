@@ -40,8 +40,8 @@ impl std::fmt::Debug for TlsClientConfig {
 impl TcpClient {
     /// Connect with TLS
     ///
-    /// A handshake that takes longer than 5 seconds fails the connection attempt. Replaces the TLS
-    /// configuration set before.
+    /// Each address of the host has 5 seconds to complete its handshake, and the next one is tried if
+    /// it doesn't. Replaces the TLS configuration set before.
     ///
     /// With TLS 1.3, the handshake completes before the server has checked the client's certificate.
     /// A client whose certificate is refused connects, disconnects and tries again after the retry
