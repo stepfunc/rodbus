@@ -18,8 +18,6 @@ pub(crate) mod response;
 mod units;
 
 #[cfg(test)]
-mod request_model;
-#[cfg(test)]
 mod session_model;
 #[cfg(test)]
 mod shared_line;
