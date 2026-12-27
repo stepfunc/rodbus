@@ -141,7 +141,7 @@ fn build_tcp_server_config(
         .param(
             "address",
             StringType,
-            "Local IP address (v4/v6) to listen on: '0.0.0.0' for all adapters, '127.0.0.1' for localhost, or the address of a particular network adapter",
+            "Local IP address (v4/v6) to listen on: '0.0.0.0' for all adapters, '127.0.0.1' for localhost, or the address of a particular network adapter. A link-local IPv6 address needs the index of its adapter, as in 'fe80::1%3'.",
         )?
         .param(
             "port",

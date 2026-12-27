@@ -83,8 +83,12 @@ pub(crate) unsafe fn tcp_server_config_create(
     address: &CStr,
     port: u16,
 ) -> Result<*mut TcpServerConfig, ParamError> {
-    let address = address.to_str()?.parse::<IpAddr>()?;
-    let address = SocketAddr::new(address, port);
+    let address = address.to_str()?;
+    let address = match address.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, port),
+        // the scope of an IPv6 address, as in fe80::1%3, parses only as part of a socket address
+        Err(_) => format!("[{address}]:{port}").parse()?,
+    };
     Ok(Config::create(TcpServerSettings::new(address)))
 }
 
