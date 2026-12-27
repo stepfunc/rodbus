@@ -80,8 +80,8 @@ fn is_scoped_ipv6(host: &str) -> bool {
     })
 }
 
-/// Whether `host` is written like an IPv4 address. One that `IpAddr` doesn't parse can't be looked up as
-/// a name: some systems read a number with leading zeros as octal, and connect to another address.
+/// Whether `host` is written like an IPv4 address. One that `IpAddr` doesn't parse isn't looked up as a
+/// name, since some systems read a number with leading zeros as octal, and connect to another address.
 fn is_four_numbers(host: &str) -> bool {
     let is_number = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
     host.split('.').count() == 4 && host.split('.').all(is_number)
@@ -159,10 +159,15 @@ mod tests {
     // catches an address that the OS would read differently, and a check that refuses a name with numbers
     #[test]
     fn four_numbers_are_an_ipv4_address_or_refused() {
-        for host in ["192.168.001.010", "010.0.0.1", "10.0.0.256"] {
+        for host in [
+            "192.168.001.010",
+            "010.0.0.1",
+            "10.0.0.256",
+            "10.0.0.4294967296",
+        ] {
             assert_eq!(Endpoint::new(host, 1502), refused(host));
         }
-        for host in ["10.0.0.rtu1", "1.2.3.4.5", "rtu.10.0.1", "10.0..1"] {
+        for host in ["10.0.0.rtu1", "1.2.3", "1.2.3.4.5", "rtu.10.0.1", "10.0..1"] {
             assert_eq!(Endpoint::new(host, 1502), name(host));
         }
     }
