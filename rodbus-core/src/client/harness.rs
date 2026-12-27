@@ -9,13 +9,12 @@
 //! when a test advances it
 
 use alloc::collections::VecDeque;
-use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use crate::app::error::{RequestError, RequestErrorDetail};
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, ReadRegistersRange, UnitId};
-use crate::client::{Action, Client, Recorded, Request, Results};
+use crate::client::{Action, Client, Recorded, Request, Results, TcpSessionOptions};
 use crate::driver::{EndReason, Fault, MonotonicTime, Wait};
 use crate::test_support::{Outcome, Pace, fill};
 
@@ -54,7 +53,7 @@ pub(super) fn read(reads: &Reads, unit: u8) -> Request<Recorded> {
 
 /// A session over TCP without a limit on timeouts, which has one request in flight
 pub(super) fn tcp_client() -> Client<Recorded> {
-    Client::tcp(None, NonZeroUsize::MIN)
+    Client::tcp(TcpSessionOptions::default())
 }
 
 /// A client core, the requests queued for it, the bytes it wrote, and the time

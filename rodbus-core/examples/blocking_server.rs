@@ -80,7 +80,7 @@ fn step(
             tx.written(clock.now());
         }
         // a request: this calls the device below, and the next poll offers the reply
-        Action::Input { input, .. } => input.handle(device).map_err(io::Error::other)?,
+        Action::Input { input, .. } => input.handle(device),
         // over TCP a server session has no deadline of its own, so only the idle timeout counts
         Action::Wait {
             wait: Wait::Read {

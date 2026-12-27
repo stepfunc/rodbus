@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 use rodbus_core::driver::{Fault, Wait};
-use rodbus_core::server::{Action, ReplyError, RequestKind, Server, Unit, Units};
+use rodbus_core::server::{Action, RequestKind, Server, Unit, Units};
 
 use crate::UnitId;
 use crate::common::clock::TokioClock;
@@ -150,7 +150,10 @@ where
             Action::Transmit { tx, .. } => write_from(io, decode.physical, clock, tx)
                 .await
                 .map_err(SessionEnd::Io),
-            Action::Input { input, .. } => input.handle(&mut self.units).map_err(SessionEnd::Reply),
+            Action::Input { input, .. } => {
+                input.handle(&mut self.units);
+                Ok(())
+            }
             Action::Wait {
                 wait: Wait::Read { read, deadline, .. },
                 ..
@@ -188,9 +191,6 @@ pub(crate) enum SessionEnd {
     /// Reading or writing failed, or the I/O reached its end
     #[error(transparent)]
     Io(std::io::Error),
-    /// A reply couldn't be formatted
-    #[error(transparent)]
-    Reply(ReplyError),
 }
 
 impl<T: RequestHandler> Units for SessionUnits<T> {

@@ -54,7 +54,7 @@ fn serve<C: Connection, U: Units>(connection: &mut C, units: &mut U) -> io::Resu
                 connection.write_all(tx.chunk())?;
                 tx.written(connection.now());
             }
-            Action::Input { input, .. } => input.handle(units).map_err(io::Error::other)?,
+            Action::Input { input, .. } => input.handle(units),
             Action::Wait { wait: Wait::Read { mut read, deadline, .. }, .. } => {
                 match connection.read(read.space(), deadline)? {
                     // the client closed the connection

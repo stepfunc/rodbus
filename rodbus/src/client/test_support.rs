@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use rodbus_core::app::ReadBitsRange;
-use rodbus_core::client::{Action, Client};
+use rodbus_core::client::{Action, Client, TcpSessionOptions};
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
 use crate::client::message::{BitsPromise, Promises, Request};
@@ -125,7 +125,7 @@ pub(crate) fn stop(channel: &Channel, reason: StopReason) {
 /// Send `request` at the epoch on a new session over TCP: the session, which waits for the answer,
 /// and the frame it wrote
 fn send(request: Request) -> (Client<Promises>, Vec<u8>) {
-    let mut client = Client::tcp(None, NonZeroUsize::MIN);
+    let mut client = Client::tcp(TcpSessionOptions::default());
     assert!(client.send(request).is_ok(), "a new session has room");
     let Action::Transmit { tx, .. } = client.poll(MonotonicTime::default()) else {
         panic!("the session didn't write the request");

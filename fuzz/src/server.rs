@@ -497,7 +497,7 @@ impl Harness {
                     self.pipe.write(tx.chunk().len());
                     tx.written(self.pipe.now);
                 }
-                Action::Input { input, .. } => input.handle(&mut self.served).unwrap(),
+                Action::Input { input, .. } => input.handle(&mut self.served),
                 Action::Wait {
                     wait: Wait::Read { read, deadline, .. },
                     ..
