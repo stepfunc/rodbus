@@ -61,6 +61,9 @@ connection after the handshake.
 - Server name validation through the Subject Alternative Name (SAN) extension or the Common Name.
 - Self-signed certificates, by pinning the exact certificate of the peer.
 
+TLS sessions aren't resumed. Every connection makes a full handshake, which checks the peer's certificate, so a peer can't reconnect once
+its certificate has expired.
+
 ## Configuration
 
 A `TlsClientConfig` or `TlsServerConfig` says which peers to trust. The method that creates it names the choice:
