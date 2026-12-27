@@ -69,7 +69,7 @@ where
     C: AsyncFn(SocketAddr) -> std::io::Result<S>,
     S: Socket,
 {
-    let mut addrs = addrs.into_iter().peekable();
+    let mut addrs = addrs.into_iter();
     while let Some(addr) = addrs.next() {
         let result = match connect_within(timeout, connect(addr)).await {
             Ok(stream) => handler.handle(stream).await,
@@ -79,7 +79,7 @@ where
             Ok(phys) => return Ok(phys),
             Err(err) => Error::new(err.kind(), format!("failed to connect to {addr}: {err}")),
         };
-        if addrs.peek().is_none() {
+        if addrs.len() == 0 {
             return Err(err);
         }
         logging.log(format_args!("{err} - trying the next address"));
