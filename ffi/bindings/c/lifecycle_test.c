@@ -88,7 +88,7 @@ static rodbus_device_map_t *create_map(rodbus_device_t **device, int *released)
     rodbus_device_map_t *map = rodbus_device_map_create();
     check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_map_add_device(map, 1, write_handler(released), device), "add a device");
     rodbus_database_transaction_t transaction = {add_points, NULL, NULL};
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_transaction(*device, transaction), "add points");
+    rodbus_device_transaction(*device, transaction);
     return map;
 }
 
@@ -164,12 +164,12 @@ static void check_transaction(rodbus_device_t *device, const char *what)
     int seen = 0;
     int released = 0;
     rodbus_database_transaction_t transaction = {on_transaction, add_to, &seen};
-    check_error(RODBUS_PARAM_ERROR_OK, rodbus_device_transaction(device, transaction), what);
+    rodbus_device_transaction(device, transaction);
     // once by the transaction, and once by its release
     check(seen == 2, what);
     transaction.ctx = &released;
-    check_error(RODBUS_PARAM_ERROR_NULL_PARAMETER, rodbus_device_transaction(NULL, transaction), "a transaction on a null device");
-    check(released == 1, "a refused transaction doesn't run, and is released once");
+    rodbus_device_transaction(NULL, transaction);
+    check(released == 1, "a transaction on a null device doesn't run, and is released once");
 }
 
 // a refused call releases the handler it was given, once, and leaves the map as it was

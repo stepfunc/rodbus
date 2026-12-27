@@ -138,10 +138,6 @@ fn build_error_type(lib: &mut LibraryBuilder) -> BackTraced<ErrorTypeHandle> {
             "duplicate_unit_id",
             "The map already has a device with this unit ID",
         )?
-        .add_error(
-            "nested_transaction",
-            "This thread is already in a write handler or a transaction",
-        )?
         .add_error("invalid_utf8", "String argument was not valid UTF-8")?
         .add_error(
             "too_many_requests",

@@ -10,7 +10,7 @@ use oo_bindgen::model::*;
 
 pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> BackTraced<()> {
     let database = build_database_class(lib, common)?;
-    let device = build_device(lib, common, &database.declaration())?;
+    let device = build_device(lib, &database.declaration())?;
     let device_map = build_device_map(lib, common, &database.declaration(), &device)?;
     let tcp_config = build_tcp_server_config(lib, common)?;
     let rtu_config = build_rtu_server_config(lib, common)?;
@@ -275,7 +275,6 @@ const DEVICE_MUTEX: &str = "Each device has one mutex. A request holds it while 
 
 fn build_device(
     lib: &mut LibraryBuilder,
-    common: &CommonDefinitions,
     database: &ClassDeclarationHandle,
 ) -> BackTraced<ClassHandle> {
     let transaction = lib
@@ -307,9 +306,7 @@ fn build_device(
     let transaction = lib
         .define_method("transaction", device.clone())?
         .param("transaction", transaction, "Transaction to run")?
-        .fails_with(common.error_type.clone())?
         .doc(doc("Lock the device and run a transaction on its database")
-            .details("Fails with {enum:param_error.nested_transaction}, without running it, if this thread is already in a write handler or a transaction, of any device. The error belongs to this call: if a transaction doesn't catch the exception from one inside it, the binding prints it, and the outer transaction still succeeds.")
             .details("It works before the server starts and after it stops.")
             .details("Don't shut down the runtime from the transaction: that can wait forever for a task that waits for the device."))?
         .build()?;

@@ -149,7 +149,7 @@ void run_without_callbacks()
     check_ok(rodbus_device_map_add_device(map, 1, rodbus_write_handler_t{}, &device), "add a device");
     rodbus_database_transaction_t add_coil{};
     add_coil.execute = [](rodbus_database_t *database, void *) { rodbus_database_add_coil(database, 0, false); };
-    check_ok(rodbus_device_transaction(device, add_coil), "add a coil");
+    rodbus_device_transaction(device, add_coil);
     rodbus_tcp_server_config_t *server_config = nullptr;
     check_ok(rodbus_tcp_server_config_create("127.0.0.1", 0, &server_config), "create a server's configuration");
     rodbus_tls_server_config_t *server_tls = nullptr;
