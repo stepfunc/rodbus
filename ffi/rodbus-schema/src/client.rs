@@ -11,10 +11,9 @@ use crate::common::{CA_CERT_PATH, CommonDefinitions, TLS_FACTORY_ERRORS};
 /// What each function that creates a client says about the state it starts in
 const CREATED_DISABLED: &str = "The client is disabled until {class:client.enable()} is called. Requests made before that fail with {enum:request_error.no_connection}, but one that is still queued at that call can be sent instead.";
 
-const CONNECTION_LISTENER: &str =
-    "Listener that is told each state of the connection. A call that fails uses it up too.";
+const CONNECTION_LISTENER: &str = "Listener that is told each state of the connection, starting with {enum:client_state.disabled}. It can be called before this call returns. A call that fails uses it up too.";
 
-/// What the documentation of each reusable configuration ends with
+/// What the documentation of a configuration that any number of clients can use ends with
 const REUSABLE_CONFIG: &str = "It can be used for any number of clients. Each one copies it, so later changes don't affect that client. Use it from one thread at a time.";
 
 pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> BackTraced<()> {
@@ -86,7 +85,7 @@ pub(crate) fn build(lib: &mut LibraryBuilder, common: &CommonDefinitions) -> Bac
         .param(
             "listener",
             port_state_listener,
-            "Listener that is told each state of the serial port. A call that fails uses it up too.",
+            "Listener that is told each state of the serial port, starting with {enum:port_state.disabled}. It can be called before this call returns. A call that fails uses it up too.",
         )?
         .returns(client.clone(), "The client")?
         .fails_with(common.error_type.clone())?
@@ -368,7 +367,7 @@ fn build_rtu_client_config(
         .method(set_max_queued_requests)?
         .method(set_retry_strategy)?
         .method(set_decode_level)?
-        .doc(doc("Configuration of an RTU client").details(REUSABLE_CONFIG))?
+        .doc(doc("Configuration of an RTU client").details("Each client copies it, so later changes don't affect that client. Use it from one thread at a time."))?
         .build()?;
 
     Ok(config)

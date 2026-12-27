@@ -125,7 +125,7 @@ const MAP: &str = "Devices of the server. The call uses the map up, also when it
 
 const START_TCP_ERRORS: &str = "The server is listening when this returns. Fails with {enum:param_error.server_bind_error} if the port can't be bound, for example because another program uses it.";
 
-/// What the documentation of each reusable configuration ends with
+/// What the documentation of a configuration that any number of servers can use ends with
 const REUSABLE_CONFIG: &str = "It can be used for any number of servers. Each one copies it, so later changes don't affect that server. Use it from one thread at a time.";
 
 fn build_tcp_server_config(
@@ -237,7 +237,7 @@ fn build_rtu_server_config(
         .destructor(destructor)?
         .method(set_retry_strategy)?
         .method(set_decode_level)?
-        .doc(doc("Configuration of an RTU server").details(REUSABLE_CONFIG))?
+        .doc(doc("Configuration of an RTU server").details("Each server copies it, so later changes don't affect that server. Use it from one thread at a time."))?
         .build()?;
 
     Ok(config)
