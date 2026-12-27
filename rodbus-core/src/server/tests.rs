@@ -62,7 +62,7 @@ fn feed(server: &mut Server, bytes: &[u8], polled: MonotonicTime, completed: Mon
 /// Handle the input `server` offers at `now` with `handler` as unit 1
 fn handle(server: &mut Server, now: MonotonicTime, handler: &mut Registers) {
     match server.poll(now) {
-        Action::Input { input } => input.handle(&mut UnitOne(handler)).unwrap(),
+        Action::Input { input } => input.handle(&mut UnitOne(handler)),
         other => panic!("expected input, got {:?}", Polled::from(other)),
     }
 }

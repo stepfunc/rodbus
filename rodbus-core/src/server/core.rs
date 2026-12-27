@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use scursor::ReadCursor;
-use thiserror::Error;
 
 use crate::app::exception::ExceptionCode;
 use crate::app::function::FunctionCode;
@@ -127,24 +126,25 @@ impl Server {
         }
     }
 
-    /// Answer the request held, if there is one, and stage the reply. A reply that can't be
-    /// formatted is dropped with the request, which is never handled again
-    fn handle<U: Units>(&mut self, units: &mut U) -> Result<(), FormatError> {
+    /// Answer the request held, if there is one, and stage the reply
+    fn handle<U: Units>(&mut self, units: &mut U) {
         let Phase::Held(frame) = &self.phase else {
-            return Ok(());
+            return;
         };
-        let reply = answer(
+        self.phase = match answer(
             frame,
             &mut self.reader,
             &mut self.writer,
             self.decode,
             units,
-        );
-        self.phase = match reply {
+        ) {
             Ok(Some(length)) => Phase::Staged(length),
-            Ok(None) | Err(_) => Phase::Receiving,
+            Ok(None) => Phase::Receiving,
+            Err(err) => {
+                warn!("unable to format a reply: {err}");
+                Phase::Receiving
+            }
         };
-        reply.map(|_| ())
     }
 }
 
@@ -179,16 +179,12 @@ impl Input<'_> {
     /// Look up the request's unit, parse the request, authorize it, run it on the unit's handler
     /// (every unit's, for a broadcast write) and stage the reply, if it gets one
     ///
-    /// A reply that can't be formatted ends the session.
-    pub fn handle<U: Units>(self, units: &mut U) -> Result<(), ReplyError> {
-        self.into_core().handle(units).map_err(ReplyError)
+    /// A reply that can't be formatted, which only a fault of the library can cause, is logged and
+    /// dropped with its request, and the session goes on.
+    pub fn handle<U: Units>(self, units: &mut U) {
+        self.into_core().handle(units);
     }
 }
-
-/// A reply couldn't be formatted, which is a fault of the library
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-#[error("{0}")]
-pub struct ReplyError(FormatError);
 
 /// Answer the request in `frame` from `units`, formatting the reply into `writer`; returns its
 /// length, or `None` if nothing replies

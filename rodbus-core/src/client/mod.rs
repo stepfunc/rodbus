@@ -13,6 +13,7 @@ mod completion;
 mod core;
 #[cfg(test)]
 mod harness;
+mod options;
 mod read_set;
 #[cfg(test)]
 mod recording;
@@ -30,6 +31,7 @@ pub use action::*;
 pub use completion::*;
 #[cfg(test)]
 pub(crate) use harness::*;
+pub use options::*;
 pub use read_set::*;
 #[cfg(test)]
 pub(crate) use recording::*;

@@ -12,7 +12,7 @@ use crate::app::function::FunctionCode;
 use crate::app::traits::{FormatError, Loggable, Serialize};
 use crate::app::types::UnitId;
 use crate::client::action::{Action, Step};
-use crate::client::{Active, Completions, Request, RequestDetails};
+use crate::client::{Active, Completions, Request, RequestDetails, TcpSessionOptions};
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, CoreOps, EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::fmt::Span;
@@ -89,16 +89,16 @@ impl<S: Completions> core::fmt::Debug for Client<S> {
 }
 
 impl<S: Completions> Client<S> {
-    /// A session over TCP or TLS, which frames requests with MBAP headers and ends after
-    /// `max_timeouts` consecutive response timeouts, if there is a limit
-    ///
-    /// A run of a read set has up to `max_in_flight` of its requests in flight, for a server that
-    /// answers in the order of the requests. Values above 128 are treated as 128.
-    pub fn tcp(max_timeouts: Option<NonZeroUsize>, max_in_flight: NonZeroUsize) -> Self {
-        let window = u16::try_from(max_in_flight.get()).unwrap_or(MAX_WINDOW);
+    /// A session over TCP or TLS, which frames requests with MBAP headers
+    pub fn tcp(options: TcpSessionOptions) -> Self {
+        let window = u16::try_from(options.max_in_flight.get()).unwrap_or(MAX_WINDOW);
         Self {
             window: window.min(MAX_WINDOW),
-            ..Self::new(FramedReader::tcp(), Line::Tcp, max_timeouts)
+            ..Self::new(
+                FramedReader::tcp(),
+                Line::Tcp,
+                options.max_response_timeouts,
+            )
         }
     }
 

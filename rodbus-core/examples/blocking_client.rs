@@ -30,7 +30,7 @@ use rodbus_core::app::{
 };
 use rodbus_core::client::{
     Action, Client, Complete, Completions, InvalidReadSet, ReadSet, ReadSetResponse, ReadSetSink,
-    ReadSetValue, Request, WriteRegisters,
+    ReadSetValue, Request, TcpSessionOptions, WriteRegisters,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Read, Wait};
 
@@ -44,7 +44,7 @@ const RESPONSE_TIMEOUT: Period = Period::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many requests in a row may time out before the session ends
-const MAX_TIMEOUTS: Option<NonZeroUsize> = NonZeroUsize::new(3);
+const MAX_TIMEOUTS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 fn main() -> io::Result<()> {
     let mut stream = TcpStream::connect(SERVER)?;
@@ -54,7 +54,7 @@ fn main() -> io::Result<()> {
     let mut requests = requests().map_err(io::Error::other)?;
 
     // a session lasts as long as its connection: a program that connects again makes a new one
-    let mut client = Client::tcp(MAX_TIMEOUTS, NonZeroUsize::MIN);
+    let mut client = Client::tcp(TcpSessionOptions::default().max_response_timeouts(MAX_TIMEOUTS));
     let reason = run_session(&mut client, &mut stream, &mut requests);
     println!("session ended: {reason}");
 

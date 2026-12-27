@@ -19,6 +19,8 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use rodbus_core::client::TcpSessionOptions;
+
 /// What a TCP or TLS client is built from, besides the host it connects to
 pub(crate) struct TcpClientConfig {
     pub(crate) connection: TcpTaskConnectionHandler,
@@ -27,8 +29,7 @@ pub(crate) struct TcpClientConfig {
     pub(crate) channel_logging: ChannelLoggingMode,
     pub(crate) max_queued_requests: NonZeroUsize,
     pub(crate) decode_level: DecodeLevel,
-    pub(crate) max_timeouts: Option<NonZeroUsize>,
-    pub(crate) max_in_flight: NonZeroUsize,
+    pub(crate) session: TcpSessionOptions,
 }
 
 impl TcpClientConfig {
@@ -41,18 +42,14 @@ impl TcpClientConfig {
             channel_logging: ChannelLoggingMode::default(),
             max_queued_requests: DEFAULT_MAX_QUEUED_REQUESTS,
             decode_level: DecodeLevel::default(),
-            max_timeouts: None,
-            max_in_flight: NonZeroUsize::MIN,
+            session: TcpSessionOptions::default(),
         }
     }
 
     /// Create a channel, and the task that serves it by connecting through `connector`
     pub(crate) fn build<C: Connect>(self, connector: C) -> (Channel, TcpChannelTask<C>) {
         let (tx, rx) = bounded(self.max_queued_requests, self.decode_level);
-        let framing = ClientFraming::Tcp {
-            max_timeouts: self.max_timeouts,
-            max_in_flight: self.max_in_flight,
-        };
+        let framing = ClientFraming::Tcp(self.session);
         let task = ChannelTask {
             connection: TcpConnection {
                 connector,
@@ -237,14 +234,10 @@ pub(crate) mod test_util {
         TcpClient::new(endpoint())
     }
 
-    /// The limits on consecutive response timeouts and on requests in flight of the sessions that
-    /// `client_loop` runs
-    pub(crate) fn limits(client_loop: &ClientLoop) -> (Option<NonZeroUsize>, NonZeroUsize) {
+    /// The options of the sessions that `client_loop` runs
+    pub(crate) fn session_options(client_loop: &ClientLoop) -> TcpSessionOptions {
         match client_loop.framing {
-            ClientFraming::Tcp {
-                max_timeouts,
-                max_in_flight,
-            } => (max_timeouts, max_in_flight),
+            ClientFraming::Tcp(options) => options,
             #[cfg(feature = "serial")]
             ClientFraming::Rtu { .. } => panic!("a TCP client frames its requests as RTU"),
         }
@@ -324,7 +317,9 @@ mod tests {
     use proptest::prelude::*;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-    use super::test_util::{DISCONNECT, Event, FAILED, Recorder, endpoint, in_memory, limits};
+    use super::test_util::{
+        DISCONNECT, Event, FAILED, Recorder, endpoint, in_memory, session_options,
+    };
 
     /// A request timeout long enough that any test which observes a request completing before it
     /// elapses has necessarily observed cancellation rather than a timeout
@@ -711,7 +706,10 @@ mod tests {
         let (_channel, task) = in_memory().build();
 
         assert_eq!(task.client_loop.max_queued_requests(), 16);
-        assert_eq!(limits(&task.client_loop), (None, NonZeroUsize::MIN));
+        assert_eq!(
+            session_options(&task.client_loop),
+            TcpSessionOptions::default()
+        );
         assert_eq!(task.client_loop.decode_level(), DecodeLevel::default());
         assert_eq!(task.connection.logging, ChannelLoggingMode::Verbose);
         assert_eq!(task.connection.connector.timeout, None);
@@ -728,6 +726,9 @@ mod tests {
         const IN_FLIGHT: NonZeroUsize = NonZeroUsize::new(4).unwrap();
         const CONNECT: Period = Period::from_secs(7);
         const QUEUED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+        let session = TcpSessionOptions::default()
+            .max_response_timeouts(TIMEOUTS)
+            .max_in_flight(IN_FLIGHT);
         let mode = if cfg!(feature = "tls") {
             "TLS"
         } else {
@@ -756,7 +757,7 @@ mod tests {
             assert_eq!(task.connection.connector.timeout, Some(CONNECT));
             assert_eq!(task.connection.handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
-            assert_eq!(limits(&task.client_loop), (Some(TIMEOUTS), IN_FLIGHT));
+            assert_eq!(session_options(&task.client_loop), session);
             assert_eq!(task.client_loop.decode_level(), decode_every_layer());
             assert_eq!(task.connection.logging, ChannelLoggingMode::StateChanges);
             assert_eq!(

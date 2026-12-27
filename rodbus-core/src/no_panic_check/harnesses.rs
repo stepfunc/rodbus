@@ -66,6 +66,7 @@ use crate::client::requests::write_multiple::{
 };
 use crate::client::{
     self, Client, Complete, Completions, ReadSet, ReadSetResponse, ReadSetSink, ReadSetValues,
+    TcpSessionOptions,
 };
 use crate::decode::DecodeLevel;
 use crate::driver::{Core, EndReason, MonotonicTime, Read, Wait};
@@ -457,7 +458,7 @@ fn session_step(
             tx.written(done);
         }
         Action::Input { input } => {
-            black_box(input.handle(units).is_ok());
+            input.handle(units);
         }
         Action::Wait {
             wait: Wait::Read { read, deadline },
@@ -505,7 +506,10 @@ fn clients(
     level: DecodeLevel,
 ) -> [Client<InputSinks>; 2] {
     let mut clients = [
-        Client::tcp(max_timeouts, max_in_flight),
+        Client::tcp(TcpSessionOptions {
+            max_response_timeouts: max_timeouts,
+            max_in_flight,
+        }),
         Client::rtu(baud_rate, opened),
     ];
     for client in &mut clients {

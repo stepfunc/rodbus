@@ -119,7 +119,7 @@ impl TcpClient {
     /// Note: defaults to no limit
     #[must_use]
     pub fn max_response_timeouts(mut self, max: NonZeroUsize) -> Self {
-        self.config.max_timeouts = Some(max);
+        self.config.session = self.config.session.max_response_timeouts(max);
         self
     }
 
@@ -140,7 +140,7 @@ impl TcpClient {
     /// Note: defaults to 1
     #[must_use]
     pub fn max_in_flight(mut self, max: NonZeroUsize) -> Self {
-        self.config.max_in_flight = max;
+        self.config.session = self.config.session.max_in_flight(max);
         self
     }
 
@@ -179,8 +179,7 @@ impl std::fmt::Debug for TcpClient {
             .field("mode", &format_args!("{}", self.config.connection.mode()))
             .field("decode_level", &self.config.decode_level)
             .field("max_queued_requests", &self.config.max_queued_requests)
-            .field("max_response_timeouts", &self.config.max_timeouts)
-            .field("max_in_flight", &self.config.max_in_flight)
+            .field("session", &self.config.session)
             .field("channel_logging", &self.config.channel_logging)
             .finish_non_exhaustive()
     }

@@ -30,8 +30,8 @@ use rodbus_core::app::{
     Registers, RequestError, RequestErrorKind, UnitId,
 };
 use rodbus_core::client::{
-    Action, Client, Complete, Completions, ReadSetResponse, ReadSetSink, Request, WriteCoils,
-    WriteRegisters,
+    Action, Client, Complete, Completions, ReadSetResponse, ReadSetSink, Request,
+    TcpSessionOptions, WriteCoils, WriteRegisters,
 };
 use rodbus_core::driver::{EndReason, MonotonicTime, Wait};
 
@@ -462,7 +462,13 @@ impl Harness {
             .serial
             .then_some(if case.fast_line { 115_200 } else { 1200 });
         let mut client = match baud_rate {
-            None => Client::tcp(NonZeroUsize::new(max_timeouts as usize), NonZeroUsize::MIN),
+            None => {
+                let options = TcpSessionOptions::default();
+                Client::tcp(match NonZeroUsize::new(max_timeouts as usize) {
+                    Some(max) => options.max_response_timeouts(max),
+                    None => options,
+                })
+            }
             Some(rate) => Client::rtu(rate, MonotonicTime::default()),
         };
         client.set_decode_level(log::install(&case.log));

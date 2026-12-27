@@ -204,7 +204,9 @@ fn a_request_is_handed_back_while_another_is_staged_or_sent() {
 #[test]
 fn the_session_closes_once_its_limit_of_consecutive_timeouts_is_reached() {
     let reads = Reads::new();
-    let mut harness = Harness::new(Client::tcp(NonZeroUsize::new(2), NonZeroUsize::MIN));
+    let mut harness = Harness::new(Client::tcp(
+        TcpSessionOptions::default().max_response_timeouts(NonZeroUsize::new(2).unwrap()),
+    ));
 
     // an exception is an answer, and so is a response the request refuses: here one that counts
     // three bytes of values and holds two

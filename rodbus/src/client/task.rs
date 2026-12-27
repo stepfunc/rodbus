@@ -5,14 +5,13 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use thiserror::Error;
 
 use rodbus_core::app::Shutdown;
-use rodbus_core::client::{Action, Client};
+use rodbus_core::client::{Action, Client, TcpSessionOptions};
 use rodbus_core::driver::{EndReason, Fault, MonotonicTime, Read, Wait};
 
 use crate::client::message::{Promises, Request};
@@ -54,12 +53,8 @@ impl From<&SessionEnd> for EndReason {
 /// gets a new core for
 #[derive(Clone, Copy)]
 pub(crate) enum ClientFraming {
-    /// MBAP framing, for TCP and TLS
-    Tcp {
-        /// how many consecutive response timeouts end a session, if there is a limit
-        max_timeouts: Option<NonZeroUsize>,
-        max_in_flight: NonZeroUsize,
-    },
+    /// MBAP framing on a TCP or TLS connection
+    Tcp(TcpSessionOptions),
     /// RTU framing on a serial line
     #[cfg(feature = "serial")]
     Rtu {
@@ -72,13 +67,7 @@ impl ClientFraming {
     /// The core of a session over a connection or port that opens at `now`
     fn client(self, now: MonotonicTime) -> Client<Promises> {
         match (self, now) {
-            (
-                Self::Tcp {
-                    max_timeouts,
-                    max_in_flight,
-                },
-                _,
-            ) => Client::tcp(max_timeouts, max_in_flight),
+            (Self::Tcp(options), _) => Client::tcp(options),
             #[cfg(feature = "serial")]
             (Self::Rtu { baud_rate }, now) => Client::rtu(baud_rate, now),
         }
@@ -275,6 +264,7 @@ mod tests {
     use std::assert_matches;
     use std::future::Future;
     use std::io::ErrorKind;
+    use std::num::NonZeroUsize;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::oneshot;
@@ -333,10 +323,7 @@ mod tests {
 
     impl Setup {
         fn tcp() -> Self {
-            Self::new(ClientFraming::Tcp {
-                max_timeouts: None,
-                max_in_flight: NonZeroUsize::MIN,
-            })
+            Self::new(ClientFraming::Tcp(TcpSessionOptions::default()))
         }
 
         fn new(framing: ClientFraming) -> Self {
@@ -744,10 +731,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn each_connection_gets_a_new_session_that_settings_dont_replace() {
         watchdog(async {
-            let framing = ClientFraming::Tcp {
-                max_timeouts: NonZeroUsize::new(3),
-                max_in_flight: NonZeroUsize::MIN,
-            };
+            let framing = ClientFraming::Tcp(
+                TcpSessionOptions::default().max_response_timeouts(NonZeroUsize::new(3).unwrap()),
+            );
             let (channel, mut first) = Setup::new(framing).spawn();
             a_read_of_coils_times_out(&channel, &mut first, 0).await;
             a_read_of_coils_times_out(&channel, &mut first, 1).await;
@@ -1027,10 +1013,9 @@ mod tests {
     async fn end_in_progress<F: FnOnce(&Channel, &JoinHandle<(SessionEnd, ClientLoop)>)>(
         end: F,
     ) -> Failed {
-        let (channel, session) = Setup::new(ClientFraming::Tcp {
-            max_timeouts: NonZeroUsize::new(1),
-            max_in_flight: NonZeroUsize::MIN,
-        })
+        let (channel, session) = Setup::new(ClientFraming::Tcp(
+            TcpSessionOptions::default().max_response_timeouts(NonZeroUsize::MIN),
+        ))
         .spawn();
         let mut peer = session.peer;
         let (tx, failed) = oneshot::channel();
@@ -1154,10 +1139,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_set_sends_each_of_its_reads_and_returns_what_was_answered() {
         watchdog(async {
-            let framing = ClientFraming::Tcp {
-                max_timeouts: None,
-                max_in_flight: NonZeroUsize::new(2).unwrap(),
-            };
+            let framing = ClientFraming::Tcp(
+                TcpSessionOptions::default().max_in_flight(NonZeroUsize::new(2).unwrap()),
+            );
             let (channel, mut session) = Setup::new(framing).decode(decode_every_layer()).spawn();
             let reads = coils_then_a_register();
             let param = RequestParam::new(UnitId::new(9), Period::saturating(TIMEOUT));

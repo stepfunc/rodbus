@@ -15,7 +15,7 @@ use crate::app::exception::ExceptionCode;
 use crate::app::period::Period;
 use crate::app::types::{AddressRange, Indexed, UnitId};
 use crate::client::harness::{Harness, Reads, TIMEOUT, read, tcp_client};
-use crate::client::{Client, Recorded, Request, Results, RunEvent};
+use crate::client::{Client, Recorded, Request, Results, RunEvent, TcpSessionOptions};
 use crate::test_support::{READ_REGISTER, mbap, register_value};
 
 type Runs = Results<RunEvent>;
@@ -235,10 +235,10 @@ fn a_run_that_nothing_waits_for_sends_no_more_requests() {
 
 /// A client that lets a run have `window` requests in flight, and gives up after `max_timeouts`
 fn windowed(window: usize, max_timeouts: Option<NonZeroUsize>) -> Harness {
-    Harness::new(Client::tcp(
-        max_timeouts,
-        NonZeroUsize::new(window).unwrap(),
-    ))
+    Harness::new(Client::tcp(TcpSessionOptions {
+        max_response_timeouts: max_timeouts,
+        max_in_flight: NonZeroUsize::new(window).unwrap(),
+    }))
 }
 
 // catches a window without a limit, or with another than documented

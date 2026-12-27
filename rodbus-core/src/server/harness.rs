@@ -77,7 +77,7 @@ impl<U: Units> Session<U> {
                 Outcome::Progressed
             }
             Action::Input { input } => {
-                input.handle(&mut self.units).unwrap();
+                input.handle(&mut self.units);
                 Outcome::Progressed
             }
             Action::Wait {

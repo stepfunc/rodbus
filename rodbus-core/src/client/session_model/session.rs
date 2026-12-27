@@ -18,7 +18,7 @@ use super::requests::{Ask, Sinks};
 use crate::app::error::RequestErrorKind;
 use crate::app::period::Period;
 use crate::app::types::UnitId;
-use crate::client::{Action, Client, Recorded, Request};
+use crate::client::{Action, Client, Recorded, Request, TcpSessionOptions};
 use crate::driver::{EndReason, Fault, MonotonicTime, Read, Transmit, Wait};
 use crate::test_support::{Link, at, fill, frame, plus};
 
@@ -54,7 +54,10 @@ impl<'a> Session<'a> {
 
     pub(super) fn run(mut self) {
         let client = match self.case.link {
-            Link::Tcp => Client::tcp(self.case.max_timeouts, self.case.window),
+            Link::Tcp => Client::tcp(TcpSessionOptions {
+                max_response_timeouts: self.case.max_timeouts,
+                max_in_flight: self.case.window,
+            }),
             Link::Rtu => Client::rtu(9600, self.now),
         };
         let mut client = match self.case.first_tx_id {
