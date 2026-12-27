@@ -69,10 +69,12 @@ impl TcpClientConfig {
 
 /// Where a channel connects to: a host in production, an in-memory peer in tests
 pub(crate) trait Connect: Send + Sync + 'static {
-    /// Connect, and set up the connection with `handler`
+    /// Connect, and set up the connection with `handler`. An address that fails before the last is
+    /// logged as `logging` says
     fn connect(
         &self,
         handler: &TcpTaskConnectionHandler,
+        logging: ChannelLoggingMode,
     ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send;
 }
 
@@ -128,11 +130,13 @@ pub(crate) struct TcpConnection<C> {
     logging: ChannelLoggingMode,
 }
 
-impl<C> TcpConnection<C> {
-    fn log(&self, args: std::fmt::Arguments<'_>) {
-        match self.logging {
-            ChannelLoggingMode::Verbose => tracing::info!("{args}"),
-            ChannelLoggingMode::StateChanges => tracing::debug!("{args}"),
+// here and not beside the type, since the module is the log's target
+impl ChannelLoggingMode {
+    /// Log an event that isn't a state transition
+    pub(crate) fn log(self, args: std::fmt::Arguments<'_>) {
+        match self {
+            Self::Verbose => tracing::info!("{args}"),
+            Self::StateChanges => tracing::debug!("{args}"),
         }
     }
 }
@@ -142,7 +146,7 @@ impl<C: Connect> Connection for TcpConnection<C> {
 
     /// Connect through the connector and run the connection handler, e.g. a TLS handshake
     fn open(&mut self) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
-        self.connector.connect(&self.handler)
+        self.connector.connect(&self.handler, self.logging)
     }
 
     fn state(state: ClientState) -> Option<ClientState> {
@@ -150,14 +154,16 @@ impl<C: Connect> Connection for TcpConnection<C> {
     }
 
     fn log_open_failed(&self, err: &std::io::Error, delay: Duration) {
-        self.log(format_args!(
-            "failed to connect: {err} - waiting {} ms before next attempt",
+        // the error says what failed: the lookup, or the connection to an address
+        self.logging.log(format_args!(
+            "{err} - waiting {} ms before next attempt",
             delay.as_millis()
         ));
     }
 
     fn log_reopen(&self, delay: Duration) {
-        self.log(format_args!("waiting {delay:?} to reconnect"));
+        self.logging
+            .log(format_args!("waiting {delay:?} to reconnect"));
     }
 }
 
@@ -207,7 +213,11 @@ pub(crate) mod test_util {
     }
 
     impl Connect for MemoryConnector {
-        async fn connect(&self, handler: &TcpTaskConnectionHandler) -> std::io::Result<PhysLayer> {
+        async fn connect(
+            &self,
+            handler: &TcpTaskConnectionHandler,
+            _: ChannelLoggingMode,
+        ) -> std::io::Result<PhysLayer> {
             handler.handle(self.attempt()?).await
         }
     }
@@ -1165,6 +1175,7 @@ mod tests {
                     addrs.to_vec(),
                     Some(Period::from_secs(1)),
                     &handler,
+                    ChannelLoggingMode::Verbose,
                     async |addr| {
                         let (stream, peer) = tokio::io::duplex(PIPE);
                         peers_tx.send((addr, peer)).unwrap();
