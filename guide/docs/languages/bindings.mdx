@@ -65,6 +65,22 @@ flowchart TB
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333
 ```
 
+## Creating and starting
+
+A static method creates each client and server, on the class that runs:
+
+* **`create...`** returns a client, which does nothing until you call `enable`.
+* **`start...`** returns a server that is already running.
+
+TLS has methods of its own, such as `createTls` and `startTls`, which take the TLS configuration. Classes named `...Config`
+hold only settings and are copied, so you can use one again. A `DeviceMap` is used up by the start you pass it to, and so are
+your callbacks by any call, also when the call fails.
+
+## Threads and object lifetimes
+
+`Runtime`, `Client`, `Server` and `Device` can be used from several threads at once. Use a configuration, an `AddressFilter` or
+a `DeviceMap` from one thread at a time. A `Database` is valid only in the callback that receives it, so don't keep it.
+
 ## Terms used in this guide
 
 The guide describes the API with general terms. This is what each one is in your language; the language pages have
