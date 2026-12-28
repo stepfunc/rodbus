@@ -26,6 +26,13 @@ The API reference for each language:
   <a className="button button--outline button--primary" style={{textDecoration: 'none'}} href={`https://docs.stepfunc.io/rodbus/${sitedata.version}/dotnet/namespacerodbus.html`}>.NET</a>
 </div>
 
+## Embedded use and custom I/O
+
+This library provides the I/O: TCP, TLS and serial ports. Beneath it is
+<a href={`https://docs.stepfunc.io/rodbus/${sitedata.version}/rust/rodbus_core/`}><code>rodbus-core</code></a>, which has the client
+and server sessions and is published as a lower-level Rust crate. It needs no operating system, so it can be embedded in
+firmware, and it works with any I/O layer you provide.
+
 ## Modbus standard
 
 This guide covers many Modbus concepts but is not a replacement for the standard. If you plan to develop a product that uses Modbus,

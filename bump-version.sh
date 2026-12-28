@@ -44,6 +44,7 @@ FILES=(
   ffi/bindings/c/CMakeLists.txt
   guide/sitedata.json
   rodbus/README.md
+  rodbus-core/README.md
   SECURITY.md
 )
 

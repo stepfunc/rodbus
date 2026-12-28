@@ -14,7 +14,8 @@ use crate::driver::{Fault, MonotonicTime, Transmit, Wait};
 pub enum Action<'a, S: Completions> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`].
     ///
-    /// End the connection after a write that failed or was cut short.
+    /// Race the write only against a request to stop, and end the connection after a write that
+    /// failed or was cut short.
     #[non_exhaustive]
     Transmit {
         /// the bytes to write
