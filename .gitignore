@@ -11,9 +11,6 @@ dependencies.txt
 # this is where criterion puts the benchmark report
 rodbus/target
 
-# Cargo config
-/.cargo/config.toml
-
 # generated c lib
 /ffi/bindings/c/build
 /ffi/bindings/c/generated
