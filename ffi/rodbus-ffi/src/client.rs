@@ -81,6 +81,10 @@ impl TcpClientSettings {
 /// There is none in a library built without serial support, since the serial settings have no values.
 #[derive(Clone)]
 pub struct RtuClientSettings {
+    #[cfg_attr(
+        not(feature = "serial"),
+        expect(dead_code, reason = "only the serial library opens the port")
+    )]
     pub(crate) path: String,
     pub(crate) serial_settings: SerialSettings,
     pub(crate) max_queued_requests: Option<NonZeroUsize>,

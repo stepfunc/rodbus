@@ -65,6 +65,10 @@ impl TcpServerSettings {
 /// There is none in a library built without serial support, since the serial settings have no values.
 #[derive(Clone)]
 pub struct RtuServerSettings {
+    #[cfg_attr(
+        not(feature = "serial"),
+        expect(dead_code, reason = "only the serial library opens the port")
+    )]
     pub(crate) path: String,
     pub(crate) serial_settings: SerialSettings,
     pub(crate) retry_strategy: Option<ffi::RetryStrategy>,
@@ -316,6 +320,10 @@ pub(crate) unsafe fn device_destroy(device: *mut Device) {
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a poisoned lock means that a callback already panicked while it held the lock"
+)]
 pub(crate) unsafe fn device_transaction(
     device: *mut Device,
     transaction: ffi::DatabaseTransaction,
