@@ -31,7 +31,7 @@
 //!     /// The time on a clock that never goes backwards
 //!     fn now(&self) -> MonotonicTime;
 //!
-//!     /// Write all of `bytes`
+//!     /// Write all of `bytes`, and flush them if the connection buffers writes
 //!     async fn write(&mut self, bytes: &[u8]) -> Result<(), EndReason>;
 //!
 //!     /// Read into `space` until bytes arrive, `deadline` passes or, if the client `has_room`, the
@@ -86,7 +86,7 @@
 //!             let has_room = read.has_room();
 //!             match io.read(read.space(), deadline, has_room).await? {
 //!                 Woken::Bytes(count) => read.received(count, io.now()),
-//!                 // the next poll fails the request that timed out
+//!                 // the next poll does what is due, such as failing a request that timed out
 //!                 Woken::Deadline => {}
 //!                 Woken::Request(request) => {
 //!                     // it comes back only without room for it
@@ -115,15 +115,18 @@
 //!
 //! Write all of [`Transmit::chunk`], then call [`Transmit::written`] with the time.
 //!
-//! - Race a write only against a request to stop. A write that fails or is cut short leaves part of a
-//!   frame on the wire, so end the session after one.
-//! - The session puts no limit on how long a write takes. A write timeout is yours to add.
+//! - If the connection buffers writes, as TLS libraries often do, flush it before you call `written`.
+//!   Otherwise the peer may never get the frame, and both ends wait.
+//! - Race a write only against a request to stop. A write that fails or is cut short may leave part of
+//!   a frame on the wire, so end the session after one.
+//! - The session puts no limit on how long a write takes. A write timeout is yours to add, and covers
+//!   the flush too.
 //!
 //! ## Input: handle a request
 //!
-//! Only a server has it. [`Input::handle`] runs the request on your [`Units`], which call your
-//! [`RequestHandler`], and returns once the reply is ready to send. Nothing is read or written until
-//! then, so keep handlers short.
+//! Only a server has it. [`Input::handle`] checks the request, runs it on the [`RequestHandler`] that
+//! your [`Units`] have for it, and prepares the reply, if it gets one. Nothing is read or written until
+//! it returns, so keep handlers short.
 //!
 //! ## Wait: read until something happens
 //!
@@ -149,9 +152,13 @@
 //! # Serial lines
 //!
 //! On a serial line, the silence between frames is part of the protocol, and a session measures it
-//! from the times you report. Report bytes as soon as they arrive, with the time that read completed. A
-//! UART driver that collects bytes for a while before it hands them over adds that time to each
-//! silence.
+//! from the times you report.
+//!
+//! - Report bytes as soon as they arrive, with the time that read completed. If a UART driver holds back
+//!   the rest of a frame for too long, the session drops the beginning.
+//! - If the line echoes what you send, as some RS-485 adapters do, don't report the echo. The response
+//!   to a write of one coil or register is the same as the request, so a client would take its own
+//!   request for the response.
 //!
 //! # Time
 //!
@@ -165,8 +172,8 @@
 //! Give it to [`Client::send`] when a wait [`has_room`](Read#method.has_room) for one, and keep the
 //! others in a queue of your own.
 //!
-//! The client completes the sink inside a later call to it, so don't hold a lock that the sink takes
-//! across a call, and don't wait for the result inside the loop. When the session is over, call
+//! The sink is completed inside a call to `send`, `poll`, `end` or `fail`, so don't hold a lock that the
+//! sink takes across one, and don't wait for the result inside the loop. When the session is over, call
 //! [`Client::end`] with the reason, which fails the request that has no answer yet. A request that
 //! was never sent is failed with [`Request::fail`].
 //!
