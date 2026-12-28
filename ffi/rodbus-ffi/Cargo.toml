@@ -32,4 +32,5 @@ default = ["serial", "tls"]
 serial = ["rodbus/serial"]
 tls = ["rodbus/tls"]
 
-[lints]
+[lints.cargo]
+unused_dependencies = "deny"
