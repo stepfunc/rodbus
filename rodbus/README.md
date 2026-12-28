@@ -5,6 +5,9 @@ A high-performance implementation of the [Modbus](http://modbus.org/) protocol u
 Clients and servers need a Tokio runtime with I/O and timers enabled. `#[tokio::main]` enables both, and so does
 `enable_all()` on a runtime's `Builder`.
 
+To run Modbus without Tokio, on an embedded target or on I/O of your own, use
+[rodbus-core](https://crates.io/crates/rodbus-core), the `no_std` crate this one is built on.
+
 # Features
 
 * Panic-free parsing

@@ -75,6 +75,7 @@ fn serve<C: Connection, U: Units>(connection: &mut C, units: &mut U) -> io::Resu
 A client's loop is the same without the input. It hands the client a request with `send` when a wait
 has room for one, and the client completes the request inside a later poll, or at once if it can't be sent, through
 the sink you made it with. When the session ends, `end` fails the request that has no answer yet.
+The [guide to writing the loop][driver] shows a client's.
 
 Two examples each run the whole integration on a blocking TCP socket, using only the standard
 library. Start the server, then the client:
@@ -91,7 +92,8 @@ cargo run -p rodbus-core --features std --example blocking_client
 
 The crate is `no_std` and needs a global allocator. A client uses it only while you set it up: to build
 a `ReadSet`, and to make the `ReadSetValues` that a poll keeps its values in. After that it allocates
-nothing, also when a request fails or times out. What your own sinks and logger do is up to them.
+nothing, also when a request fails or times out. A server never allocates. What your own sinks,
+handlers and logger do is up to them.
 
 Its Cargo features, none of them on by default:
 
@@ -103,12 +105,24 @@ Its Cargo features, none of them on by default:
 
 With neither logging feature, nothing is logged.
 
+It builds for targets without atomic compare-and-swap, such as Cortex-M0 and M0+ (thumbv6m), with
+the tracing feature off. On those targets a `ReadSet` isn't `Send`.
+
+The minimum supported Rust version is 1.100.
+
+# Security
+
+Written in safe Rust, with sources of panics restricted by lints, and client and server sessions,
+from the bytes they receive to the bytes they send, proven panic-free at link time. See the
+[security page](https://docs.stepfunc.io/rodbus/2.0.0-M1/guide/docs/security) of the guide for what is
+enforced and proven, and what isn't covered.
+
 # Where to start
 
 - [`client`][client] has the `Client`, its requests, and the `Completions` that take their results.
 - [`server`][server] has the `Server`, the `Units` it serves and the `RequestHandler` of each.
-- [`driver`][driver] has what your I/O loop and a session pass between them: the bytes to write, the
-  space to read into, the time, and why a session ends.
+- [`driver`][driver] is the guide to writing your I/O loop, and has what the loop and a session pass
+  between them.
 - [`app`][app] has what both roles share: addresses, values, exceptions and errors.
 - [`decode`][decode] sets how much of what is sent and received is logged.
 

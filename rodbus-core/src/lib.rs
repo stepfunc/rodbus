@@ -4,6 +4,22 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+// The README's links suit the repository and crates.io. In rustdoc these definitions come first, so
+// they take the place of the README's: the modules in these docs, and the examples as the
+// published crate has them, in the release the docs are built from
+#![doc = concat!(
+    "[driver]: crate::driver\n",
+    "[client]: crate::client\n",
+    "[server]: crate::server\n",
+    "[app]: crate::app\n",
+    "[decode]: crate::decode\n",
+    "[blocking-server]: https://docs.rs/crate/rodbus-core/",
+    env!("CARGO_PKG_VERSION"),
+    "/source/examples/blocking_server.rs\n",
+    "[blocking-client]: https://docs.rs/crate/rodbus-core/",
+    env!("CARGO_PKG_VERSION"),
+    "/source/examples/blocking_client.rs\n\n",
+)]
 #![doc = include_str!("../README.md")]
 #![cfg_attr(not(test), no_std)]
 // docs.rs builds the documentation with `docsrs` set, so it shows which items need a feature

@@ -53,6 +53,79 @@ pub trait ReadSetSink: Complete<Result<(), RequestError>> {
 ///
 /// A read's values are lent to its sink from the frame that holds them, so a sink that keeps them
 /// decides how.
+///
+/// The sink is how the caller waits. An async runtime can use the sender of a one-shot channel, as the
+/// rodbus crate does on Tokio. A loop that polls the session itself can share a cell with the sink, and
+/// check it after each poll:
+///
+/// ```
+/// use std::cell::{Cell, RefCell};
+/// use std::rc::Rc;
+///
+/// use rodbus_core::app::{Bits, Registers, RequestError};
+/// use rodbus_core::client::{
+///     Complete, Completions, ReadSetResponse, ReadSetSink, ReadSetValues,
+/// };
+///
+/// /// Each result lands in a cell that the caller keeps a clone of
+/// struct Cells;
+///
+/// impl Completions for Cells {
+///     type Sink<T: 'static> = Slot<T>;
+///     type Bits = Slot<Vec<bool>>;
+///     type Registers = Slot<Vec<u16>>;
+///     type ReadSet = SetSlot;
+/// }
+///
+/// struct Slot<T>(Rc<Cell<Option<Result<T, RequestError>>>>);
+///
+/// impl<T> Complete<Result<T, RequestError>> for Slot<T> {
+///     fn complete(self, result: Result<T, RequestError>) {
+///         self.0.set(Some(result));
+///     }
+/// }
+///
+/// // the values are borrowed, so these two copy them
+/// impl Complete<Result<Bits<'_>, RequestError>> for Slot<Vec<bool>> {
+///     fn complete(self, result: Result<Bits<'_>, RequestError>) {
+///         let values = result.map(|bits| bits.iter().map(|bit| bit.value).collect());
+///         self.0.set(Some(values));
+///     }
+/// }
+///
+/// impl Complete<Result<Registers<'_>, RequestError>> for Slot<Vec<u16>> {
+///     fn complete(self, result: Result<Registers<'_>, RequestError>) {
+///         let values = result.map(|registers| registers.iter().map(|x| x.value).collect());
+///         self.0.set(Some(values));
+///     }
+/// }
+///
+/// /// The values of a read set, and whether the whole run succeeded
+/// struct SetSlot {
+///     values: Rc<RefCell<ReadSetValues>>,
+///     done: Slot<()>,
+/// }
+///
+/// impl ReadSetSink for SetSlot {
+///     fn response(&mut self, response: ReadSetResponse<'_>) {
+///         self.values.borrow_mut().update(response);
+///     }
+/// }
+///
+/// impl Complete<Result<(), RequestError>> for SetSlot {
+///     fn complete(self, result: Result<(), RequestError>) {
+///         self.done.complete(result);
+///     }
+/// }
+///
+/// // the caller keeps one end, and gives the other to the request
+/// let result = Rc::new(Cell::new(None));
+/// let sink = Slot(result.clone());
+///
+/// // the client completes the sink when the request ends
+/// sink.complete(Ok(()));
+/// assert!(matches!(result.take(), Some(Ok(()))));
+/// ```
 pub trait Completions {
     /// The sink of a write's result
     type Sink<T: 'static>: Complete<Result<T, RequestError>>;

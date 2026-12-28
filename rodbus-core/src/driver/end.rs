@@ -73,10 +73,10 @@ pub enum EndReason {
     /// There is no connection, or it was lost without an I/O error to say why
     #[error("disconnected")]
     Disconnected,
-    /// The channel was disabled
+    /// Communication was disabled
     #[error("disabled")]
     Disabled,
-    /// The channel was shut down
+    /// The client was shut down
     #[error("shut down")]
     Shutdown,
     /// The core closed the session
