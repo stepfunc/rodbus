@@ -509,10 +509,12 @@ fn single_role<'a, I: Iterator<Item = &'a str>>(mut roles: I) -> Result<&'a str,
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::task::Poll;
     use std::time::Duration;
 
-    use tokio::io::DuplexStream;
+    use tokio::io::{AsyncReadExt, DuplexStream};
     use tokio::net::TcpStream;
 
     use super::*;
@@ -844,6 +846,26 @@ mod tests {
             // the next connection's handshake took the place
             let _client = handshake_as_client(client, both_versions()).await.unwrap();
             assert!(pool.completed().await.is_some());
+        })
+        .await;
+    }
+
+    // catches a pool that aborts its handshakes without waiting until they are gone: a stopped server
+    // would still hold their connections and the authorization handler
+    #[tokio::test]
+    async fn the_connection_of_a_stalled_handshake_is_closed_once_the_pool_ended() {
+        watchdog(async {
+            let mut pool = pool(NonZeroUsize::MIN);
+            let (socket, mut stalled) = pipe();
+            assert!(pool.accept(socket, PEER).is_none());
+
+            pool.end().await;
+            // polled once, so the handshake's task can't run first
+            let mut closed = tokio_test::task::spawn(stalled.read_u8());
+            assert_eq!(
+                closed.poll().map_err(|err| err.kind()),
+                Poll::Ready(Err(ErrorKind::UnexpectedEof))
+            );
         })
         .await;
     }
