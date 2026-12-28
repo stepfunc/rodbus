@@ -169,6 +169,10 @@ jobs:
   # raise them together
   semver:
     runs-on: ubuntu-latest
+    env:
+      # the checker resolves without our Cargo.lock, so .cargo/config.toml would refuse a release of
+      # one of our own crates that a manifest requires
+      CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE: allow
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
