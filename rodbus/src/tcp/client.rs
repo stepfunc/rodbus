@@ -94,7 +94,6 @@ impl TcpTaskConnectionHandler {
     /// Set up a new connection, with a TLS handshake if it's a TLS one
     pub(crate) async fn handle<S: Socket>(&self, socket: S) -> std::io::Result<PhysLayer> {
         let peer = socket.peer_addr();
-        socket.set_nodelay();
         let phys = match self {
             Self::Tcp => socket.into_phys(),
             #[cfg(feature = "tls")]
@@ -311,7 +310,9 @@ mod tests {
     use crate::client::message::{Promise, Request};
     use crate::client::test_support::{Completions, read_coils};
     use crate::client::{Listener, TcpClient};
-    use crate::common::test_support::{assert_default_retry, decode_every_layer};
+    use crate::common::test_support::{
+        assert_default_retry, decode_every_layer, localhost_listener, watchdog,
+    };
     use crate::tcp::accept::test_util::Fault;
     use crate::{Period, RequestErrorKind, RetryStrategy, Shutdown, UnitId};
     use proptest::prelude::*;
@@ -717,6 +718,23 @@ mod tests {
         assert_default_retry(task.retry);
     }
 
+    // catches a connection whose TCP_NODELAY ignores the client's setting, and another default
+    #[tokio::test]
+    async fn a_connection_gets_the_no_delay_of_its_client() {
+        watchdog(async {
+            let (_listener, addr) = localhost_listener().await;
+            for (client, expected) in [
+                (TcpClient::new(addr), true),
+                (TcpClient::new(addr).no_delay(false), false),
+            ] {
+                let (_channel, mut task) = client.build();
+                let phys = task.connection.open().await.unwrap();
+                assert_eq!(phys.nodelay(), expected);
+            }
+        })
+        .await;
+    }
+
     // catches a setter or an assembly that drops an option or gives it to another, and a setter that
     // resets any other option: each of two setters is called after the other in one of the orders
     #[tokio::test]
@@ -739,6 +757,7 @@ mod tests {
             |client, recorder| client.listener(recorder.clone()),
             |client, _| client.decode_level(decode_every_layer()),
             |client, _| client.connect_timeout(CONNECT),
+            |client, _| client.no_delay(false),
             |client, _| client.max_queued_requests(QUEUED),
             |client, _| client.max_response_timeouts(TIMEOUTS),
             |client, _| client.max_in_flight(IN_FLIGHT),
@@ -755,6 +774,7 @@ mod tests {
             let (_channel, mut task) = client.build();
             assert_eq!(task.connection.connector.endpoint, endpoint());
             assert_eq!(task.connection.connector.timeout, Some(CONNECT));
+            assert!(!task.connection.connector.no_delay);
             assert_eq!(task.connection.handler.mode(), mode);
             assert_eq!(task.client_loop.max_queued_requests(), QUEUED.get());
             assert_eq!(session_options(&task.client_loop), session);

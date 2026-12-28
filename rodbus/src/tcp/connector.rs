@@ -20,6 +20,8 @@ pub(crate) struct TcpConnector {
     pub(crate) endpoint: Endpoint,
     /// how long to try each address of the host, or until the OS gives up
     pub(crate) timeout: Option<Period>,
+    /// the `TCP_NODELAY` of each connection
+    pub(crate) no_delay: bool,
 }
 
 impl Connect for TcpConnector {
@@ -28,7 +30,12 @@ impl Connect for TcpConnector {
         handler: &TcpTaskConnectionHandler,
         logging: ChannelLoggingMode,
     ) -> impl Future<Output = std::io::Result<PhysLayer>> + Send {
-        self.connect_with(handler, logging, TcpStream::connect)
+        let no_delay = self.no_delay;
+        self.connect_with(handler, logging, move |addr: SocketAddr| async move {
+            let stream = TcpStream::connect(addr).await?;
+            Socket::set_nodelay(&stream, no_delay);
+            Ok(stream)
+        })
     }
 }
 
@@ -216,6 +223,7 @@ mod tests {
             let connector = TcpConnector {
                 endpoint: SocketAddr::from((Ipv4Addr::LOCALHOST, 502)).into(),
                 timeout: Some(Period::from_millis(275)),
+                no_delay: true,
             };
             let started = Instant::now();
             let never = |_| std::future::pending::<std::io::Result<DuplexStream>>();
@@ -239,6 +247,7 @@ mod tests {
             let connector = TcpConnector {
                 endpoint: Endpoint::new("localhost", 1502).unwrap(),
                 timeout: None,
+                no_delay: true,
             };
             let connect = async |addr: SocketAddr| {
                 assert_eq!((addr.ip().is_loopback(), addr.port()), (true, 1502));

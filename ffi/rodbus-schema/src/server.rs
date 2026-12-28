@@ -178,6 +178,13 @@ fn build_tcp_server_config(
         .doc(doc("Set the maximum number of concurrent sessions (default: 16)").details("When a new connection would exceed it, the oldest session is closed. With TLS, a connection becomes a session once its handshake completes."))?
         .build()?;
 
+    let set_no_delay = lib
+        .define_method("set_no_delay", config.clone())?
+        .param("value", Primitive::Bool, "Whether TCP_NODELAY is set")?
+        .doc(doc("Set TCP_NODELAY on each accepted connection (default: true)")
+            .details("True disables Nagle's algorithm, so the operating system sends each response as soon as it is written, which suits Modbus. False lets it combine small writes, which can send fewer packets to a client that sends several requests at once, but can delay responses."))?
+        .build()?;
+
     let set_decode_level = define_set_decode_level(lib, common, &config)?;
 
     let config = lib
@@ -186,6 +193,7 @@ fn build_tcp_server_config(
         .destructor(destructor)?
         .method(set_filter)?
         .method(set_max_sessions)?
+        .method(set_no_delay)?
         .method(set_decode_level)?
         .doc(doc("Configuration of a TCP or TLS server").details(REUSABLE_CONFIG))?
         .build()?;

@@ -26,8 +26,8 @@ pub(crate) struct PhysLayer {
 pub(crate) trait Socket:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static
 {
-    /// Send each frame as soon as it is written
-    fn set_nodelay(&self);
+    /// Whether to send each frame as soon as it is written
+    fn set_nodelay(&self, value: bool);
 
     fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr>;
 
@@ -40,9 +40,9 @@ pub(crate) trait Socket:
 }
 
 impl Socket for tokio::net::TcpStream {
-    fn set_nodelay(&self) {
-        if let Err(err) = tokio::net::TcpStream::set_nodelay(self, true) {
-            tracing::warn!("unable to enable TCP_NODELAY: {}", err);
+    fn set_nodelay(&self, value: bool) {
+        if let Err(err) = tokio::net::TcpStream::set_nodelay(self, value) {
+            tracing::warn!("unable to set TCP_NODELAY to {}: {}", value, err);
         }
     }
 
@@ -62,7 +62,7 @@ impl Socket for tokio::net::TcpStream {
 
 #[cfg(test)]
 impl Socket for tokio::io::DuplexStream {
-    fn set_nodelay(&self) {}
+    fn set_nodelay(&self, _: bool) {}
 
     fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
         Ok(std::net::SocketAddr::from(([127, 0, 0, 1], 502)))
@@ -276,25 +276,20 @@ fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
 mod tests {
     use super::*;
 
+    impl PhysLayer {
+        /// Whether a plain TCP connection has `TCP_NODELAY` set
+        pub(crate) fn nodelay(&self) -> bool {
+            match &self.layer {
+                PhysLayerImpl::Tcp(stream) => stream.nodelay().unwrap(),
+                _ => panic!("not a plain TCP connection"),
+            }
+        }
+    }
+
     fn lines(level: PhysDecodeLevel, count: u8) -> Vec<String> {
         let bytes: Vec<u8> = (0..count).collect();
         let text = display_phys(level, &bytes).to_string();
         text.split('\n').map(String::from).collect()
-    }
-
-    #[tokio::test]
-    async fn tcp_streams_get_nodelay() {
-        crate::common::test_support::watchdog(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let (stream, _accepted) =
-                tokio::try_join!(tokio::net::TcpStream::connect(addr), listener.accept()).unwrap();
-            stream.set_nodelay(false).unwrap();
-
-            <tokio::net::TcpStream as Socket>::set_nodelay(&stream);
-            assert!(stream.nodelay().unwrap());
-        })
-        .await;
     }
 
     /// The server's end of a TLS connection over a pipe that holds less than a frame, and the client

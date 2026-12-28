@@ -55,6 +55,7 @@ const DEFAULT_MAX_SESSIONS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 pub(crate) struct TcpOptions {
     pub(crate) max_sessions: NonZeroUsize,
     pub(crate) filter: AddressFilter,
+    pub(crate) no_delay: bool,
     pub(crate) decode: DecodeLevel,
     pub(crate) connection: TcpServerConnectionHandler,
     /// how many handshakes a TLS server runs at once, which a plain one doesn't use
@@ -68,6 +69,7 @@ impl TcpOptions {
         Self {
             max_sessions: DEFAULT_MAX_SESSIONS,
             filter: AddressFilter::Any,
+            no_delay: true,
             decode: DecodeLevel::default(),
             connection: TcpServerConnectionHandler::Tcp,
             #[cfg(feature = "tls")]
@@ -93,6 +95,7 @@ impl TcpOptions {
             acceptor: Acceptor::new(listener),
             connections,
             filter: self.filter,
+            no_delay: self.no_delay,
             sessions: Sessions::new(self.max_sessions, handlers, control),
         };
         (handle, task)
@@ -147,6 +150,8 @@ pub(crate) struct ServerTask<T: RequestHandler, L = TcpListener> {
     acceptor: Acceptor<L>,
     connections: Connections,
     filter: AddressFilter,
+    /// the `TCP_NODELAY` of each accepted connection
+    no_delay: bool,
     sessions: Sessions<T>,
 }
 
@@ -219,7 +224,7 @@ where
             return None;
         }
 
-        socket.set_nodelay();
+        socket.set_nodelay(self.no_delay);
         self.connections.accept(socket, addr)
     }
 }
@@ -446,6 +451,23 @@ mod tests {
 
             // the handle outlived the task it terminated
             handle.shutdown();
+        })
+        .await;
+    }
+
+    // catches an accepted connection whose TCP_NODELAY ignores the server's setting, and another
+    // default
+    #[tokio::test]
+    async fn an_accepted_connection_gets_the_no_delay_of_its_server() {
+        watchdog(async {
+            for (server, expected) in [(in_memory(), true), (in_memory().no_delay(false), false)] {
+                let (listener, addr) = localhost_listener().await;
+                let (_handle, mut task) = server.options.build(listener, handlers());
+                let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let (stream, peer) = task.acceptor.accept().await;
+                let (phys, _, _) = task.accepted(stream, peer).unwrap();
+                assert_eq!(phys.nodelay(), expected);
+            }
         })
         .await;
     }
@@ -1137,7 +1159,7 @@ mod tests {
         }
 
         // catches a TLS setter that keeps the mode selected before it, and one that resets the
-        // filter, the maximum, the decode level or the handshake limit set before it. And a
+        // filter, the maximum, TCP_NODELAY, the decode level or the handshake limit set before it. And a
         // default handshake limit other than 16
         #[test]
         fn each_tls_setter_replaces_the_mode_and_keeps_the_other_options() {
@@ -1146,6 +1168,7 @@ mod tests {
                 in_memory()
                     .filter(admits_one_address())
                     .max_sessions(TWO)
+                    .no_delay(false)
                     .decode_level(decode_every_layer())
                     .max_handshakes(ONE)
             };
@@ -1170,6 +1193,7 @@ mod tests {
                 // the default filter admits any address
                 assert!(!task.filter.matches(REFUSED.into()), "{mode}");
                 assert_eq!(task.sessions.max_sessions, TWO, "{mode}");
+                assert!(!task.no_delay, "{mode}");
                 assert_eq!(
                     task.sessions.control.decode(),
                     decode_every_layer(),

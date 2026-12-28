@@ -32,6 +32,7 @@ pub struct TcpClientSettings {
     retry_strategy: Option<ffi::RetryStrategy>,
     decode_level: Option<DecodeLevel>,
     connect_timeout: Option<Period>,
+    no_delay: Option<bool>,
     max_response_timeouts: Option<NonZeroUsize>,
     channel_logging: Option<ChannelLoggingMode>,
 }
@@ -44,6 +45,7 @@ impl TcpClientSettings {
             retry_strategy: None,
             decode_level: None,
             connect_timeout: None,
+            no_delay: None,
             max_response_timeouts: None,
             channel_logging: None,
         }
@@ -63,6 +65,7 @@ impl TcpClientSettings {
         );
         let client = set(client, self.decode_level, TcpClient::decode_level);
         let client = set(client, self.connect_timeout, TcpClient::connect_timeout);
+        let client = set(client, self.no_delay, TcpClient::no_delay);
         let client = set(
             client,
             self.max_response_timeouts,
@@ -149,6 +152,10 @@ pub(crate) unsafe fn tcp_client_config_set_connect_timeout(
 ) {
     let timeout = (!timeout.is_zero()).then(|| Period::saturating(timeout));
     unsafe { Config::update(config, |x| x.connect_timeout = timeout) }
+}
+
+pub(crate) unsafe fn tcp_client_config_set_no_delay(config: *mut TcpClientConfig, value: bool) {
+    unsafe { Config::update(config, |x| x.no_delay = Some(value)) }
 }
 
 pub(crate) unsafe fn tcp_client_config_set_max_response_timeouts(
