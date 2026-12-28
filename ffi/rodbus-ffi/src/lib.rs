@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-#![allow(clippy::all)]
-#![allow(dead_code)]
+#![allow(clippy::missing_safety_doc)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod client;
 mod database;
@@ -53,9 +53,15 @@ use std::ffi::CString;
 use std::str::Utf8Error;
 use std::sync::LazyLock;
 
+#[allow(dead_code)]
 pub mod ffi;
 
-static VERSION: LazyLock<CString> = LazyLock::new(|| CString::new(rodbus::VERSION).unwrap());
+static VERSION: LazyLock<CString> = LazyLock::new(version_c_string);
+
+#[expect(clippy::expect_used, reason = "the crate version is a constant")]
+fn version_c_string() -> CString {
+    CString::new(rodbus::VERSION).expect("version contains no NUL")
+}
 
 /// The handle of `runtime`, or the error of a null runtime or one that was shut down
 pub(crate) unsafe fn runtime_handle(
