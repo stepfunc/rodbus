@@ -50,8 +50,12 @@ unreachable_pub = "deny"
 trivial_casts = "deny"
 missing_docs = "deny"
 unused = { level = "deny", priority = -1 }
+unnameable_types = "deny"
 missing_copy_implementations = "deny"
-unused_crate_dependencies = "deny"
+
+[workspace.lints.cargo]
+# Cargo's own lint, since it overrides the level of rustc's `unused_crate_dependencies`
+unused_dependencies = "deny"
 
 [profile.release]
 lto=true

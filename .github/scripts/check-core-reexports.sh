@@ -8,7 +8,8 @@
 # Fail if a public path through which rodbus re-exports rodbus-core exists at the base revision and not
 # in the working tree. cargo-semver-checks can't follow a re-export into another crate, so it misses
 # one removed; rodbus-core's own API is its semver check's. Both revisions' rustdoc JSON is built with
-# the toolchain the working tree pins, so their formats match.
+# the toolchain the working tree pins, so their formats match. Finding none in the working
+# tree is a failure, since the check then compared nothing.
 #
 # usage: .github/scripts/check-core-reexports.sh <base revision>
 set -euo pipefail
@@ -36,6 +37,10 @@ compare() {
   local features="${*:-default features}" removed
   reexports "$work/base" "$target/base" "$@" > "$work/base.txt"
   reexports "$root" "$target/head" "$@" > "$work/head.txt"
+  if [ ! -s "$work/head.txt" ]; then
+    echo "$features: found no re-exports of rodbus-core: core-reexports.py may not read this toolchain's rustdoc JSON"
+    exit 1
+  fi
 
   removed="$(LC_ALL=C comm -23 <(LC_ALL=C sort "$work/base.txt") <(LC_ALL=C sort "$work/head.txt"))"
   echo "$features: $(wc -l < "$work/head.txt") re-exports of rodbus-core, $(wc -l < "$work/base.txt") at the base"

@@ -5,16 +5,15 @@
 # Text and data mining rights, including for AI training, are reserved under
 # Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-# Link rodbus-core's no-panic check with the settings in the environment (RUSTFLAGS and the release
-# profile, as the no-panic job in ci.yml sets them) and without tracing, whose formatting can't be
+# Link rodbus-core's no-panic check with the release profile, the RUSTFLAGS and any profile overrides
+# in the environment (as the no-panic job in ci.yml sets them), and without tracing, whose formatting can't be
 # proven. Then list the linked binary's tests, which starts it without running any, and compare them
 # with the harnesses below. Without the listing, a misspelled cfg or a dropped harness module links
 # nothing and passes. Then link the canary (rodbus-core/tests/no_panic_canary.rs) the same way, which
 # must fail on its known panic: if it links, the check no longer detects panics and the harnesses'
 # clean link proves nothing.
 #
-# usage: RUSTFLAGS="--cfg rodbus_no_panic" CARGO_PROFILE_RELEASE_LTO=thin \
-#   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 .github/scripts/no-panic-check.sh
+# usage: RUSTFLAGS="--cfg rodbus_no_panic" .github/scripts/no-panic-check.sh
 set -euo pipefail
 
 # sorted as LC_ALL=C sort orders them
