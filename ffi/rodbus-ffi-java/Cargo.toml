@@ -21,4 +21,5 @@ tls = ["rodbus-ffi/tls"]
 rodbus-schema = { path = "../rodbus-schema" }
 oo-bindgen = { workspace = true }
 
-[lints]
+[lints.cargo]
+unused_dependencies = "deny"
