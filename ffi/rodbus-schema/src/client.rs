@@ -301,19 +301,20 @@ fn build_tcp_client_config(
         .define_enum("channel_logging_mode")?
         .push(
             "verbose",
-            "Log every event at the info level, even a failed connection attempt when the client is already disconnected",
+            "Log each failed attempt at the warn level, with its cause",
         )?
         .push(
             "state_changes",
-            "Log changes of state at the info level, and other events at the debug level",
+            "Log each failed attempt at the debug level. The reason that a server can't be reached is then logged only at that level, and the listener isn't told it.",
         )?
-        .doc("How a client logs the events of its connection")?
+        .doc(doc("How a client logs its failed connection attempts")
+            .details("A new connection is logged at the info level, and a lost one at the warn level, in both modes."))?
         .build()?;
 
     let set_channel_logging = lib
         .define_method("set_channel_logging", config.clone())?
         .param("mode", channel_logging_mode, "Logging mode")?
-        .doc("Set how the client logs the events of its connection, such as failed attempts (default: {enum:channel_logging_mode.verbose})")?
+        .doc("Set how the client logs its failed connection attempts (default: {enum:channel_logging_mode.verbose})")?
         .build()?;
 
     let config = lib

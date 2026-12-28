@@ -60,6 +60,8 @@ Your program can build without these changes and behave differently. The [Rust](
 
 * **Some lines have a new text or level.** For example, a client logs its endpoint as `host:port`, and a server logs a client that
   closes its connection as `session ended`, at the Info level. Check anything that searches the log.
+* **A TCP or TLS client's failed connection attempts are warnings.** They were logged at the Info level, so an alert on warnings now fires while a
+  server can't be reached. Set the client's `channel_logging` to `StateChanges` to log them at the Debug level.
 
 ## Every language
 

@@ -158,7 +158,7 @@ impl TcpClient {
         self
     }
 
-    /// Set how the client logs events of the connection, such as failed attempts
+    /// Set how the client logs its failed connection attempts
     ///
     /// Note: defaults to [`ChannelLoggingMode::Verbose`]
     #[must_use]

@@ -133,10 +133,10 @@ impl TcpConnection<TcpConnector> {
 
 // here and not beside the type, since the module is the log's target
 impl ChannelLoggingMode {
-    /// Log an event that isn't a state transition
-    pub(crate) fn log(self, args: std::fmt::Arguments<'_>) {
+    /// Log a failed connection attempt, which nothing else reports the cause of
+    pub(crate) fn log_failed_attempt(self, args: std::fmt::Arguments<'_>) {
         match self {
-            Self::Verbose => tracing::info!("{args}"),
+            Self::Verbose => tracing::warn!("{args}"),
             Self::StateChanges => tracing::debug!("{args}"),
         }
     }
@@ -156,15 +156,15 @@ impl<C: Connect> Connection for TcpConnection<C> {
 
     fn log_open_failed(&self, err: &std::io::Error, delay: Duration) {
         // the error says what failed: the lookup, or the connection to an address
-        self.logging.log(format_args!(
+        self.logging.log_failed_attempt(format_args!(
             "{err} - waiting {} ms before next attempt",
             delay.as_millis()
         ));
     }
 
     fn log_reopen(&self, delay: Duration) {
-        self.logging
-            .log(format_args!("waiting {delay:?} to reconnect"));
+        // the end of the session was logged with its cause
+        tracing::debug!("waiting {delay:?} to reconnect");
     }
 }
 
