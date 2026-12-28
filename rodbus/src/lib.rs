@@ -189,7 +189,3 @@ pub use rodbus_core::app::{
 // internal modules
 mod common;
 mod tcp;
-
-// The serial tests check the CRC against this dev-dependency; builds without them don't use it
-#[cfg(test)]
-use ::crc as _;

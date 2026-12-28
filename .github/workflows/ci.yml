@@ -147,6 +147,10 @@ jobs:
       - name: Run the no_std crate's tests with std
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p rodbus-core --features std
+      # the fuzz crate is outside the workspace, with a lockfile of its own
+      - name: Test the fuzz targets' models
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --lib --locked --manifest-path fuzz/Cargo.toml --target-dir target/fuzz
       - name: Check that the no_std crate doesn't depend on Tokio, even to build or test
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -233,7 +237,8 @@ jobs:
   # neither can a client's parsing of a response's frame and values or its formatting of a request
   # (rodbus-core/src/no_panic_check/, whose docs say what is proven). The application's handlers and
   # authorizer, the handler lock, logging and everything in rodbus itself are outside the check:
-  # rodbus-core is linked without tracing, whose formatting can't be proven. Arithmetic overflow
+  # rodbus-core is linked without tracing, whose formatting can't be proven. It is linked with the
+  # release profile that ships, fat LTO and one codegen unit. Arithmetic overflow
   # checks are off as in release, then on as in debug. The proof comes from the optimizer, so it
   # depends on the toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail
   # the link without any change to the code.
@@ -258,14 +263,10 @@ jobs:
         run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg rodbus_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link it again with overflow checks on
         run: .github/scripts/no-panic-check.sh
         env:
           RUSTFLAGS: --cfg rodbus_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
   # Build the no_std crate for a target without the standard library, so nothing in it can use std
   no-std:
@@ -278,7 +279,7 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: |
           rustup toolchain install
-          rustup target add thumbv7em-none-eabihf
+          rustup target add thumbv7em-none-eabihf thumbv6m-none-eabi
       - name: Cache the build
         # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
         # job builds nothing that ships
@@ -290,6 +291,12 @@ jobs:
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features tracing
       - name: Build it again with log
         run: cargo build -p rodbus-core --target thumbv7em-none-eabihf --features log
+      # without atomic compare-and-swap, so a read set is shared through `Rc`; the tracing crate doesn't
+      # build here
+      - name: Build it for a Cortex-M0
+        run: cargo build -p rodbus-core --target thumbv6m-none-eabi
+      - name: Build it for a Cortex-M0 with log
+        run: cargo build -p rodbus-core --target thumbv6m-none-eabi --features log
   # Run the bindings' tests (C, C++, .NET, Java) against libraries built like the shipped ones
   bindings-test:
     uses: $/.github/workflows/bindings-test.yml
