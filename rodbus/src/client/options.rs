@@ -6,21 +6,22 @@
 
 //! The settings of a client
 
-/// How verbose to make the event logging of the communication channel itself
+/// How a client logs its failed connection attempts
+///
+/// Changes of state are logged the same way in both modes: a new connection at the INFO level, and
+/// a lost one at the WARN level.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChannelLoggingMode {
-    /// Log every event at the INFO level, e.g. even failed connections when the client is
-    /// already disconnected.
+    /// Log each failed attempt at the WARN level, with its cause
     ///
-    /// This is the default, but can get noisy if connection attempts are repeatedly failing
-    /// depending on how the backoff is configured.
+    /// This is the default. It repeats for as long as the server can't be reached, as often as the
+    /// retry strategy makes attempts.
     #[default]
     Verbose,
-    /// Non-state transitions events that are normally at the INFO level are instead logged at the
-    /// DEBUG level
+    /// Log each failed attempt at the DEBUG level
     ///
-    /// State transitions (e.g. CONNECTED -> DISCONNECTED) are still logged at INFO level. This can
-    /// greatly reduce verbosity of logging during disrupted communication, but comes with a loss
-    /// of visibility
+    /// This keeps a long outage out of the log, but the reason that a server can't be reached, such
+    /// as a wrong host name or a bad certificate, is then logged only at the DEBUG level. The
+    /// client's listener is told that an attempt failed, but not why.
     StateChanges,
 }

@@ -89,7 +89,7 @@ where
         if addrs.as_slice().is_empty() {
             return Err(err);
         }
-        logging.log(format_args!("{err} - trying the next address"));
+        logging.log_failed_attempt(format_args!("{err} - trying the next address"));
     }
     Err(Error::new(
         ErrorKind::InvalidInput,

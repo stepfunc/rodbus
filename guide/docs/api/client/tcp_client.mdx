@@ -104,6 +104,13 @@ made in the bindings fails with the `TOO_MANY_REQUESTS` error, while one made in
 
 See the [logging page](../logging.mdx#protocol-decoding).
 
+## Channel logging
+
+Each failed connection attempt is logged as a warning that says why it failed, so a server that stays unreachable fills the log. Set
+`channel_logging` to `StateChanges` to log failed attempts at the Debug level instead. New and lost connections are still logged.
+With that setting, the reason that a server can't be reached, such as a wrong host name or a bad certificate, is only in the Debug
+log. The listener doesn't give it either.
+
 ## ClientStateListener
 
 The `ClientStateListener` interface (`Listener<ClientState>` in Rust) has a single callback that informs your code about the state of
