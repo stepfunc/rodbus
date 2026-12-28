@@ -279,6 +279,13 @@ fn build_tcp_client_config(
             .details("A host name that resolves to several addresses gives each of them this long. The time to look up the name isn't included, nor is the TLS handshake, which has a limit of its own. The operating system can give up sooner, by its own limit."))?
         .build()?;
 
+    let set_no_delay = lib
+        .define_method("set_no_delay", config.clone())?
+        .param("value", Primitive::Bool, "Whether TCP_NODELAY is set")?
+        .doc(doc("Set TCP_NODELAY on each connection (default: true)")
+            .details("True disables Nagle's algorithm, so the operating system sends each request as soon as it is written, which suits Modbus. False lets it combine small writes, which can delay requests."))?
+        .build()?;
+
     let set_max_response_timeouts = lib
         .define_method("set_max_response_timeouts", config.clone())?
         .param(
@@ -317,6 +324,7 @@ fn build_tcp_client_config(
         .method(set_retry_strategy)?
         .method(set_decode_level)?
         .method(set_connect_timeout)?
+        .method(set_no_delay)?
         .method(set_max_response_timeouts)?
         .method(set_channel_logging)?
         .doc(doc("Configuration of a TCP or TLS client").details(REUSABLE_CONFIG))?

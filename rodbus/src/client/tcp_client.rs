@@ -49,6 +49,7 @@ impl TcpClient {
             connector: TcpConnector {
                 endpoint: endpoint.into(),
                 timeout: None,
+                no_delay: true,
             },
             config: TcpClientConfig::new(),
         }
@@ -75,6 +76,19 @@ impl TcpClient {
     #[must_use]
     pub fn connect_timeout(mut self, timeout: Period) -> Self {
         self.connector.timeout = Some(timeout);
+        self
+    }
+
+    /// Set `TCP_NODELAY` on each connection
+    ///
+    /// True disables Nagle's algorithm, so the operating system sends each request as soon as it is
+    /// written, which suits Modbus. False lets it combine small writes, which can send fewer packets
+    /// when [`max_in_flight`](Self::max_in_flight) is above 1, but can delay requests.
+    ///
+    /// Note: defaults to true
+    #[must_use]
+    pub fn no_delay(mut self, value: bool) -> Self {
+        self.connector.no_delay = value;
         self
     }
 
@@ -176,6 +190,7 @@ impl std::fmt::Debug for TcpClient {
         f.debug_struct("TcpClient")
             .field("endpoint", &self.connector.endpoint)
             .field("connect_timeout", &self.connector.timeout)
+            .field("no_delay", &self.connector.no_delay)
             .field("mode", &format_args!("{}", self.config.connection.mode()))
             .field("decode_level", &self.config.decode_level)
             .field("max_queued_requests", &self.config.max_queued_requests)

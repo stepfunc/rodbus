@@ -87,6 +87,19 @@ impl TcpServer {
         self
     }
 
+    /// Set `TCP_NODELAY` on each accepted connection
+    ///
+    /// True disables Nagle's algorithm, so the operating system sends each response as soon as it is
+    /// written, which suits Modbus. False lets it combine small writes, which can send fewer packets
+    /// to a client that sends several requests at once, but can delay responses.
+    ///
+    /// Note: defaults to true
+    #[must_use]
+    pub fn no_delay(mut self, value: bool) -> Self {
+        self.options.no_delay = value;
+        self
+    }
+
     /// Set the decode level, which [`TcpServerHandle::set_decode_level`] changes later
     ///
     /// Note: defaults to [`DecodeLevel::default()`]
@@ -162,6 +175,7 @@ impl std::fmt::Debug for TcpServer {
             .field("mode", &format_args!("{}", self.options.connection.mode()))
             .field("filter", &self.options.filter)
             .field("max_sessions", &self.options.max_sessions)
+            .field("no_delay", &self.options.no_delay)
             .field("decode", &self.options.decode)
             .finish_non_exhaustive()
     }

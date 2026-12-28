@@ -34,6 +34,7 @@ pub struct TcpServerSettings {
     /// a null filter is an error of the start, since it must not mean any address
     filter: Option<Result<rodbus::server::AddressFilter, ParamError>>,
     max_sessions: Option<NonZeroUsize>,
+    no_delay: Option<bool>,
     decode_level: Option<DecodeLevel>,
 }
 
@@ -43,6 +44,7 @@ impl TcpServerSettings {
             address,
             filter: None,
             max_sessions: None,
+            no_delay: None,
             decode_level: None,
         }
     }
@@ -52,6 +54,7 @@ impl TcpServerSettings {
         let server = TcpServer::new(self.address);
         let server = set(server, self.filter.transpose()?, TcpServer::filter);
         let server = set(server, self.max_sessions, TcpServer::max_sessions);
+        let server = set(server, self.no_delay, TcpServer::no_delay);
         Ok(set(server, self.decode_level, TcpServer::decode_level))
     }
 }
@@ -106,6 +109,10 @@ pub(crate) unsafe fn tcp_server_config_set_filter(
 
 pub(crate) unsafe fn tcp_server_config_set_max_sessions(config: *mut TcpServerConfig, max: u16) {
     unsafe { Config::update(config, |x| x.max_sessions = Some(at_least_one(max))) }
+}
+
+pub(crate) unsafe fn tcp_server_config_set_no_delay(config: *mut TcpServerConfig, value: bool) {
+    unsafe { Config::update(config, |x| x.no_delay = Some(value)) }
 }
 
 pub(crate) unsafe fn tcp_server_config_set_decode_level(
